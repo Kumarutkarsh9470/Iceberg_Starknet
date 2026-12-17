@@ -72,6 +72,9 @@ const SIMULATION_TIMEOUT: Duration = Duration::from_secs(20);
 /// request (chain check included) counted from its arrival. Below the 30 s the
 /// app's RPC client waits, so it receives the outcome.
 const PROVIDER_LIMIT: Duration = Duration::from_secs(25);
+/// The local part of a request without local execution: the default of
+/// `local_execution_budget_ms`.
+const LOCAL_BUDGET_WITHOUT_EVM: Duration = Duration::from_secs(12);
 /// A forwarded "latest" state request is pinned to the served block (see
 /// `pin_request`). A provider that has not seen that block yet is asked again
 /// after this wait, once; then the request is sent unpinned.
@@ -588,7 +591,8 @@ impl RpcState {
         params: &Value,
         source: &str,
     ) -> Result<Value, (i64, String)> {
-        let started = std::time::Instant::now();
+        // Counted from the request's arrival, local attempts included.
+        let started = crate::budget::current().map_or_else(std::time::Instant::now, |budget| budget.arrival);
         // Peers first: asking them reveals nothing about this wallet. A
         // provider, when configured, is asked only if they cannot answer.
         if matches!(method, "eth_blockNumber" | "eth_getBlockByNumber" | "eth_getBlockByHash"
@@ -952,7 +956,7 @@ impl RpcState {
                             (-32000, "Requested data is unavailable locally; execution RPC is disabled and the request was not forwarded".into())
                         })?;
                         // One deadline for the chain check and the request.
-                        let forwarded = crate::net::with_deadline(started + PROVIDER_LIMIT, async {
+                        let forwarded = crate::net::with_deadline(crate::budget::request_end(started, PROVIDER_LIMIT), async {
                             self.check_chain(url).await?;
                             self.forward_pinned(url, method, params).await
                         });
@@ -1161,6 +1165,12 @@ impl RpcState {
             .filter(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(|| Failure::from((-32602, "Expected one provenance token".to_owned())))?;
         Ok(self.provenance.take(token).map_or(Value::Null, |record| record.to_json()))
+    }
+
+    /// How long the local part of one request may take: the local EVM's
+    /// budget (`local_execution_budget_ms`), or its default without one.
+    fn local_budget(&self) -> Duration {
+        self.evm.as_ref().map_or(LOCAL_BUDGET_WITHOUT_EVM, |evm| evm.budget())
     }
 
     /// Keeps `record` for a caller that opted in; returns its token.
@@ -1582,7 +1592,9 @@ pub(crate) async fn request(state: &Arc<RpcState>, value: &Value, source: &str) 
     };
     let params = value.get("params").cloned().unwrap_or(json!([]));
     let started = std::time::Instant::now();
-    let result: Result<Value, Failure> = if !params.is_array() {
+    // One deadline for the whole request, counted from now (RPC spec 2).
+    let budget = crate::budget::Budget::new(started, state.local_budget(), PROVIDER_LIMIT);
+    let result: Result<Value, Failure> = crate::budget::scope(budget, async { if !params.is_array() {
         Err((-32602, "Expected positional params array".to_owned()).into())
     } else if method == "eth_simulateV1" || method == "crawler_simulationParent" {
         let answer = if method == "eth_simulateV1" { state.simulate(&params).await } else { state.simulation_parent(&params).await };
@@ -1618,7 +1630,7 @@ pub(crate) async fn request(state: &Arc<RpcState>, value: &Value, source: &str) 
                 state.execute(method, &params, source).await.map_err(Failure::from)
             }
         }
-    };
+    } }).await;
     state.metrics.record(
         method,
         result.as_ref().err().map(|failure| failure.code),

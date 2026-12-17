@@ -229,12 +229,28 @@ impl Record {
                 (None, false) => Value::Null,
             },
             "fallbackReason": self.fallback_reason,
+            "fallbackClass": self.fallback_reason.map(fallback_class),
             "disclosed": {
                 "walletKeys": self.disclosed.wallet_keys,
                 "fullRequest": self.disclosed.full_request,
                 "fullCalldata": self.disclosed.full_calldata,
             },
         })
+    }
+}
+
+/// The typed outcome a fallback reason stands for (RPC spec 2):
+/// `unsupported` (not answerable here by design: another block, overrides,
+/// a malformed selector), `timeout` (the request's local budget ran out),
+/// `invalid_evidence` (what was received or stored did not check out), or
+/// `unavailable` (not answerable now: lag, no peers or proofs, a reorg).
+/// A revert is an answer, never a fallback, so it has no class.
+pub fn fallback_class(reason: &str) -> &'static str {
+    match reason {
+        "unsupported_request" | "other_block" | "invalid_selector" | "invalid_slot" | "simulation_backend" => "unsupported",
+        "over_budget" => "timeout",
+        "integrity_quarantine" => "invalid_evidence",
+        _ => "unavailable",
     }
 }
 
@@ -413,6 +429,21 @@ mod tests {
             tokio::task::spawn_blocking(work).await.unwrap();
         }).await;
         assert!(record.disclosed().wallet_keys);
+    }
+
+    #[test]
+    fn fallback_reasons_have_a_typed_outcome() {
+        assert_eq!(fallback_class("unsupported_request"), "unsupported");
+        assert_eq!(fallback_class("invalid_selector"), "unsupported");
+        assert_eq!(fallback_class("over_budget"), "timeout");
+        assert_eq!(fallback_class("integrity_quarantine"), "invalid_evidence");
+        for reason in ["lag", "proof_failed", "pinned_block_reorged", "peer_data_unavailable"] {
+            assert_eq!(fallback_class(reason), "unavailable", "{reason}");
+        }
+        let mut record = Record::default();
+        assert_eq!(record.to_json()["fallbackClass"], Value::Null);
+        record.fallback("over_budget");
+        assert_eq!(record.to_json()["fallbackClass"], "timeout");
     }
 
     #[test]

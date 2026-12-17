@@ -671,6 +671,11 @@ impl LocalEvm {
         }
     }
 
+    /// The local part of one request (`local_execution_budget_ms`).
+    pub fn budget(&self) -> std::time::Duration {
+        self.budget
+    }
+
     pub fn status(&self) -> Value {
         let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let c = &self.counters;
@@ -797,12 +802,14 @@ impl LocalEvm {
         // One budget from the start: a wait for the next block uses it up,
         // so the provider keeps the time it had before (Faults.md 3.2).
         let started = std::time::Instant::now();
-        let published = self.view.resolve(args.get(1), class, started + self.budget).await?;
+        // Capped by the request's own deadline (crate::budget).
+        let deadline = crate::budget::local_deadline(self.budget);
+        let published = self.view.resolve(args.get(1), class, deadline).await?;
         let exec = published.exec.clone();
         let pin_verified = published.verified;
         let (cfg, block) = environment(&self.chain_spec, self.chain_id, &exec.header);
         let plain = request.from.into_iter().chain([block.beneficiary]).collect();
-        let db = self.tiered_db(published, started + self.budget, plain);
+        let db = self.tiered_db(published, deadline, plain);
         let over_budget = db.over_budget.clone();
         let looked_up = db.looked_up.clone();
         let waves = db.waves.clone();
@@ -810,7 +817,8 @@ impl LocalEvm {
         let chain_id = self.chain_id;
         let buffer_bps = self.buffer_bps;
         // The lookups run on that thread, still as this wallet's work.
-        let work = crate::provenance::carry(crate::net::carry_wallet(move || run(&method, request, db, cfg, block, chain_id, buffer_bps)));
+        let work = crate::budget::carry(crate::provenance::carry(crate::net::carry_wallet(
+            move || run(&method, request, db, cfg, block, chain_id, buffer_bps))));
         let outcome = tokio::task::spawn_blocking(work)
             .await
             .map_err(|_| "state_lookup_failed")?;

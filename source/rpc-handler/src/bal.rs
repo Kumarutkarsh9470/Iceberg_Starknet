@@ -1251,7 +1251,7 @@ impl StateView {
         let class = if method == "eth_getTransactionCount" { LagClass::Nonce } else { LagClass::Reads };
         let budget = if self.proofs.over_tor() { TOR_READ_LOOKUP_BUDGET } else { READ_LOOKUP_BUDGET };
         // One deadline from the start: a wait for the next block uses it up.
-        let deadline = Instant::now() + budget;
+        let deadline = crate::budget::local_deadline(budget);
         let published = self.resolve(tag, class, deadline).await?;
         let value = self.read_at(method, address, args, &published, deadline).await?;
         Ok((value, published))
@@ -2871,14 +2871,14 @@ impl BalSync {
         // retained block of the served chain). SNAP peers serve recent roots
         // only; a proof that cannot be built for this root is an error, never
         // a value from another block.
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = crate::budget::local_deadline(Duration::from_secs(8));
         let published = self.view.resolve(args.get(2), LagClass::Reads, deadline).await.map_err(|why| match why {
             "other_block" | "provisional_head" => anyhow::anyhow!("proofs are served for retained blocks of the verified chain only"),
             why => anyhow::anyhow!("no verified state for this block: {why}"),
         })?;
         let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("eth_getProof needs SNAP"))?.clone();
         let block = published.exec.state_block();
-        let (account, account_proof) = tokio::time::timeout(Duration::from_secs(8), snap.account_proof(address, block)).await??;
+        let (account, account_proof) = tokio::time::timeout_at(deadline.into(), snap.account_proof(address, block)).await??;
         let account = account.unwrap_or_default();
         let key = keccak256(address);
         let snap = &snap;

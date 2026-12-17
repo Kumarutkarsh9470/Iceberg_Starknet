@@ -1,6 +1,7 @@
 mod analysis;
 mod api;
 mod bal;
+mod budget;
 mod beacon;
 mod tor_broadcast;
 mod tor_snap;

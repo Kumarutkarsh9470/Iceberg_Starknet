@@ -688,7 +688,7 @@ accepted by `eth_sendRawTransaction`.
 | `print_transactions` | `false` | Print every received mempool transaction to stdout |
 | `local_execution` | `true` | Run calls and estimates in local revm |
 | `estimate_gas_buffer_bps` | `0` | Margin added to local estimates |
-| `local_execution_budget_ms` | `12000` | Hard limit on one request's cold lookups |
+| `local_execution_budget_ms` | `12000` | Hard limit on the local part of one request, counted from its arrival: state reads, SNAP and proof lookups, healing and local execution together (`src/budget.rs`). A forwarded request ends 25 s after arrival whatever ran before it, so the answer stays under the 30 s the app waits |
 | `forward_over_budget` | `true` | Over the limit: forward (`true`) or return an error (`false`) |
 | `snap_enabled` | `true` | Ask SNAP peers for state that is not known yet, before any proof endpoint |
 | `execution_rpc_enabled` | `true` | Use `state_rpc_url` and `proof_rpc_pool` for what local state and peers cannot answer. `false`: never contact them |
@@ -1125,7 +1125,11 @@ first fallback reason, and what left this computer (`walletKeys`,
 `fullRequest`, `fullCalldata`). A caller that sends `X-Iceberg-Provenance: 1`
 gets `X-Iceberg-Provenance-Token` (one token per request, comma-separated, in
 request order) and reads each record once with `crawler_provenance [token]`
-(kept at most 120 s, 1024 records). The app does this for the requests of a
+(kept at most 120 s, 1024 records). `fallbackClass` types the first fallback
+reason: `unsupported` (another block, overrides, a malformed selector),
+`timeout` (the local budget ran out), `invalid_evidence` (an integrity check
+failed) or `unavailable` (lag, no peers or proofs, a reorg). A revert is an
+answer and is never forwarded. The app does this for the requests of a
 payment and shows them in the "what was sent" list.
 
 All outbound HTTP is built in `src/net.rs`; a test fails if another module builds
