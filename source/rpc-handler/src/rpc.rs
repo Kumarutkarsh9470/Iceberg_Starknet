@@ -657,6 +657,18 @@ impl RpcState {
                 self.bal.snap_peer_probe(targets).await.map_err(request_error)
             }
             "crawler_clearQuarantine" => self.bal.clear_quarantine().map_err(request_error),
+            // [address, fromBlock?, toBlock?]: activity history of a watched
+            // address (RPC spec 4.2): covered ranges per class and entries.
+            "crawler_history" => {
+                let address = params.get(0).and_then(Value::as_str).and_then(|s| s.parse().ok())
+                    .ok_or_else(|| (-32602, "Expected an address".to_owned()))?;
+                let from = params.get(1).and_then(Value::as_u64).unwrap_or(0);
+                let to = params.get(2).and_then(Value::as_u64).unwrap_or(i64::MAX as u64);
+                if from > to {
+                    return Err((-32602, "fromBlock is above toBlock".to_owned()));
+                }
+                self.bal.activity(address, from, to).await.map_err(request_error)
+            }
             // [blocks back, headers]: what peers send for one old header request.
             "crawler_historyProbe" => {
                 let number = |index: usize, default: u64| params.get(index).and_then(Value::as_u64).unwrap_or(default);

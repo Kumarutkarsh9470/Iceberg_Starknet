@@ -14,6 +14,7 @@ mod evm;
 mod flat_store;
 mod good_peers;
 mod heal;
+mod history;
 mod layers;
 mod net;
 mod network;
@@ -561,6 +562,7 @@ async fn main() -> Result<()> {
         ),
     );
     executor.spawn_task(bal_sync.clone().run());
+    executor.spawn_task(bal_sync.clone().activity_worker());
     let bal_sync_for_broadcast = bal_sync.clone();
     let local_evm = app_config.local_execution.then(|| {
         Arc::new(evm::LocalEvm::new(

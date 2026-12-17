@@ -1703,8 +1703,29 @@ struct PeerHealth {
 
 const PEER_HISTORY: usize = 120;
 
+/// Blocks the activity-history worker fetches at once.
+const ACTIVITY_FETCHES: usize = 6;
+
+/// Work for the activity-history worker, in block order.
+pub enum ActivityJob {
+    Block { header: VerifiedHeader, hints: crate::history::Hints, watched: std::collections::BTreeSet<Address> },
+    /// Everything above this block number is gone (reorg, replaced
+    /// provisional blocks, or a restart of the state).
+    Truncate(u64),
+}
+
 pub struct BalSync {
     data: crate::eth_data::EthData,
+    /// Activity history of watched addresses (RPC spec 4.2; plan 5.8).
+    activity: Arc<crate::history::HistoryStore>,
+    activity_tx: tokio::sync::mpsc::UnboundedSender<ActivityJob>,
+    activity_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ActivityJob>>>,
+    /// Rollbacks sent to the worker and not yet applied: while any is
+    /// pending, the history may still hold removed blocks, so it answers no
+    /// log query.
+    activity_rollbacks: AtomicU64,
+    /// Log queries answered from the activity history alone.
+    history_answers: AtomicU64,
     /// The last priority fee suggestion and the head it was made at.
     tip: Mutex<Option<(B256, u128)>>,
     /// The fork schedule, for blob fees in eth_feeHistory.
@@ -2258,6 +2279,13 @@ impl BalSync {
                         None
                     };
                     let (from, to) = log_bounds(filter, served.head.number, finalized)?;
+                    // Watched addresses over a range the activity history
+                    // covers: answered from it, without peers or provider.
+                    if let Some(addresses) = addresses.as_deref() {
+                        if let Some(logs) = self.logs_from_history(addresses, &topics, from, to).await? {
+                            return Ok(logs);
+                        }
+                    }
                     if self.authenticated_header(&json!(format!("{from:#x}"))).await.is_ok() {
                         // The whole range is in the retained history.
                         let mut headers = Vec::new();
@@ -2510,7 +2538,14 @@ impl BalSync {
             let limit = unix_now() + SLOT_SECONDS;
             verified.into_iter().chain(provider).filter(|time| *time <= limit).max()
         }));
+        let activity = Arc::new(crate::history::HistoryStore::open(view.store.pool(), chain_id).await?);
+        let (activity_tx, activity_rx) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
+            activity,
+            activity_tx,
+            activity_rx: Mutex::new(Some(activity_rx)),
+            activity_rollbacks: AtomicU64::new(0),
+            history_answers: AtomicU64::new(0),
             data: crate::eth_data::EthData::new(network.clone(), peers.clone()),
             tip: Default::default(),
             chain_spec: None,
@@ -2934,7 +2969,9 @@ impl BalSync {
         let peer_health = self.peer_health();
         let status = self.status.lock().unwrap();
         let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        Ok(json!({
+        let activity_history = json!({"log_answers": self.history_answers.load(Ordering::Relaxed),
+            "rollbacks_pending": self.activity_rollbacks.load(Ordering::Relaxed)});
+        let mut answer = json!({
             "enabled": self.state_url.is_some() || matches!(self.head_source, HeadSource::Beacon(_)),
             "head_source": match &self.head_source {
                 HeadSource::Beacon(_) => "beacon light client (verified)",
@@ -3017,7 +3054,9 @@ impl BalSync {
             "rejected_block_access_lists": count(&self.counters.bals.invalid),
             "reorgs": count(&self.counters.reorgs),
             "resets": count(&self.counters.resets),
-        }))
+        });
+        answer["activity_history"] = activity_history;
+        Ok(answer)
     }
 
     pub async fn read(&self, method: &str, params: &Value) -> Option<Value> {
@@ -3412,6 +3451,9 @@ impl BalSync {
             } else {
                 tracing::debug!(from = tip.number, to = ancestor, new_head = head.number, "Provisional blocks replaced");
             }
+            // Before the state moves: from now on the history answers no log
+            // query until the blocks above the ancestor are gone from it.
+            self.roll_back_activity(ancestor);
             if !self.view.tree.reorg_to(chain[index].head.parent).await {
                 anyhow::ensure!(floor.is_none(), "provisional head {} forks below the layered state", head.number);
                 return self.reset(&first, "reorg below the buffered layers").await;
@@ -3447,6 +3489,16 @@ impl BalSync {
                 .record_head(block.head, &alloy_rlp::encode(&block.header))
                 .await?;
             self.view.tree.apply(block.head, changes).await?;
+            // Activity history: hints from the verified list and header; the
+            // worker builds entries from the block's verified body and
+            // receipts. Provisional blocks too: one that is replaced is
+            // rolled back above (the reorg path).
+            let watched: std::collections::BTreeSet<Address> = self.store().watched().await?.into_iter().collect();
+            if !watched.is_empty() {
+                let set: std::collections::HashSet<Address> = watched.iter().copied().collect();
+                let hints = crate::history::hints(&set, block, &bal);
+                let _ = self.activity_tx.send(ActivityJob::Block { header: (*block).clone(), hints, watched });
+            }
             // Normally flattened after publishing (tick); a long catch-up
             // keeps memory bounded as it goes.
             if catching_up {
@@ -3486,10 +3538,109 @@ impl BalSync {
         self.store()
             .reset_heads(anchor.head, &alloy_rlp::encode(&anchor.header))
             .await?;
+        // The anchor block itself is not processed for history: coverage
+        // starts again after it. A reset may follow a reorg too deep for the
+        // buffer, so nothing above the last known final block is kept.
+        let last_final = self.finalized.lock().unwrap().map(|(_, head)| head.number);
+        let keep = anchor.head.number.saturating_sub(1);
+        self.roll_back_activity(last_final.map_or(keep, |last_final| keep.min(last_final)));
         self.view.tree.reset(anchor.head, anchor_changes).await?;
         *self.stalled_since.lock().unwrap() = None;
         self.counters.resets.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// Queues a rollback of the activity history to `ancestor`.
+    fn roll_back_activity(&self, ancestor: u64) {
+        self.activity_rollbacks.fetch_add(1, Ordering::AcqRel);
+        if self.activity_tx.send(ActivityJob::Truncate(ancestor)).is_err() {
+            self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Builds activity history in block order: a block without hints only
+    /// extends coverage; one with hints is fetched (verified body and
+    /// receipts) and its entries recorded. A block that cannot be fetched is
+    /// not recorded, so coverage breaks there instead of claiming it.
+    pub async fn activity_worker(self: Arc<Self>) {
+        let Some(mut jobs) = self.activity_rx.lock().unwrap().take() else { return };
+        // Several blocks are fetched at once; results are recorded strictly in
+        // job order (a rollback stays after the blocks it removes).
+        let incoming = futures_util::stream::poll_fn(move |cx| jobs.poll_recv(cx));
+        let this = self.clone();
+        let mut resolved = incoming
+            .map(move |job| {
+                let this = this.clone();
+                async move {
+                    match job {
+                        ActivityJob::Truncate(ancestor) => (ActivityJob::Truncate(ancestor), None),
+                        ActivityJob::Block { header, hints, watched } => {
+                            let entries = if hints.is_empty() {
+                                Ok(Vec::new())
+                            } else {
+                                let mut fetched = Err(anyhow::anyhow!("not fetched"));
+                                for attempt in 0..3 {
+                                    fetched = this.data.block(header.clone()).await;
+                                    if fetched.is_ok() { break; }
+                                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                                }
+                                fetched.and_then(|block| crate::history::entries(&block, &hints))
+                            };
+                            (ActivityJob::Block { header, hints: Default::default(), watched }, Some(entries))
+                        }
+                    }
+                }
+            })
+            .buffered(ACTIVITY_FETCHES);
+        while let Some((job, entries)) = resolved.next().await {
+            match (job, entries) {
+                (ActivityJob::Truncate(ancestor), _) => {
+                    if let Err(error) = self.activity.truncate(ancestor).await {
+                        // Still pending: no log query is answered from it.
+                        tracing::warn!(%error, "Activity history rollback failed; it no longer answers log queries");
+                        continue;
+                    }
+                    self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
+                }
+                (ActivityJob::Block { header, watched, .. }, Some(Ok(entries))) => {
+                    if let Err(error) = self.activity.record(header.head.number, header.head.hash, &watched, &entries).await {
+                        tracing::warn!(%error, number = header.head.number, "Activity history not recorded");
+                    }
+                }
+                (ActivityJob::Block { header, .. }, Some(Err(error))) => {
+                    tracing::warn!(error = %format!("{error:#}"), number = header.head.number, "Activity block unavailable: coverage breaks here");
+                }
+                (ActivityJob::Block { .. }, None) => {}
+            }
+        }
+    }
+
+    /// The activity history of `address` between two blocks (RPC spec 4.2).
+    pub async fn activity(&self, address: Address, from: u64, to: u64) -> anyhow::Result<Value> {
+        let finalized = self.final_head().await.map(|head| head.number);
+        self.activity.query(address, from, to, finalized).await
+    }
+
+    /// The logs of a filter over watched addresses, from the activity history
+    /// alone, when every address is covered over the whole range and no
+    /// rollback is pending; `None` otherwise (peers are asked instead).
+    async fn logs_from_history(&self, addresses: &[Address], topics: &[Option<Vec<B256>>], from: u64, to: u64) -> anyhow::Result<Option<Value>> {
+        if addresses.is_empty() || self.activity_rollbacks.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        let mut stored = Vec::new();
+        for address in addresses {
+            if !self.activity.covers(*address, "h3", from, to).await? {
+                return Ok(None);
+            }
+            stored.extend(self.activity.events(*address, from, to).await?);
+        }
+        // A rollback that arrived while reading: not answered from history.
+        if self.activity_rollbacks.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        self.history_answers.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(json!(crate::history::matching_logs(stored, addresses, topics))))
     }
 
     /// The stored, hash-checked header of a buffered head.
