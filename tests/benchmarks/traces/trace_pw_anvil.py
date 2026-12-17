@@ -1,4 +1,5 @@
 # TUNABLE PARAMETERS
+ANVIL_HARDFORK = "osaka"      # pinned: anvil 1.9 defaults to a later fork whose gas schedule cannot deploy PolicyWallet
 OUT_NAME = "trace_pw_anvil.out.txt"   # written to --out-dir (default: this folder, replacing the committed trace)
 
 """Traces 1 and 3: the full graph in PolicyWallet mode against a LOCAL anvil chain (started with --chain-id 11155111, no network).
@@ -70,7 +71,7 @@ def free_port():
 
 
 port = free_port()
-proc = subprocess.Popen([ANVIL, "--port", str(port), "--chain-id", str(CHAIN), "--silent"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+proc = subprocess.Popen([ANVIL, "--port", str(port), "--chain-id", str(CHAIN), "--hardfork", ANVIL_HARDFORK, "--silent"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:
     from policy_wallet.rpc import Rpc
     rpc = Rpc(f"http://127.0.0.1:{port}")

@@ -32,6 +32,7 @@ import pytest
 ROOT = (Path(__file__).resolve().parents[3] / "source")
 ARTIFACT = ROOT / "contracts" / "out" / "PolicyWallet.sol" / "PolicyWallet.json"
 ANVIL = shutil.which("anvil") or str(Path.home() / ".foundry" / "bin" / ("anvil.exe" if os.name == "nt" else "anvil"))
+ANVIL_HARDFORK = "osaka"      # pinned: anvil 1.9 defaults to a later fork whose gas schedule cannot deploy PolicyWallet
 NODE = shutil.which("node")
 
 pytestmark = pytest.mark.skipif(not Path(ANVIL).exists() or not ARTIFACT.exists() or NODE is None,
@@ -48,7 +49,7 @@ def _free_port() -> int:
 @pytest.fixture()
 def chain():
     port = _free_port()
-    proc = subprocess.Popen([ANVIL, "--port", str(port), "--silent"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen([ANVIL, "--port", str(port), "--hardfork", ANVIL_HARDFORK, "--silent"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     from policy_wallet.rpc import Rpc
     rpc = Rpc(f"http://127.0.0.1:{port}")
     for _ in range(100):

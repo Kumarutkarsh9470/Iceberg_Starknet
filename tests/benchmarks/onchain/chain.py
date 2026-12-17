@@ -1,4 +1,5 @@
 # TUNABLE PARAMETERS
+ANVIL_HARDFORK = "osaka"      # pinned: anvil 1.9 defaults to a later fork whose gas schedule cannot deploy PolicyWallet
 CHAIN_ID = 11155111            # anvil runs with the Sepolia chain id: Stage 6 and the signer know Sepolia, not 31337
 PASSWORD = "onchain-bench-password"   # synthetic session-key password (the keystore lives in a temp folder)
 OWNER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"   # anvil #0 (public test key)
@@ -126,7 +127,7 @@ class LocalChain:
         if not ok:
             raise RuntimeError(why)
         self.port = free_port()
-        self.proc = subprocess.Popen([ANVIL, "--port", str(self.port), "--chain-id", str(self.chain_id), "--silent"],
+        self.proc = subprocess.Popen([ANVIL, "--port", str(self.port), "--chain-id", str(self.chain_id), "--hardfork", ANVIL_HARDFORK, "--silent"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         from policy_wallet.rpc import Rpc
         self.rpc = Rpc(self.url)

@@ -1,4 +1,5 @@
 # TUNABLE PARAMETERS
+ANVIL_HARDFORK = "osaka"      # pinned: anvil 1.9 defaults to a later fork whose gas schedule cannot deploy PolicyWallet
 RECEIPT_WAIT_S = 2   # the signer's receipt wait after broadcasting (the app waits 24 s); this fixture mines only later
 """Opt-in PolicyWallet signing, relay and receipt test on a disposable chain."""
 import json
@@ -70,7 +71,7 @@ def test_policy_wallet_payment_through_crawler(tmp_path, monkeypatch, request):
         request.addfinalizer(stop)
 
     port = _free_port()
-    start([ANVIL, "--host", "127.0.0.1", "--port", str(port), "--chain-id", "31337"], tmp_path)
+    start([ANVIL, "--host", "127.0.0.1", "--port", str(port), "--chain-id", "31337", "--hardfork", ANVIL_HARDFORK], tmp_path)
     upstream = Rpc(f"http://127.0.0.1:{port}", timeout=3, retry=False)
     assert wait_for(upstream.chain_id) == 31337
 
