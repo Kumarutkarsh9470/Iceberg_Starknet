@@ -210,6 +210,8 @@ def _security_scope():
         folder = profiles.folder(pid)
         book = wallet_stub.book_path(folder)
         owned = auth.owner_folder(pid)
+        if owned is not None:
+            at_rest.expect_present(owned / SESSION_RULES_FILE)
         template = owned / SESSION_RULES_FILE if owned is not None and (owned / SESSION_RULES_FILE).exists() else store.RULES_PATH
         return (("session", pid, _mtime(book)), folder / SESSION_RULES_FILE, folder / SESSION_LEDGER_FILE, book, template)
     folder = auth.admin_folder()
@@ -231,7 +233,7 @@ def _rules_audit(rules_path):
     def write(event: str, details: dict) -> None:
         line = {"ts": time.time(), "event": event, **details}
         with open(rules_path.with_name("rules_audit.jsonl"), "a", encoding="utf-8") as fh:
-            fh.write(at_rest.seal_for(rules_path, json.dumps(line, default=str)) + chr(10))
+            fh.write(at_rest.seal_for(rules_path.with_name("rules_audit.jsonl"), json.dumps(line, default=str)) + chr(10))
     return write
 
 
@@ -248,19 +250,19 @@ def _security_module():
         if _S.security_module is not None and _S.security_key == key:
             return _S.security_module
         try:
-            import shutil
-
             from agent import wallet_stub
             from signing import Ledger, PolicyEngine, TransactionSecurityModule, store
             from signing.ledger import init as init_ledger
 
             if not store.RULES_PATH.exists():
                 store.init(store.RULES_PATH)
-            if not rules_path.exists():          # first use: the rules start as a copy of the owner's defaults
-                rules_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(template, rules_path)
             usdc_ledger_path = ledger_path.with_name(ledger_path.stem + USDC_LEDGER_SUFFIX + ledger_path.suffix)
             nft_ledger_path = ledger_path.with_name(ledger_path.stem + NFT_LEDGER_SUFFIX + ledger_path.suffix)
+            for p in (rules_path, ledger_path, usdc_ledger_path, nft_ledger_path):
+                at_rest.expect_present(p)      # strict mode: a deleted rules file or ledger is not "first use"
+            if not rules_path.exists():          # first use: the rules start as a copy of the owner's defaults
+                rules_path.parent.mkdir(parents=True, exist_ok=True)
+                at_rest.copy(template, rules_path)   # sealed again for its own path
             if not ledger_path.exists():
                 init_ledger(ledger_path)   # the USDC ledger is written on its first USDC spend
             rules, version = store.load(rules_path, must_exist=True)
@@ -319,6 +321,8 @@ def dispatch(line: str, emit) -> str:
         return json.dumps({"id": req_id, "kind": "result", "result": result}, ensure_ascii=True)
     except EngineError as e:
         return _error(req_id, e.code, str(e))
+    except at_rest.Integrity as e:   # a security file changed outside Iceberg (strict mode): refuse, say which
+        return _error(req_id, "integrity", str(e))
     except Exception as e:  # noqa: BLE001 - never let one request kill the engine
         log_exception()   # scrubbed; the message can hold a URL with an API key, so the UI gets the type only
         return _error(req_id, "internal", f"internal error ({type(e).__name__}); details are in the engine log")

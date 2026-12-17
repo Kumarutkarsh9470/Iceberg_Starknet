@@ -89,6 +89,8 @@ pub const BACK_FORM_AT: f32 = 0.55;
 pub const TOR_DIAL_SCALE: f32 = 0.6;
 pub const TOR_BAR_W: f32 = 260.0;
 pub const TOR_WORDS_BOTTOM: f32 = 0.1;
+/// Problem rows listed on the integrity card (files changed outside Iceberg); the rest are counted.
+pub const INTEGRITY_ROWS: usize = 4;
 
 // W11 (account home: be the admin, or open one session with its password) and W11.1 (the dial turning while a
 // password is checked). Both full-bleed on the login panel, like W9/W10.
@@ -138,7 +140,11 @@ fn home_at<'a>(app: &'a App, addr: &'a str, label: &'a str, size: iced::Size) ->
     ]
     .spacing(14)
     .align_y(Alignment::Center);
-    let right = column![admin_card(app, p), legend(p, g)].spacing(16).width(ADMIN_W);
+    let mut right = column![].spacing(16).width(ADMIN_W);
+    if let Some(card) = integrity_card(app, p) {
+        right = right.push(card);
+    }
+    let right = right.push(admin_card(app, p)).push(legend(p, g));
     let body = row![container(wallets(app, p, list_h)).width(Length::Fill), right].spacing(SPLIT_GAP).align_y(Alignment::Start);
     let col = column![container(head).height(HEAD_H).center_y(HEAD_H), body].spacing(HEAD_GAP).width(COL_W);
     let fg = container(col).padding(Padding { left: x0, top: COL_TOP + dy + rise, bottom: 40.0, ..Padding::ZERO });
@@ -362,6 +368,52 @@ fn admin_card(app: &App, p: Pal) -> El<'_> {
     }
     container(col).padding(ADMIN_PAD).width(Length::Fill).style(card_box(p)).into()
 }
+
+/// Security files changed outside Iceberg (auth.status "integrity", at_rest strict mode): what each one is, and the
+/// account password that accepts them as they are now. Nothing that depends on them is used until then.
+fn integrity_card(app: &App, p: Pal) -> Option<El<'_>> {
+    let (record, files) = app.auth.integrity()?;
+    let mut col = column![
+        card_head(p, Icon::Alert, "Files Changed Outside Iceberg", help(p, INTEGRITY_TIP)),
+        text("Payments and rule changes that depend on these files are refused until you review them.")
+            .size(13).color(p.muted).line_height(text::LineHeight::Absolute(19.5.into())),
+    ]
+    .spacing(10);
+    if let Some(r) = record {
+        col = col.push(text(model::safe(r)).size(12.5).color(p.warn));
+    }
+    for (path, problem) in files.iter().take(INTEGRITY_ROWS) {
+        col = col.push(column![
+            text(model::safe(path)).size(12).font(crate::theme::MONO).color(p.text),
+            text(model::safe(problem)).size(12).color(p.warn),
+        ].spacing(2));
+    }
+    if files.len() > INTEGRITY_ROWS {
+        col = col.push(text(format!("and {} more", files.len() - INTEGRITY_ROWS)).size(12).color(p.muted));
+    }
+    let busy = app.auth.busy || !app.ready();
+    let submit = (!busy && !app.auth.integrity_pass().is_empty()).then_some(Message::Auth(Msg::IntegrityAccept));
+    let pad = Padding::from([((FIELD_H - 18.0) / 2.0) as u16, 14]);
+    let field = text_input("Account password", app.auth.integrity_pass())
+        .secure(true)
+        .on_input(|v| Message::Auth(Msg::IntegrityPass(v)))
+        .on_submit_maybe(submit.clone())
+        .size(13.5)
+        .padding(pad)
+        .style(move |_: &iced::Theme, _: text_input::Status| text_input::Style {
+            background: if p.dark { well(p) } else { Color::WHITE }.into(),
+            border: Border { color: p.a(PASSWORD_EDGE), width: 1.0, radius: 10.0.into() },
+            icon: p.muted,
+            placeholder: p.faint,
+            value: p.text,
+            selection: p.selection,
+        });
+    col = col.push(field).push(secondary(p, "Accept The Files As They Are Now", submit));
+    Some(container(col).padding(ADMIN_PAD).width(Length::Fill).style(card_box(p)).into())
+}
+
+const INTEGRITY_TIP: &str = "An older copy you restored on purpose is accepted as it is; a deleted file is no longer expected. \
+A file that was altered or copied from another wallet is set aside (renamed .rejected) and never used.";
 
 const ADMIN_TIP: &str = "Sign a one-time message: no transaction, no fee. Admin cannot approve payments; those need the wallet password.";
 const WALLET_TIP: &str = "Pick a wallet and enter its password. Each payment asks again. Phone wallets unlock from the phone first.";

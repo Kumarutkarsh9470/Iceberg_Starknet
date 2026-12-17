@@ -41,6 +41,7 @@ def book_path(folder: Path | None = None) -> Path:
         from policy_wallet.config import home
         folder = home()
     own = Path(folder) / WALLET_BOOK_FILE
+    at_rest.expect_present(own)   # strict mode: a deleted book is not "no book yet" (the shared demo book)
     return own if own.is_file() else ADDRESS_BOOK_PATH
 
 
@@ -113,6 +114,7 @@ def _save_book(folder: Path, book: dict[str, Address], before: Path) -> None:
     tmp.write_text(at_rest.seal_for(target, json.dumps({"contacts": {n: str(a) for n, a in book.items()},
                                                        "changed_at": dates}, indent=2)), encoding="utf-8")
     os.replace(tmp, target)
+    at_rest.commit(target)
 
 
 def add_contact(folder: Path, name: str, address: str) -> dict[str, Address]:

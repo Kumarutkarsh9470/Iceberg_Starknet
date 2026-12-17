@@ -29,6 +29,7 @@ LEDGER_PATH = app_paths.data("signer_data", "sent_log.json")
 WINDOW_S = 24 * 3600
 FORMAT = 2
 
+import at_rest
 from core import Wei
 
 from .store import StoreError, read_json, write_json
@@ -41,6 +42,8 @@ class Ledger:
         self.path = path                        # None: in memory only (tests, in-process use)
         self._entries: list[Entry] = []
         self.last_seq = 0
+        if path is not None:
+            at_rest.expect_present(path)   # strict mode: a deleted ledger is not an empty one (limits reset)
         if path is not None and path.exists():
             self._entries, self.last_seq = _parse(read_json(path), path)
 

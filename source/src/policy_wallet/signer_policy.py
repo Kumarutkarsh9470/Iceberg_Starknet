@@ -114,6 +114,7 @@ class SignerPolicy:
 
 
 def write_default_if_missing(path: Path) -> bool:
+    at_rest.expect_present(path)   # strict mode: a deleted policy is not replaced by the defaults
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)

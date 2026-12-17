@@ -22,6 +22,7 @@ sent, pending, unknown, partial). When the chain later shows it failed or never 
 # TUNABLE PARAMETERS
 # (none: the approval window is approval.request.APPROVAL_TTL_SECONDS, the signer's limits live in signer.py)
 
+import at_rest
 import dataclasses
 import enum
 import importlib
@@ -82,6 +83,8 @@ def _set_recorded(ledger, t: float, old: int, new: int) -> None:
                 out[i], hit = (ts, new, seq), True
                 break
         return out, hit
+    if ledger.path is not None:
+        at_rest.expect_present(ledger.path)
     if ledger.path is not None and ledger.path.exists():
         on_disk, last_seq = ledger_module._parse(ledger_module.read_json(ledger.path), ledger.path)
         on_disk, hit = edited(on_disk)

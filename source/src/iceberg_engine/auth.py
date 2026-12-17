@@ -36,12 +36,15 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import at_rest
+
 from . import EngineError, _str
 
 PUBLIC = frozenset({
     "status", "models.start", "auth.status", "auth.admin.begin", "auth.admin.wait", "auth.admin.open",
     "auth.admin.cancel", "auth.logout", "auth.account.list", "auth.account.create.begin",
     "auth.account.create.wait", "auth.account.create.cancel", "auth.account.login", "auth.account.logout",
+    "auth.account.integrity", "auth.account.integrity.accept",   # the logged-in PC account's own files (checked inside)
     "pw.status", "pw.overview", "pw.login", "pw.logout",
     "pw.phone.begin", "pw.phone.wait", "pw.phone.cancel",   # unlock a phone wallet (before login, or to renew it)
     # Verified RPC demo (vrpc.py, a separate section like the cloud key page): status, its own handler, no-key checks
@@ -468,9 +471,35 @@ def op_account_login(params: dict, event) -> dict:
     import at_rest
     with _A.lock:
         _A.account = info["address"]
-        at_rest.unlock(info["address"], info.pop("data_key"))
+        at_rest.unlock(info["address"], info.pop("data_key"), strict=True, fresh=info.pop("fresh", False))
     _payments()._invalidate()
     return {"auth": status()}
+
+
+def op_account_integrity(params: dict, event) -> dict:
+    """auth.account.integrity: what the logged-in PC account's integrity checks refuse now (at_rest.report)."""
+    if not _A.account:
+        raise EngineError("forbidden", "Log in to a PC account first.")
+    return at_rest.report()
+
+
+def op_account_integrity_accept(params: dict, event) -> dict:
+    """auth.account.integrity.accept {password}: the owner accepts the security files as they are now (an older copy
+    restored on purpose, a deleted file, a damaged record). Needs the account password again: whoever changed the
+    files must not be able to make the change stick by clicking. Altered or copied files are set aside, never used."""
+    from . import accounts
+    password = params.get("password")
+    if not isinstance(password, str):
+        raise EngineError("bad_request", "password must be a string")
+    if not _A.account:
+        raise EngineError("forbidden", "Log in to a PC account first.")
+    info = accounts.verify_login(_A.account, password)
+    password = None
+    if info.pop("data_key") != at_rest.current_key():
+        raise EngineError("refused", "Log in to this account again first.")
+    changes = at_rest.rebaseline()
+    _payments()._invalidate()
+    return {"changes": changes, "integrity": at_rest.report(), "auth": status()}
 
 
 def password_change_allowed() -> bool:
@@ -565,8 +594,17 @@ def status() -> dict:
         out["ended"], _A.ended = _A.ended, None
     if r == "session":
         pid = session_id()
-        label = next((w["label"] for w in _payments()._wallets() if w["id"] == pid), pid)
+        try:
+            label = next((w["label"] for w in _payments()._wallets() if w["id"] == pid), pid)
+        except at_rest.Integrity:   # the status must still load: it carries the integrity report below
+            label = pid
         out["session"] = {"id": pid, "label": label}
+    # The logged-in PC account's security files that were changed outside Iceberg (at_rest strict mode): the account
+    # home shows them with the password field that accepts them (auth.account.integrity.accept).
+    try:
+        out["integrity"] = at_rest.report() if _A.account else None
+    except OSError as e:
+        out["integrity"] = {"strict": True, "record": f"the files could not be checked ({type(e).__name__})", "problems": []}
     return out
 
 
@@ -636,6 +674,8 @@ OPS = {
     "auth.account.create.cancel": op_account_create_cancel,
     "auth.account.login": op_account_login,
     "auth.account.logout": op_account_logout,
+    "auth.account.integrity": op_account_integrity,
+    "auth.account.integrity.accept": op_account_integrity_accept,
     "auth.logout": op_logout,
     "admin.book": op_book,
     "admin.account.password": op_account_password,

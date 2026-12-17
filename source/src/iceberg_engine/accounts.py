@@ -108,7 +108,7 @@ def create(address: str, password: str, label: str = "") -> dict:
     key = addr.lower()
     salt = secrets.token_bytes(SALT_BYTES)
     digest = _hash_password(password, salt)
-    _, wrapped = at_rest.new_wrapped_key(addr, password)
+    data_key, wrapped = at_rest.new_wrapped_key(addr, password, strict=True)
 
     with _LOCK:
         data = _load()
@@ -125,9 +125,12 @@ def create(address: str, password: str, label: str = "") -> dict:
             "kdfparams": {"N": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P, "dkLen": SCRYPT_DKLEN, "salt": salt.hex()},
             "hash": digest.hex(),
             "data_key": wrapped,
+            "strict": True,     # integrity checks at every login (at_rest); bound into the wrapped key
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         _save(data)
+        at_rest.init_record(addr, data_key)
+    data_key = None
     return {"address": addr, "label": label}
 
 
@@ -163,15 +166,33 @@ def verify_login(address: str, password: str) -> dict:
             raise EngineError("bad_password", "Wrong account password." + tail)
         _FAILS.pop(key, None)
         try:
-            data_key = at_rest.unwrap_key(entry["address"], password, entry["data_key"])
+            data_key, wrapped_strict = at_rest.unwrap_key_mode(entry["address"], password, entry["data_key"])
         except (KeyError, ValueError):
+            if entry.get("strict"):
+                # The password is right but the key record no longer opens: changed outside Iceberg. A new key
+                # would make every sealed file unreadable, i.e. read as missing: refuse instead.
+                raise EngineError("integrity", "This account's key record in accounts.json was changed or damaged "
+                                               "outside Iceberg. Restore accounts.json from a backup.") from None
             # An account made before files were encrypted (or a damaged key record): a new data key, wrapped now.
             # Files sealed with a lost key stay unreadable; plain ones are sealed on their next write.
-            data_key, entry["data_key"] = at_rest.new_wrapped_key(entry["address"], password)
+            data_key, entry["data_key"] = at_rest.new_wrapped_key(entry["address"], password, strict=True)
+            entry["strict"], wrapped_strict, fresh = True, True, True
             data = _load()
             data[key] = entry
             _save(data)
-        return {"address": entry["address"], "label": entry.get("label") or entry["address"], "data_key": data_key}
+        else:
+            if wrapped_strict != bool(entry.get("strict")):
+                raise EngineError("integrity", "This account's integrity setting in accounts.json was changed outside "
+                                               "Iceberg. Restore accounts.json from a backup.")
+            fresh = not wrapped_strict
+            if fresh:
+                # Made before integrity checks: switched on now, at a login that proved the password.
+                entry["data_key"], entry["strict"] = at_rest.wrap_key(entry["address"], password, data_key, True), True
+                data = _load()
+                data[key] = entry
+                _save(data)
+        return {"address": entry["address"], "label": entry.get("label") or entry["address"], "data_key": data_key,
+                "fresh": fresh}
 
 def change_password(address: str, password: str) -> dict:
     """New salted hash for an existing account; the old one is gone. Clears any login lockout of that account.
@@ -190,7 +211,7 @@ def change_password(address: str, password: str) -> dict:
                                      "only that login opens.")
     salt = secrets.token_bytes(SALT_BYTES)
     digest = _hash_password(password, salt)
-    wrapped = at_rest.wrap_key(to_checksum_address(address), password, data_key)
+    wrapped = at_rest.wrap_key(to_checksum_address(address), password, data_key, True)
     with _LOCK:
         data = _load()
         entry = data.get(key)
@@ -199,7 +220,7 @@ def change_password(address: str, password: str) -> dict:
         entry["kdf"] = "scrypt"
         entry["kdfparams"] = {"N": SCRYPT_N, "r": SCRYPT_R, "p": SCRYPT_P, "dkLen": SCRYPT_DKLEN, "salt": salt.hex()}
         entry["hash"] = digest.hex()
-        entry["data_key"] = wrapped
+        entry["data_key"], entry["strict"] = wrapped, True
         entry["password_changed"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         _save(data)
         _FAILS.pop(key, None)

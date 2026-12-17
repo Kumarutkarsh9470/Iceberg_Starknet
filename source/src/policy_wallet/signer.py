@@ -396,10 +396,11 @@ class SessionSigner:
         """Atomic: a crash leaves the old record or the new one, never a half-written file. `wei` is negative
         when a counted payment turned out to have failed or never arrived (_sync_spend)."""
         tmp = Paths.spend.with_name(Paths.spend.name + ".tmp")
-        tmp.write_text(at_rest.seal(json.dumps({"date": self._today(),
-                                                "spentWei": str(max(0, self.spent_today() + wei))})),
+        tmp.write_text(at_rest.seal_for(Paths.spend, json.dumps({"date": self._today(),
+                                                                "spentWei": str(max(0, self.spent_today() + wei))})),
                        encoding="utf-8")
         os.replace(tmp, Paths.spend)
+        at_rest.commit(Paths.spend)
 
     def _sync_spend(self, pid: str, entry: "_Pending") -> None:
         """Make the daily spend record match this payment's outcome: counted while it is or may be on-chain

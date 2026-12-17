@@ -54,6 +54,9 @@ pub enum Msg {
     NewPass(String),
     NewPassAgain(String),
     ChangePassword,
+    /// Account home: the password that accepts the security files changed outside Iceberg (auth.status "integrity").
+    IntegrityPass(String),
+    IntegrityAccept,
 }
 
 impl std::fmt::Debug for Msg {
@@ -77,6 +80,8 @@ impl std::fmt::Debug for Msg {
             Msg::NewPass(_) => f.write_str("NewPass(<hidden>)"),
             Msg::NewPassAgain(_) => f.write_str("NewPassAgain(<hidden>)"),
             Msg::ChangePassword => f.write_str("ChangePassword"),
+            Msg::IntegrityPass(_) => f.write_str("IntegrityPass(<hidden>)"),
+            Msg::IntegrityAccept => f.write_str("IntegrityAccept"),
         }
     }
 }
@@ -98,6 +103,8 @@ pub enum AuOp {
     Book,
     /// admin.account.password: the account password was replaced.
     Password,
+    /// auth.account.integrity.accept: the owner accepted the security files as they are now.
+    IntegrityAccept,
 }
 
 pub struct Auth {
@@ -138,6 +145,8 @@ pub struct Auth {
     /// The new account password typed on the admin page, twice. Cleared once sent.
     new_pass: String,
     new_pass_again: String,
+    /// The account password typed to accept files changed outside Iceberg. Cleared once sent.
+    integrity_pass: String,
 }
 
 impl Auth {
@@ -146,7 +155,7 @@ impl Auth {
             status: None, token: None, seen: -1, qr: None, phone_origin: None, phone_network_error: None, phone_qr: None, by_phone: false, phone_opened: false,
             busy: false, acct_addr: String::new(), acct_pass: String::new(), acct_create_token: None,
             acct_create_seen: -1, acct_create_qr: None, acct_create_opened: false, acct_create_pending: false, acct_login_pending: false, acct_login_ok: false, acct_menu: false, book: None,
-            new_pass: String::new(), new_pass_again: String::new(),
+            new_pass: String::new(), new_pass_again: String::new(), integrity_pass: String::new(),
         }
     }
 
@@ -161,6 +170,22 @@ impl Auth {
 
     pub fn new_pass(&self) -> (&str, &str) {
         (&self.new_pass, &self.new_pass_again)
+    }
+
+    pub fn integrity_pass(&self) -> &str {
+        &self.integrity_pass
+    }
+
+    /// The logged-in account's integrity report when it refuses something: (record problem, [(path, problem)]).
+    /// None when every security file is as Iceberg last wrote it.
+    pub fn integrity(&self) -> Option<(Option<&str>, Vec<(&str, &str)>)> {
+        let r = self.status.as_ref()?.get("integrity")?;
+        let record = model::s(r, &["record"]);
+        let files: Vec<(&str, &str)> = model::arr(r, &["problems"])
+            .iter()
+            .filter_map(|p| Some((model::s(p, &["path"])?, model::s(p, &["problem"])?)))
+            .collect();
+        (record.is_some() || !files.is_empty()).then_some((record, files))
     }
 
     pub fn can_account_login(&self) -> bool {
@@ -342,6 +367,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.auth.new_pass_again.clear();
             app.auth.busy = true;
             app.call(Op::Auth(AuOp::Password), "admin.account.password", json!({"password": password}))
+        }
+        Msg::IntegrityPass(v) => {
+            app.auth.integrity_pass = v;
+            Task::none()
+        }
+        Msg::IntegrityAccept => {
+            if !app.ready() || app.auth.busy || app.auth.integrity_pass.is_empty() {
+                return Task::none();
+            }
+            let password = std::mem::take(&mut app.auth.integrity_pass);
+            app.auth.busy = true;
+            app.call(Op::Auth(AuOp::IntegrityAccept), "auth.account.integrity.accept", json!({"password": password}))
         }
         Msg::AccountLogin => {
             if !app.ready() || !app.auth.can_account_login() {
@@ -590,6 +627,21 @@ pub fn on_reply(app: &mut App, op: AuOp, r: Result<Value, Failure>) -> Task<Mess
             app.toast(Tone::Warn, e.message);
             Task::none()
         }
+        (AuOp::IntegrityAccept, Ok(v)) => {
+            app.auth.busy = false;
+            let n = model::arr(&v, &["changes"]).len();
+            app.toast(Tone::Ok, format!("Accepted the files as they are now ({n} change{}).", if n == 1 { "" } else { "s" }));
+            let t = match v.get("auth").cloned() {
+                Some(st) => apply(app, st),
+                None => refresh(app),
+            };
+            Task::batch([t, crate::payment::refresh(app)])
+        }
+        (AuOp::IntegrityAccept, Err(e)) => {
+            app.auth.busy = false;
+            app.toast(Tone::Warn, e.message);
+            Task::none()
+        }
         (AuOp::Book, Ok(v)) => {
             app.auth.book = v.get("book").cloned();
             Task::none()
@@ -631,6 +683,7 @@ pub fn apply(app: &mut App, v: Value) -> Task<Message> {
         app.auth.acct_menu = false;
     }
     if old_acct != new_acct {
+        app.auth.integrity_pass.clear();
         // Another account (or none): nothing typed for the previous one's wallets stays in the fields.
         app.pay.reset_view();
         app.pay.login_name.clear();

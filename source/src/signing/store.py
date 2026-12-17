@@ -58,6 +58,7 @@ class StoreError(RuntimeError):
 def load(path: Path = RULES_PATH, must_exist: bool = False) -> tuple[tuple[Rule, ...], int]:
     """(rules, version). A missing file means no rules yet, unless must_exist (the signer process sets it);
     anything else wrong raises StoreError."""
+    at_rest.expect_present(path)   # strict mode: a deleted rules file is an integrity problem, not "no rules"
     if not path.exists():
         if must_exist:
             raise StoreError(f"{path} is missing. If this is the first run, create it with `python -m signing init`; "
@@ -147,7 +148,13 @@ def read_json(path: Path) -> object:
 
 
 def write_json(path: Path, data: object, backup: bool = False) -> None:
-    """Crash-safe write. Raises OSError if it cannot finish; the old file is then still intact."""
+    """Crash-safe write. Raises OSError if it cannot finish; the old file is then still intact. A security file
+    is committed afterwards (at_rest: its new version recorded)."""
+    _write(path, data, backup)
+    at_rest.commit(path)
+
+
+def _write(path: Path, data: object, backup: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")   # unique per writer
     try:

@@ -71,6 +71,7 @@ def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(at_rest.seal_for(path, json.dumps(data, indent=2)), encoding="utf-8")
     tmp.replace(path)
+    at_rest.commit(path)
 
 
 def describe(pid: str) -> dict:
@@ -173,6 +174,7 @@ def create(label: str, password: str, chain_id: int, phone: dict | None = None, 
     pid = _new_id(label)
     d = profiles_dir() / pid
     d.mkdir(parents=True)
+    at_rest.forget(d)      # a deleted wallet's name used again: its old files are not expected here
     try:
         os.chmod(d, 0o700)
     except OSError:
@@ -202,6 +204,7 @@ def archive(pid: str) -> None:
     dest = profiles_dir() / ARCHIVE_DIR
     dest.mkdir(exist_ok=True)
     d.replace(dest / f"{pid}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}")
+    at_rest.forget(d)
 
 
 def delete(pid: str) -> None:
@@ -210,6 +213,7 @@ def delete(pid: str) -> None:
     if active_profile() == pid:
         (root() / ACTIVE_FILE).unlink(missing_ok=True)
     shutil.rmtree(d)
+    at_rest.forget(d)
 
 
 def adopt_legacy(label: str, admin: str | None = None) -> dict:
@@ -220,9 +224,10 @@ def adopt_legacy(label: str, admin: str | None = None) -> dict:
     pid = _new_id(label)
     d = profiles_dir() / pid
     d.mkdir(parents=True)
+    at_rest.forget(d)
     for name in _LEGACY_FILES:
         if (root() / name).exists():
-            (root() / name).replace(d / name)
+            at_rest.move(root() / name, d / name)   # security files are sealed again for their new path
     _write_json(d / "profile.json", _meta(label, admin))
     set_active(pid)
     return describe(pid)
@@ -250,6 +255,7 @@ def _save_policy(pid: str, raw: dict) -> None:
         tmp.unlink(missing_ok=True)
         raise ProfileError(str(e)) from None
     tmp.replace(path)
+    at_rest.commit(path)
 
 
 def set_limits(pid: str, per_tx: str, daily: str, *, expires_at: int | None = None, update_expiry: bool = False) -> None:
