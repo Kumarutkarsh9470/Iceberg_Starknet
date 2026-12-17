@@ -800,6 +800,8 @@ def _logout(reason: str) -> None:
         _gas_lock()
         _invalidate()
     _end_user_state()
+    from . import warmup
+    warmup.stop()   # the handler stays warm for whoever logs in next; nothing keeps checking for this wallet
 
 
 def _end_user_state() -> None:

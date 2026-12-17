@@ -11,6 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use dashmap::DashMap;
+use futures_util::StreamExt as _;
 use reth_network::NetworkHandle;
 use reth_network_api::PeerId;
 use reth_primitives::TransactionSigned;
@@ -63,6 +64,9 @@ pub struct RpcState {
     provenance: crate::provenance::Book,
     /// Snapshots a caller holds while it prepares one operation (RPC spec 3.1).
     leases: Arc<Leases>,
+    /// Random per process: a client that sees it change knows this handler
+    /// restarted (and re-registers its warm-up, RPC spec 3.3).
+    instance: String,
 }
 
 /// Time allowed for each attempt of a provider or simulation request.
@@ -438,6 +442,7 @@ impl RpcState {
             receipts_withheld: Default::default(),
             provenance: Default::default(),
             leases: Default::default(),
+            instance: format!("{:016x}", rand::random::<u64>()),
         })
     }
 
@@ -640,6 +645,21 @@ impl RpcState {
                 let storage = args.get(1).and_then(|options| options["storage"].as_bool()).unwrap_or(false);
                 self.bal.prefetch(addresses, storage).await.map_err(request_error)
             }
+            // [[[address, [slots]], ...]]: exact storage slots acquired at the
+            // served block through the verified read path (RPC spec 3.3).
+            "crawler_prefetchSlots" => {
+                let targets = prefetch_slot_targets(params)?;
+                let bal = &self.bal;
+                let answered: Vec<bool> = futures_util::stream::iter(targets)
+                    .map(|(address, slot)| async move {
+                        bal.read("eth_getStorageAt", &json!([address.to_string(), format!("{slot:#x}"), "latest"])).await.is_some()
+                    })
+                    .buffer_unordered(8)
+                    .collect()
+                    .await;
+                let local = answered.iter().filter(|answered| **answered).count();
+                Ok(json!({"slots": answered.len(), "answered": local, "unavailable": answered.len() - local}))
+            }
             // [[addresses], slot]: which roots each SNAP peer serves, by depth.
             "crawler_snapPeerProbe" => {
                 let args = params.as_array().cloned().unwrap_or_default();
@@ -735,6 +755,7 @@ impl RpcState {
                     .count();
                 Ok(json!({
                     "chain_id": self.chain_id,
+                    "instance": self.instance,
                     // The third party that sees whatever local state cannot answer.
                     "fallback_provider": self.read_source(),
                     // The third parties a first read of an account can reach when
@@ -1381,6 +1402,36 @@ fn pin_log_filter(params: &Value, block: impl Fn(Option<u64>) -> Option<(u64, B2
     Some(Pin { params: json!([pinned]), number, hash })
 }
 
+/// Most addresses and slots one `crawler_prefetchSlots` may name.
+const MAX_PREFETCH_ADDRESSES: usize = 16;
+const MAX_PREFETCH_SLOTS: usize = 256;
+
+/// The (address, slot) pairs of `crawler_prefetchSlots [[[address, [slots]], ...]]`,
+/// each once, within the bounds.
+fn prefetch_slot_targets(params: &Value) -> Result<Vec<(Address, alloy_primitives::U256)>, (i64, String)> {
+    let invalid = || (-32602, "Expected [[[address, [slots]], ...]]".to_owned());
+    let groups = params.as_array().filter(|args| args.len() == 1).and_then(|args| args[0].as_array()).ok_or_else(invalid)?;
+    if groups.len() > MAX_PREFETCH_ADDRESSES {
+        return Err((-32602, format!("at most {MAX_PREFETCH_ADDRESSES} addresses per request")));
+    }
+    let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for group in groups {
+        let pair = group.as_array().filter(|pair| pair.len() == 2).ok_or_else(invalid)?;
+        let address: Address = pair[0].as_str().and_then(|raw| raw.parse().ok()).ok_or_else(invalid)?;
+        for slot in pair[1].as_array().ok_or_else(invalid)? {
+            let slot: alloy_primitives::U256 = slot.as_str().and_then(|raw| raw.parse().ok()).ok_or_else(invalid)?;
+            if seen.insert((address, slot)) {
+                targets.push((address, slot));
+            }
+        }
+    }
+    if targets.len() > MAX_PREFETCH_SLOTS {
+        return Err((-32602, format!("at most {MAX_PREFETCH_SLOTS} slots per request")));
+    }
+    Ok(targets)
+}
+
 /// Where a state method's block selector is (`None`: it takes none).
 pub fn selector_index(method: &str) -> Option<usize> {
     match method {
@@ -1799,6 +1850,20 @@ mod tests {
         assert!(unknown_block("header not found") && unknown_block("Unknown block"));
         assert!(unknown_block("header for hash not found") && unknown_block("hash 0x01 is not currently canonical"));
         assert!(!unknown_block("execution reverted"));
+    }
+
+    #[test]
+    fn prefetched_slots_are_bounded_and_deduplicated() {
+        let a = "0x00000000000000000000000000000000000000c1";
+        let targets = prefetch_slot_targets(&json!([[[a, ["0x1", "0x01", "0x2"]]]])).unwrap();
+        assert_eq!(targets.len(), 2, "0x1 and 0x01 are one slot");
+        for bad in [json!([]), json!([[a]]), json!([[[a, "0x1"]]]), json!([[["nope", ["0x1"]]]]), json!([[[a, ["zz"]]]])] {
+            assert_eq!(prefetch_slot_targets(&bad).unwrap_err().0, -32602, "{bad}");
+        }
+        let many: Vec<Value> = (0..17).map(|i| json!([format!("0x{:040x}", i + 1), ["0x1"]])).collect();
+        assert!(prefetch_slot_targets(&json!([many])).is_err(), "17 addresses");
+        let slots: Vec<String> = (0..257).map(|i| format!("{i:#x}")).collect();
+        assert!(prefetch_slot_targets(&json!([[[a, slots]]])).is_err(), "257 slots");
     }
 
     #[test]
