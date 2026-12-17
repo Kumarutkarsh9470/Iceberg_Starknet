@@ -236,7 +236,7 @@ def test_signing_time_recheck_covers_mints():
     check = make_send_authorizer(SimpleNamespace(security_module=sm))
     prepared = SimpleNamespace(payload={"call": {"function": "mint", "owner": OWNER}})
     assert "spending rule" in check("nft", "0x" + "33" * 20, 0, sm.engine.chain_id, prepared)
-    assert check("token", "0x" + "33" * 20, 0, sm.engine.chain_id, prepared) is None
+    assert "incomplete" in check("token", "0x" + "33" * 20, 0, sm.engine.chain_id, prepared)   # P0-3: checked too
 
 
 def test_executor_cancels_a_mint_the_rules_deny():

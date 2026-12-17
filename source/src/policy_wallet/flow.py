@@ -177,35 +177,99 @@ def _after_cancel(state: dict) -> str:
     return "sanitize" if state["approval"].decision == "edit" else "respond"
 
 
-def make_send_authorizer(connector):
-    """SessionSigner.authorize_send: the owner's Cedar rules re-checked at the signing boundary for an ETH send
-    (rules, the clock and the 24h total can change while the preview is open). Returns why not, or None.
-    Token / swap / private / pause entries were reviewed when prepared and are bounded on-chain. An NFT mint is
-    checked again here: nothing on-chain limits how often the session key mints."""
+# Kinds the owner's off-chain rules do not apply to, by design: wrap / unwrap move ETH <-> WETH inside the wallet
+# (nothing leaves it; spending the WETH later is checked as ETH), and a pause only freezes the wallet (never blocked).
+NO_RULE_KINDS = frozenset({"wrap", "pause"})
+# Lending actions that bring money back or reduce debt: bounded on-chain by the contract's health-factor floor.
+LEND_RETURNS = frozenset({"withdraw", "borrow", "repay"})
+
+
+def rules_fingerprint(rules) -> str:
+    """What the owner's off-chain policy is right now: the committed rules (and their version), their chain and the
+    address book they resolve names with. Not the 24h ledgers: those change with every payment. A payment prepared
+    under one fingerprint is not signed under another (SessionSigner.policy_version)."""
+    import hashlib
+    import json
+    if rules is None:
+        return "unavailable"
+    engine = rules.engine
+    body = {"version": engine.version, "chain": engine.chain_id,
+            "rules": [r.to_json() for r in engine.rules],
+            "contacts": {n: str(a).lower() for n, a in sorted(engine.contacts.items())}}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def make_authorizer(module):
+    """SessionSigner.authorize_send: the one signing-time authorizer for every kind the signer prepares, checked
+    against the rules `module()` returns NOW (the clock and the 24h totals change while a preview is open). Each kind
+    gets the same check it got when prepared (executor.node): what leaves the wallet, to whom, in which asset.
+    Returns why not, or None. A kind with no decision here is refused (fail closed)."""
     def authorize_send(kind, to, value_wei, chain_id, prepared):
-        if kind not in ("send", "nft"):
-            return None
+        try:
+            return decide(kind, to, value_wei, chain_id, prepared)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return f"Nothing was signed: the prepared {kind} transaction is incomplete, so it can't be checked."
+
+    def decide(kind, to, value_wei, chain_id, prepared):
         from core import Address, Wei
         from signing.policy import DENIED_NO_RULE
-        rules = connector.security_module
-        if kind == "nft":
-            payload = prepared.payload if isinstance(prepared.payload, dict) else {}
-            owner = (payload.get("call") or {}).get("owner")
-            v, explanation = rules.check_nft_mint(Address(str(owner)), chain_id=chain_id)
-            return None if v.allowed else (explanation or DENIED_NO_RULE)
+        if kind in NO_RULE_KINDS:
+            return None
+        payload = getattr(prepared, "payload", None)
+        call = (payload.get("call") if isinstance(payload, dict) else None) or {}
+        rules = module()
+        if rules is None:
+            return "Nothing was signed: your spending rules are not loaded, so this can't be checked."
         if chain_id != rules.engine.chain_id:
             return (f"Nothing was sent: your spending rules are set for chain {rules.engine.chain_id}, but this payment "
                     f"is for chain {chain_id}.")
-        v, explanation = rules.check_send(Address(str(to)), Wei(int(value_wei)), chain_id=chain_id)
-        return None if v.allowed else (explanation or DENIED_NO_RULE)
+
+        def spend(asset, target, amount):
+            asset = str(asset).upper()
+            if asset == "USDC":
+                v, why = rules.check_usdc_spend(Address(str(target)), int(amount), chain_id=chain_id)
+            elif asset in ("ETH", "WETH"):
+                v, why = rules.check_send(Address(str(target)), Wei(int(amount)), chain_id=chain_id)
+            else:
+                return f"Nothing was signed: your spending rules have no limits for {asset}, so this can't be checked."
+            return None if v.allowed else (why or DENIED_NO_RULE)
+
+        if kind == "send":
+            return spend("ETH", to, value_wei)
+        if kind == "private":          # the vault hides the recipient: the rules see the vault as the payee
+            return spend("ETH", call["vault"], call["amountWei"])
+        if kind == "token":
+            return spend(call["symbol"], call["to"], call["amount"])
+        if kind == "swap":             # what is given up goes to the router
+            return spend(call["assetIn"], call["router"], call["amountIn"])
+        if kind == "lend":
+            if call.get("action") in LEND_RETURNS:
+                return None
+            if call.get("action") != "supply":
+                return f"Nothing was signed: unknown lending action {call.get('action')!r}."
+            amount = call["expectedAmount"] if call.get("amount") == "max" else call["amount"]
+            return spend(call["asset"], call["pool"], amount)
+        if kind == "nft":              # nothing on-chain limits how often the session key mints
+            v, why = rules.check_nft_mint(Address(str(call.get("owner"))), chain_id=chain_id)
+            return None if v.allowed else (why or DENIED_NO_RULE)
+        return f"Nothing was signed: no spending rule check is defined for {kind!r} transactions."
     return authorize_send
+
+
+def make_send_authorizer(connector):
+    """The authorizer over a fixed connector (kept for callers and tests that build one directly)."""
+    return make_authorizer(lambda: connector.security_module)
 
 
 def attach_policy_wallet(g, connector, signer, state_modules: Iterable[str]):
     """Add the PolicyWallet nodes to StateGraph `g` (which has `interpret`, `sanitize` and `respond`).
     Returns the checkpointer to compile the graph with (in-memory only)."""
     if connector is not None:
-        signer.authorize_send = make_send_authorizer(connector)
+        # The rules as they are when the approval is signed: the engine points `rules_module` at its live security
+        # module (rebuilt when the address book changes); otherwise this run's connector.
+        current = getattr(signer, "rules_module", None) or (lambda: connector.security_module)
+        signer.authorize_send = make_authorizer(current)
+        signer.rules_version = lambda: rules_fingerprint(current())
 
     g.add_node("request_approval", timed("request_approval", request_approval_node))
     g.add_node("approve", approve_node)

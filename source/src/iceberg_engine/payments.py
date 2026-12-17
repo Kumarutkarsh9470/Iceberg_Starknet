@@ -116,8 +116,8 @@ def _file_stamps():
 def _reload_files(signer) -> None:
     """Re-read signer_policy.json and wallet.json into the cached signer when the admin page changed them.
 
-    A limit edit keeps a waiting payment and the lockout. A different contract address cancels the waiting payment
-    (it was prepared and shown for the old contract) but keeps the lockout. An unreadable policy file refuses
+    A limit edit or a different contract address cancels the waiting payment (it was prepared and shown under the old
+    policy) but keeps the lockout. An unreadable policy file refuses
     to go on rather than keep signing with the old limits."""
     import json
 
@@ -138,6 +138,10 @@ def _reload_files(signer) -> None:
         wallet = None             # keep the last good address; status() then reports the problem
     if wallet is not None and signer.wallet is not None and wallet.lower() != str(signer.wallet).lower():
         _drop_flow("the wallet's contract address changed")
+    elif policy != signer.policy:
+        # A payment is approved under the policy it was prepared under (signer.policy_version): a limit edit
+        # ends the waiting one now, rather than at the password.
+        _drop_flow("the wallet's limits changed")
     with signer.lock:
         signer.policy = policy
         if wallet is not None:
@@ -240,6 +244,10 @@ def build(planner, connector, gmail_client=False, nft_image: bytes | None = None
         planner = (planner or PLLM()).for_private(s.get("private_recipients") or [])
     base = (PolicyWalletAccount.from_status(signer, s).with_nft_image(nft_image)   # as connect(), no second read
             .with_private_mode(private))
+    # Signing-time checks and the policy version use the engine's live rules (rebuilt when the address book
+    # changes), not only this run's snapshot: a rule or contact change after the preview refuses the approval.
+    from . import _security_module
+    signer.rules_module = _security_module
     compiled = graph.build_graph(planner=planner, wallet_factory=base.fresh, connector=connector, policy_wallet=signer,
                                    gmail_client=gmail_client)
     return compiled, {"configurable": {"thread_id": uuid4().hex}}

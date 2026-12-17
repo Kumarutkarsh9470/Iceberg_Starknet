@@ -186,7 +186,8 @@ def _pay(engine, to: str, wei: int, name: str):
     # Cedar is not under test here: the signer's final re-check (authorize_send) sees an allow-all rulebook.
     allow = lambda to, wei, chain_id=None, **_: (SimpleNamespace(allowed=True), "")
     connector = SimpleNamespace(security_module=SimpleNamespace(ledger=FakeLedger(), check_send=allow,
-                                                                engine=SimpleNamespace(chain_id=31337)))
+                                                                engine=SimpleNamespace(chain_id=31337, version=0,
+                                                                                       rules=(), contacts={})))
     g = StateGraph(State)
     g.add_node("sanitize", lambda s: {"stopped_at": "sanitize"})
     g.add_node("interpret", lambda s: {"prepared": signer.prepare_send(to, wei, name), "stopped_at": "interpret"})

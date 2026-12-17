@@ -27,6 +27,8 @@ LOCKOUT_S = 15 * 60            # how long that lock lasts
 PENDING_TTL_S = 300            # a prepared payment must be approved within this time (same as the approval step)
 MAX_PENDING = 3                # at most this many payments waiting for approval; more is refused (flooding)
 KEEP_FINISHED = 50             # outcomes kept in memory for the agent graph to read back
+POLICY_VERSION_HEX = 16        # characters of the policy version (sha256 hex) shown in every prepared payload
+POLICY_FIELDS = ("chain_id", "max_wei_per_tx", "daily_limit_wei", "private_recipients", "session_expires_at")
 MAX_NAME_CHARS = 64            # longest address-book name shown on the approval screen (display only)
 SWAP_DEADLINE_MARGIN_S = 180   # a swap's on-chain deadline: the approval window plus this (time to be mined)
 NONCE_MEMORY_S = 600           # a nonce this signer broadcast is reserved locally this long (RPC "pending" can lag)
@@ -184,7 +186,7 @@ class FeeCondition:
 
 @dataclass
 class _Pending:
-    kind: str                       # send | private | pause | token | swap
+    kind: str                       # send | private | pause | token | swap | wrap | lend | nft
     tx: dict
     tx_hash: str                    # unsigned tx hash
     expect: tuple                   # (function name, args) the signed calldata must decode to
@@ -202,6 +204,7 @@ class _Pending:
     charged_wei: int = 0            # what the daily spend record holds for this payment ...
     charged_day: str = ""           # ... and the UTC day it was added to
     watchers: list = field(default_factory=list)   # fn(outcome dict), called when the chain changes the outcome
+    policy_version: str = ""        # SessionSigner.policy_version() when prepared: signed only under the same one
 
 
 def _nonces(entry) -> list[int]:
@@ -437,6 +440,16 @@ class SessionSigner:
         self.policy = policy
         return None
 
+    def policy_version(self) -> str:
+        """The policy a payment is prepared and approved under: this signer's limits (signer_policy.json), the
+        PolicyWallet it signs for, and the owner's off-chain rules and address book (`rules_version`, set by
+        policy_wallet.flow). It is in every prepared payload (so the approval digest covers it), and a payment is
+        not signed when it changed in between: the owner reviews it again under the new policy."""
+        signer = {f: getattr(self.policy, f, None) for f in POLICY_FIELDS}
+        rules = getattr(self, "rules_version", None)
+        body = {"signer": signer, "wallet": str(self.wallet).lower(), "rules": rules() if rules is not None else None}
+        return hashlib.sha256(json.dumps(body, sort_keys=True, default=str).encode()).hexdigest()[:POLICY_VERSION_HEX]
+
     # ---- on-chain reads ----
     def read(self, name: str, *args):
         return self.rpc.read(self.wallet, name, *args)
@@ -598,10 +611,12 @@ class SessionSigner:
         pid = "pw-" + secrets.token_hex(8)
         h = self.unsigned_hash(tx)
         more = list(more or [])
+        version = self.policy_version()
         payload = {
             "pendingId": pid, "wallet": self.wallet, "sessionKey": self.address, "chainId": tx["chainId"],
             "nonce": tx["nonce"], "gas": tx["gas"], "maxFeePerGas": str(tx["maxFeePerGas"]),
             "maxPriorityFeePerGas": str(tx["maxPriorityFeePerGas"]), "data": tx["data"], "txHash": h, "call": call,
+            "policyVersion": version,
         }
         txs = [tx, *(t for t, _, _ in more)]
         max_fee = sum(t["gas"] * t["maxFeePerGas"] for t in txs)
@@ -615,7 +630,8 @@ class SessionSigner:
         summary = [*summary, f"Max fee {wei_to_eth(max_fee)} ETH (paid by the session key {self.address})", where]
         prepared = PreparedAction("tx", action, payload, tuple(summary), expires_at=now + PENDING_TTL_S)
         self._pending[pid] = _Pending(kind, tx, h, expect, prepared, digest(prepared), now + PENDING_TTL_S,
-                                      value_wei, to, target=target, more=more, fee_condition=fee_condition)
+                                      value_wei, to, target=target, more=more, fee_condition=fee_condition,
+                                      policy_version=version)
         self.audit("prepared", pendingId=pid, kind=kind, txHash=h, **({"to": to, "valueWei": str(value_wei)}
                                                                       if kind == "send" else {}), **(audit or {}))
         return prepared
@@ -1436,6 +1452,8 @@ class SessionSigner:
                 return self._finish(pending_id, Result("declined", "declined by the user"))
             if (why := self._reload_config(entry)):
                 return self._finish(pending_id, Result("rejected", f"{why}; nothing was signed"))
+            if entry.kind != "pause" and (why := self._policy_changed(entry)):
+                return self._finish(pending_id, Result("rejected", why))
             phone_secret = phone_unlock.secret_for(self.address) if self.keystore.needs_phone else None
             if self.keystore.needs_phone and phone_secret is None:
                 # Not a wrong password: no attempt is counted and the payment stays open until it expires.
@@ -1852,10 +1870,24 @@ class SessionSigner:
                 return why
         return None
 
+    def _policy_changed(self, entry: "_Pending") -> str | None:
+        """Why `entry` must not be signed because the policy changed since it was prepared, else None. A pause is
+        never held back (freezing must always work)."""
+        try:
+            now = self.policy_version()
+        except Exception as e:  # noqa: BLE001 - fail closed
+            return f"Nothing was signed: the wallet's rules could not be read ({type(e).__name__})."
+        if now != entry.policy_version:
+            self.audit("policy_changed", pendingId=next((p for p, e in self._pending.items() if e is entry), None),
+                       prepared=entry.policy_version, now=now)
+            return ("Nothing was signed: your limits, spending rules or contacts changed after this was prepared. "
+                    "Send the request again to review it under the new settings.")
+        return None
+
     def _final_authorization(self, entry: "_Pending") -> str | None:
-        """The owner's off-chain (Cedar) rules, checked again at the signing boundary. Set by
+        """The owner's off-chain (Cedar) rules, checked again at the signing boundary for every kind. Set by
         policy_wallet.flow as `authorize_send(kind, to, value_wei, chain_id, prepared) -> reason | None`:
-        rules, the clock and the 24h total can change while the preview is open. Any failure refuses."""
+        the clock and the 24h totals can change while the preview is open. Any failure refuses."""
         check = getattr(self, "authorize_send", None)
         if check is None:
             return None

@@ -209,7 +209,8 @@ def _signer_on_files():
 
 
 def test_policy_edit_is_reread_in_place(tmp_path, monkeypatch):
-    """A limit edit in Admin reaches the cached signer without a rebuild: the lockout and the waiting payment stay."""
+    """A limit edit in Admin reaches the cached signer without a rebuild: the lockout stays (no flow is open here;
+    an open one is cancelled, test_limit_edit_cancels_the_waiting_payment)."""
     from iceberg_engine import payments
     _files(tmp_path, monkeypatch)
     signer = _signer_on_files()
@@ -233,6 +234,22 @@ def test_new_contract_address_cancels_the_waiting_payment(pay, tmp_path, monkeyp
     payments._reload_files(signer)
     assert signer.cancelled == ["pw-1"] and payments._P.flow is None
     assert signer.wallet.lower() == "0x" + "d2" * 20 and signer._locked_until == 123.0
+
+
+def test_limit_edit_cancels_the_waiting_payment(pay, tmp_path, monkeypatch):
+    """P0-3: a payment is approved under the policy it was prepared under. A limit edit ends the waiting one now
+    (the signer would refuse it at the password anyway); the lockout stays."""
+    _, payments, signer, _, _, _ = pay
+    _files(tmp_path, monkeypatch)
+    from policy_wallet.config import Paths
+    from policy_wallet.signer_policy import SignerPolicy
+    signer.lock, signer.wallet, signer._locked_until = __import__("threading").RLock(), "0x" + "C1" * 20, 123.0
+    signer.policy = SignerPolicy.load(Paths.policy)
+    monkeypatch.setattr(payments._P, "files", payments._file_stamps())
+    _files(tmp_path, monkeypatch, per_tx="0.02")
+    payments._reload_files(signer)
+    assert signer.cancelled == ["pw-1"] and payments._P.flow is None
+    assert signer.policy.max_wei_per_tx == 2 * 10 ** 16 and signer._locked_until == 123.0
 
 
 def test_unreadable_policy_refuses_instead_of_keeping_old_limits(tmp_path, monkeypatch):

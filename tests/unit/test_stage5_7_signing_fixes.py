@@ -241,7 +241,8 @@ def test_v02_send_authorizer_uses_cedar_rules():
     assert auth("send", str(BOB), ETH // 2, chain, None) is None
     assert "spending rule" in auth("send", str(BOB), 2 * ETH, chain, None)
     assert "chain" in auth("send", str(BOB), ETH // 2, chain + 1, None)
-    assert auth("token", str(BOB), 0, chain, None) is None
+    # P0-3: every kind is checked at signing; a token entry without its call details is refused, not waved through
+    assert "incomplete" in auth("token", str(BOB), 0, chain, None)
 
 
 # ---------------------------------------------------------------- owner bridge Host check (C-V03)
