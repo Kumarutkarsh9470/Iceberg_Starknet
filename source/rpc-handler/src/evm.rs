@@ -166,9 +166,6 @@ struct TieredDb {
     view: Arc<StateView>,
     /// The published head and its snapshot, fixed for the whole request.
     published: Arc<crate::bal::Published>,
-    /// False for an older retained block named by the request: healing
-    /// replays access lists up to the served block only, so it is skipped.
-    served: bool,
     ancestors: Arc<dyn Ancestors>,
     block: StateBlock,
     session: Session,
@@ -302,7 +299,8 @@ impl TieredDb {
         let (proven, code) = match result {
             Ok(value) => value,
             Err(error) => {
-                if self.view.proofs.snap().is_none() || !self.served { return Err(error); }
+                // Healing works at the pinned block itself, served or older (RPC spec 3.1).
+                if self.view.proofs.snap().is_none() { return Err(error); }
                 self.view.heal(&self.published, address, None, self.deadline).await?;
                 if let Some(value) = self.local_account(address).await? { return Ok(value); }
                 return Err(error);
@@ -328,7 +326,7 @@ impl TieredDb {
         let (proven, value) = match self.session.storage(address, slot, &self.block).await {
             Ok(value) => value,
             Err(error) => {
-                if self.view.proofs.snap().is_none() || !self.served { return Err(error); }
+                if self.view.proofs.snap().is_none() { return Err(error); }
                 self.view.heal(&self.published, address, Some(slot), self.deadline).await?;
                 if let Some(value) = self.local_slot(address, slot).await? { return Ok(value); }
                 return Err(error);
@@ -729,6 +727,7 @@ impl LocalEvm {
         let result = match self.try_execute(method, params).await {
             Ok(outcome) => Some(outcome),
             Err(reason) => {
+                crate::provenance::note(|record| record.fallback(reason));
                 *self.forwarded.lock().unwrap().entry(reason).or_default() += 1;
                 None
             }
@@ -770,7 +769,6 @@ impl LocalEvm {
         TieredDb {
             view: self.view.clone(),
             block: published.exec.state_block(),
-            served: self.view.is_served(&published),
             published,
             ancestors: self.ancestors.clone(),
             session: self.view.proofs.session_until(deadline),
@@ -801,6 +799,7 @@ impl LocalEvm {
         let started = std::time::Instant::now();
         let published = self.view.resolve(args.get(1), class, started + self.budget).await?;
         let exec = published.exec.clone();
+        let pin_verified = published.verified;
         let (cfg, block) = environment(&self.chain_spec, self.chain_id, &exec.header);
         let plain = request.from.into_iter().chain([block.beneficiary]).collect();
         let db = self.tiered_db(published, started + self.budget, plain);
@@ -811,7 +810,7 @@ impl LocalEvm {
         let chain_id = self.chain_id;
         let buffer_bps = self.buffer_bps;
         // The lookups run on that thread, still as this wallet's work.
-        let work = crate::net::carry_wallet(move || run(&method, request, db, cfg, block, chain_id, buffer_bps));
+        let work = crate::provenance::carry(crate::net::carry_wallet(move || run(&method, request, db, cfg, block, chain_id, buffer_bps)));
         let outcome = tokio::task::spawn_blocking(work)
             .await
             .map_err(|_| "state_lookup_failed")?;
@@ -821,7 +820,14 @@ impl LocalEvm {
             push_sample(&mut self.counters.waves.lock().unwrap(), waves.load(Ordering::Relaxed));
         }
         match outcome {
-            Some(outcome) => Ok(outcome),
+            Some(outcome) => {
+                // Executed over state verified at this pin: verified, anchored as the pin is.
+                let head = exec.head;
+                let verified = pin_verified;
+                crate::provenance::note(|record| record.verified_at(
+                    crate::provenance::Source::LocalEvm, head.number, head.hash, verified));
+                Ok(outcome)
+            }
             None if over_budget.load(Ordering::Relaxed) => {
                 self.counters.over_budget.fetch_add(1, Ordering::Relaxed);
                 if self.forward_over_budget {
@@ -1918,6 +1924,50 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn provenance_names_the_pin_its_anchor_and_what_left_this_computer() {
+        use crate::provenance::traced;
+        // RPC spec finding 5: no false "verified" label, and disclosure is recorded.
+        let setup = Setup::new(&[]).await;
+        let n = setup.exec.head;
+        let evm = &setup.evm;
+        let call = json!([{"from": WALLET.to_string(), "to": READER.to_string()}, "latest"]);
+        // Cold: the touched accounts are proven at the proof endpoint (keys disclosed),
+        // then executed locally (verified, anchored to the authenticated head).
+        let (outcome, cold) = traced(evm.execute("eth_call", &call)).await;
+        assert_eq!(outcome, Some(Outcome::Ok(word(42))));
+        let json = cold.to_json();
+        assert_eq!(cold.label(), "verified");
+        assert_eq!(json["sources"], json!(["provider_proof", "local_revm"]));
+        assert_eq!((json["anchor"].as_str(), json["verification"].as_str()), (Some("authenticated"), Some("verified")));
+        assert_eq!(json["block"]["hash"], json!(n.hash));
+        assert_eq!(json["disclosed"], json!({"walletKeys": true, "fullRequest": false, "fullCalldata": false}));
+        // Warm: everything is local now, nothing leaves.
+        let (_, warm) = traced(evm.execute("eth_call", &call)).await;
+        assert_eq!(warm.to_json()["sources"], json!(["local_revm"]));
+        assert!(!warm.disclosed().wallet_keys);
+        // A provisional tip is labelled provisional; the older verified pin stays authenticated.
+        let tip = advance(&setup, &setup.exec, 43, false).await;
+        let (_, at_tip) = traced(evm.execute("eth_call", &call)).await;
+        assert_eq!((at_tip.label(), at_tip.to_json()["anchor"].as_str()), ("provisional", Some("provisional")));
+        assert_eq!(at_tip.to_json()["block"]["hash"], json!(tip.head.hash));
+        let older = json!([{"from": WALLET.to_string(), "to": READER.to_string()}, format!("{:#x}", n.number)]);
+        let (outcome, at_n) = traced(evm.execute("eth_call", &older)).await;
+        assert_eq!(outcome, Some(Outcome::Ok(word(42))));
+        assert_eq!((at_n.label(), at_n.to_json()["block"]["hash"].clone()), ("verified", json!(n.hash)));
+        // State reads take the same route and say which block answered.
+        let view = &setup.view;
+        let (value, read) = traced(view.read("eth_getStorageAt", &json!([READER.to_string(), "0x1", format!("{:#x}", n.number)]))).await;
+        assert_eq!(value, Some(json!(format!("{:#066x}", 42))));
+        assert_eq!((read.label(), read.to_json()["source"].as_str()), ("verified", Some("local_state")));
+        // Not answered here: only why, no source and no false label.
+        let (outcome, forwarded) = traced(evm.execute("eth_call", &json!([{"to": READER.to_string()}, "earliest"]))).await;
+        assert_eq!(outcome, None);
+        assert_eq!(forwarded.to_json()["source"], "none");
+        assert!(forwarded.to_json()["fallbackReason"].is_string());
+        setup.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_retained_older_block_is_answered_locally_at_that_block() {
         // Faults.md 3.1: a request naming block N after N+1 is served.
         let setup = Setup::new(&[]).await;
@@ -1941,6 +1991,59 @@ mod tests {
         let slot = |tag: Value| { let params = json!([READER.to_string(), "0x1", tag]); async move { view.read("eth_getStorageAt", &params).await } };
         assert_eq!(slot(json!(format!("{:#x}", n.number))).await, Some(json!(format!("{:#066x}", 42))));
         assert_eq!(slot(json!("latest")).await, Some(json!(format!("{:#066x}", 43))));
+        setup.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_pin_is_completed_there_and_selectors_resolve_once() {
+        // RPC spec 3.1: state not yet known at an older retained pin is proven
+        // at that pin (not refused), "finalized" is the light client's block,
+        // and a malformed selector is never answered as if it named a block.
+        let setup = Setup::new(&[]).await;
+        let n = setup.exec.head;
+        let newest = advance(&setup, &setup.exec, 43, true).await;
+        let view = &setup.view;
+        let at = |method: &'static str, tag: Value| {
+            let params = json!([WALLET.to_string(), tag]);
+            async move { crate::provenance::traced(view.read(method, &params)).await }
+        };
+        let before = setup.requests();
+        let (balance, record) = at("eth_getBalance", json!(format!("{:#x}", n.number))).await;
+        assert_eq!(balance, Some(json!(format!("{:#x}", 10u64.pow(18)))), "WALLET was never read: proven at N");
+        assert!(setup.requests() > before, "fetched for the older pin");
+        assert_eq!(record.to_json()["block"]["hash"], json!(n.hash));
+        assert_eq!(record.to_json()["sources"], json!(["local_state", "provider_proof"]));
+        // Known now, at N and (unchanged since) at the served block.
+        let before = setup.requests();
+        assert_eq!(at("eth_getTransactionCount", json!("latest")).await.0, Some(json!("0x4")));
+        assert_eq!(setup.requests(), before);
+        // "finalized" resolves to the finalized hash on the served chain.
+        let (nonce, record) = at("eth_getTransactionCount", json!("finalized")).await;
+        assert_eq!(nonce, None, "no finalized source yet");
+        assert_eq!(record.to_json()["fallbackReason"], "no_finalized_head");
+        view.set_finalized(Box::new(move || Some(n.hash)));
+        let (nonce, record) = at("eth_getTransactionCount", json!("finalized")).await;
+        assert_eq!((nonce, record.to_json()["block"]["hash"].clone()), (Some(json!("0x4")), json!(n.hash)));
+        // An EIP-1898 hash with requireCanonical on the served chain is served.
+        let canonical = json!({"blockHash": newest.head.hash.to_string(), "requireCanonical": true});
+        assert_eq!(at("eth_getTransactionCount", canonical).await.0, Some(json!("0x4")));
+        // "safe" is not the finalized block: not answered here.
+        assert_eq!(at("eth_getBalance", json!("safe")).await.0, None);
+        // Malformed selectors: refused, never read as the latest block.
+        for bad in [
+            json!({"blockHash": n.hash.to_string(), "blockNumber": "0x1"}),
+            json!({"blockNumber": format!("{:#x}", n.number), "requireCanonical": true}),
+            json!({"blockHash": n.hash.to_string(), "requireCanonical": "yes"}),
+            json!({"blockHash": n.hash.to_string(), "extra": 1}),
+            json!({}),
+            json!(5),
+            json!("0xzz"),
+            json!("newest"),
+        ] {
+            assert!(crate::bal::parse_selector(Some(&bad)).is_err(), "{bad}");
+            let (value, record) = at("eth_getBalance", bad.clone()).await;
+            assert_eq!((value, record.to_json()["fallbackReason"].clone()), (None, json!("invalid_selector")), "{bad}");
+        }
         setup.cleanup().await;
     }
 

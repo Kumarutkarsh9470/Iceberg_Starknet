@@ -540,8 +540,9 @@ that can, so a later source sees only what the earlier ones could not answer:
 | --- | --- |
 | `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt` at the served block, any address | Verified local state. A value not known yet: SNAP peers, then proof endpoints (see "State and chain data from peers") |
 | `eth_call`, `eth_estimateGas`, `eth_createAccessList` at the served block | Local revm over the same state |
-| The same reads and calls at an older retained block (one of the diff layers or the disk block, at or below the newest verified block), by number, hash or EIP-1898 object | Local state and revm at that block (`StateView::resolve`); no proof healing for it |
-| The same reads and calls at another block, with state overrides, or with blob or EIP-7702 fields | Provider. A `latest` or untagged state request is sent with the served block's number (`rpc::pin_latest`); on "unknown block" it is asked again after 1 s, then sent unchanged |
+| The same reads and calls at an older retained block (one of the diff layers or the disk block, at or below the newest verified block), by number, hash, EIP-1898 object or `finalized` (the light client's finalized block) | Local state and revm at that block (`StateView::resolve`, resolved once per request). A value not known yet is acquired at that block the same way as at the served block (SNAP peers, older anchor plus access lists, proof endpoints) |
+| A malformed block selector (an EIP-1898 object with both or neither of `blockHash` / `blockNumber`, `requireCanonical` that is not a boolean or comes with a number, unknown fields, a bad quantity or tag) | Refused with `-32602`, never forwarded (`bal::parse_selector`) |
+| The same reads and calls at another block (`earliest`, `safe`, a block not retained), with state overrides, or with blob or EIP-7702 fields | Provider. A `latest` or untagged state request, or one naming a retained block by number, is pinned to that block of the served chain (`rpc::pin_request`): `{"blockHash", "requireCanonical": true}` for `eth_getBalance`, `eth_getTransactionCount`, `eth_getCode`, `eth_getStorageAt` and `eth_call`, the number for `eth_estimateGas` and `eth_createAccessList`. On "unknown block" it is asked again after 1 s, then sent unchanged (`fallbackReason` `pin_unavailable`). If the pinned block left the served chain while the provider answered, the answer is dropped and the request pinned again once; a second reorg is an error |
 | `eth_blockNumber` | The served block's number; provider while nothing is served |
 | Blocks, block receipts, `eth_feeHistory`, `eth_gasPrice`, `eth_maxPriorityFeePerGas` | Peers, checked against authenticated headers; then provider. `eth_getBlockReceipts` takes a number, a tag, an EIP-1898 object or a bare block hash (as Geth does) |
 | `eth_getLogs`, up to 10000 blocks per request | Peers: headers from the history archive (or the retained heads), then the receipts of blocks whose bloom matches, and the body only where a log matches; then provider. A range ending past the served block is an error ("block range extends beyond current head block"), never a shortened answer |
@@ -706,6 +707,8 @@ accepted by `eth_sendRawTransaction`.
 | `crawler_walletStatus` | `[]` | Short summary for a wallet UI: chain ID, whether local state is served and at which block (number, hash, timestamp, verified or provisional), lag, connected peers and those connected for 30 s or more, the fallback provider's host, the proof endpoints' hosts (`proof_endpoints`: where a first read of an account goes when peers do not serve it; such answers are proof-checked and labelled `verified`), and whether a simulation node is configured. Contacts nobody |
 | `eth_simulateV1` | as the standard method | Relayed to `simulation_rpc_url` after checking its chain ID |
 | `crawler_simulationParent` | `[block number]` | Hash of that block on the simulation node, so a caller can check both sides are on the same block |
+| `crawler_leaseSnapshot` | `[seconds?]` | Holds the served block's state for one operation (default 30 s, at most 120 s, at most 8 leases at once): `{lease, blockNumber, blockHash, verified, expiresIn}`. Requests that name `blockHash` (with `requireCanonical: true`) then all see that block while it stays on the served chain. The app's `Rpc.pinned()` uses it for each prepared operation |
+| `crawler_releaseSnapshot` | `[lease]` | Releases a lease early; `true` if it was still held |
 
 `crawler_rpcStatus` also includes a `local` summary of the same counters.
 
@@ -859,9 +862,10 @@ Peer availability is measured with `scripts/snap_probe.py`. Use
 `--duration 86400` for a 24-hour run, then `--summarize FILE` for the results
 by depth and by peer.
 
-Limitations: state at blocks other than the served one is not served locally
-(peers keep roughly the last 100 state roots, and only the pinned block is
-executed). A transaction by hash that was not sent through this crawler is
+Limitations: state at blocks other than the retained ones (the diff layers and
+the disk block) is not served locally, and peers keep roughly the last 100
+state roots, so a value first read at an old retained block may need the proof
+endpoints. A transaction by hash that was not sent through this crawler is
 found only in the last 32 blocks. Peers that prune history do not have old
 receipts. The light client still uses the Beacon API.
 
@@ -1109,9 +1113,20 @@ whose ENR has a `snap` entry, each once. A wallet read with no free session goes
 to the proof endpoints (over Tor), not to the main node's direct SNAP peers.
 
 Each HTTP reply carries `X-Iceberg-Source`: one entry per request, in request
-order, `verified`, `provisional` (checked against a provider-named block the
-light client has not verified) or `provider` (forwarded, unchecked). The
-JSON-RPC body is unchanged; `rpc_metrics::source` sets it per request.
+order, `verified`, `provisional` (checked against a block the light client has
+not verified yet) or `provider` (any part forwarded and used unchecked). The
+JSON-RPC body is unchanged. The label is derived from the request's provenance
+record (`src/provenance.rs`), kept per request (also across `spawn_blocking`):
+the sources that answered (`local_state`, `snap`, `provider_proof`,
+`local_revm`, `peer_block_data`, `provider_response`), the block it is pinned to, the
+anchor (`authenticated`, `provisional`, `unavailable`), the verification
+(`verified`, `partially_verified`, `provider_trusted`), the coverage, the
+first fallback reason, and what left this computer (`walletKeys`,
+`fullRequest`, `fullCalldata`). A caller that sends `X-Iceberg-Provenance: 1`
+gets `X-Iceberg-Provenance-Token` (one token per request, comma-separated, in
+request order) and reads each record once with `crawler_provenance [token]`
+(kept at most 120 s, 1024 records). The app does this for the requests of a
+payment and shows them in the "what was sent" list.
 
 All outbound HTTP is built in `src/net.rs`; a test fails if another module builds
 a client or calls `tokio::spawn` (use `net::spawn`, which keeps the wallet key).

@@ -59,6 +59,10 @@ pub struct RpcState {
     /// Receipt lookups not sent to the provider because the transaction
     /// could not be mined yet (see `own_transaction`).
     receipts_withheld: std::sync::atomic::AtomicU64,
+    /// Provenance records of requests whose caller opted in, by one-time token.
+    provenance: crate::provenance::Book,
+    /// Snapshots a caller holds while it prepares one operation (RPC spec 3.1).
+    leases: Arc<Leases>,
 }
 
 /// Time allowed for each attempt of a provider or simulation request.
@@ -69,9 +73,15 @@ const SIMULATION_TIMEOUT: Duration = Duration::from_secs(20);
 /// app's RPC client waits, so it receives the outcome.
 const PROVIDER_LIMIT: Duration = Duration::from_secs(25);
 /// A forwarded "latest" state request is pinned to the served block (see
-/// `pin_latest`). A provider that has not seen that block yet is asked again
+/// `pin_request`). A provider that has not seen that block yet is asked again
 /// after this wait, once; then the request is sent unpinned.
 const PIN_RETRY_WAIT: Duration = Duration::from_secs(1);
+/// Snapshot leases: at most this many at once, each for at most MAX_LEASE
+/// (DEFAULT_LEASE when the caller names no time). A lease stops the layers
+/// from its block onwards from being flattened, so it is kept short.
+const MAX_LEASES: usize = 8;
+const DEFAULT_LEASE: Duration = Duration::from_secs(30);
+const MAX_LEASE: Duration = Duration::from_secs(120);
 /// How long a provider's confirmed chain ID is trusted before reads check it again.
 const CHAIN_CHECK_FOR: Duration = Duration::from_secs(60);
 const WALLET_STABLE_PEER_AGE: Duration = Duration::from_secs(30);
@@ -423,6 +433,8 @@ impl RpcState {
             direct_broadcasts: Default::default(),
             chain_checked: Default::default(),
             receipts_withheld: Default::default(),
+            provenance: Default::default(),
+            leases: Default::default(),
         })
     }
 
@@ -582,12 +594,17 @@ impl RpcState {
         if matches!(method, "eth_blockNumber" | "eth_getBlockByNumber" | "eth_getBlockByHash"
             | "eth_getBlockReceipts" | "eth_gasPrice" | "eth_maxPriorityFeePerGas" | "eth_getTransactionReceipt"
             | "eth_getTransactionByHash" | "eth_getLogs" | "eth_feeHistory" | "eth_syncing") {
-            match self.peer_data(method, params).await {
+            let (answer, tried) = crate::provenance::attempt(self.peer_data(method, params)).await;
+            match answer {
                 Ok(value) => {
+                    crate::provenance::merge(&tried);
+                    note_peer_answer(&self.bal, &value);
                     self.peer_answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     return Ok(value);
                 }
                 Err(error) => {
+                    crate::provenance::merge_failure(&tried);
+                    crate::provenance::note(|record| record.fallback("peer_data_unavailable"));
                     *self.last_peer_failure.lock().unwrap() = Some((method.to_owned(), format!("{error:#}")));
                     if self.state_url.is_none() {
                         self.would_forward.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -737,7 +754,7 @@ impl RpcState {
                     "watched_reads": {"local": bal["local_reads"], "forwarded": bal["fallback_reads"]},
                     "receipt_lookups_withheld": self.receipts_withheld.load(std::sync::atomic::Ordering::Relaxed),
                     "layered_state": bal["layered_state"], "proof_rpc": bal["proof_rpc"],
-                    "execution": self.local_execution_status()});
+                    "execution": self.local_execution_status(), "snapshot_leases": self.leases.len()});
                 Ok(json!({"chain_id":self.chain_id,"network_id":self.network_id,"state":state,"read_source":self.read_source(),
                     "local":local,"egress":self.egress.status(),"broadcast":self.broadcast_status(),
                     "traffic":self.metrics.snapshot(),"signing":"MetaMask signs locally; this server accepts signed transactions only"}))
@@ -921,44 +938,46 @@ impl RpcState {
                 // Watched addresses are answered from verified block access lists;
                 // everything else, and any read the local store cannot answer
                 // right now, goes to the provider.
-                let result = match self.bal.read(method, params).await {
-                    Some(local) => local,
+                let (local, tried) = crate::provenance::attempt(self.bal.read(method, params)).await;
+                let result = match local {
+                    Some(local) => {
+                        crate::provenance::merge(&tried);
+                        local
+                    }
                     None => {
+                        crate::provenance::merge_failure(&tried);
+                        crate::provenance::note(|record| record.fallback("not_answered_locally"));
                         let url = self.state_url.as_ref().ok_or_else(|| {
                             self.would_forward.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
                             (-32000, "Requested data is unavailable locally; execution RPC is disabled and the request was not forwarded".into())
                         })?;
-                        let pinned = self.bal.served_number().and_then(|number| pin_latest(method, params, number));
                         // One deadline for the chain check and the request.
                         let forwarded = crate::net::with_deadline(started + PROVIDER_LIMIT, async {
                             self.check_chain(url).await?;
-                            let Some(pinned) = &pinned else { return self.query(url, method, params).await };
-                            // Pinned, the answer reflects at least every block
-                            // this crawler has reported (receipts, block
-                            // number); a load-balanced provider's "latest" may not.
-                            for attempt in 0..2 {
-                                match self.query(url, method, pinned).await {
-                                    Err((_, message)) if unknown_block(&message) => {
-                                        if attempt == 0 { tokio::time::sleep(PIN_RETRY_WAIT).await; }
-                                    }
-                                    answer => return answer,
-                                }
-                            }
-                            self.query(url, method, params).await
+                            self.forward_pinned(url, method, params).await
                         });
-                        crate::rpc_metrics::source::mark(crate::rpc_metrics::source::PROVIDER);
+                        // What is sent is sent, whatever the provider answers.
+                        crate::provenance::note(|record| record.disclose(crate::provenance::forwarded(method)));
                         match forwarded.await {
                             // Providers prune old logs ("pruned history unavailable"):
                             // peers keep them, so they get the query after all.
-                            Err(error) if method == "eth_getLogs" && started.elapsed() + MIN_LOG_RETRY < LOG_ANSWER_LIMIT => match self.bal.logs_from_peers(params, LOG_ANSWER_LIMIT - started.elapsed()).await {
-                                Ok(logs) => {
-                                    crate::rpc_metrics::source::unmark(crate::rpc_metrics::source::PROVIDER);
-                                    self.peer_answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    logs
+                            Err(error) if method == "eth_getLogs" && started.elapsed() + MIN_LOG_RETRY < LOG_ANSWER_LIMIT => {
+                                let within = LOG_ANSWER_LIMIT - started.elapsed();
+                                match crate::provenance::attempt(self.bal.logs_from_peers(params, within)).await {
+                                    (Ok(logs), tried) => {
+                                        crate::provenance::merge(&tried);
+                                        crate::provenance::note(|record| record.coverage(crate::provenance::Coverage::Complete));
+                                        self.peer_answers.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        logs
+                                    }
+                                    (Err(_), _) => return Err(error),
                                 }
-                                Err(_) => return Err(error),
-                            },
-                            answer => answer?,
+                            }
+                            answer => {
+                                let answer = answer?;
+                                crate::provenance::note(crate::provenance::Record::provider_answer);
+                                answer
+                            }
                         }
                     }
                 };
@@ -1134,38 +1153,227 @@ impl RpcState {
     async fn query(&self, url: &str, method: &str, params: &Value) -> Result<Value, (i64, String)> {
         provider_call(&self.client, url, method, params).await
     }
+
+    /// `crawler_provenance([token])`: the provenance record of an earlier
+    /// request whose caller opted in, once; `null` when unknown or expired.
+    fn provenance_lookup(&self, params: &Value) -> Result<Value, Failure> {
+        let token = params.as_array().filter(|args| args.len() == 1).and_then(|args| args[0].as_str())
+            .filter(|token| token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| Failure::from((-32602, "Expected one provenance token".to_owned())))?;
+        Ok(self.provenance.take(token).map_or(Value::Null, |record| record.to_json()))
+    }
+
+    /// Keeps `record` for a caller that opted in; returns its token.
+    pub fn keep_provenance(&self, record: crate::provenance::Record) -> String {
+        self.provenance.keep(record)
+    }
+
+    /// Sends a state request to the provider pinned to the block it names on
+    /// the served chain (Faults.md 3.1; RPC spec 3.1): "latest" is resolved
+    /// once to the served block, an explicit retained number to its hash
+    /// here. So the answer reflects at least every block this crawler has
+    /// reported, and a load-balanced provider on another fork cannot answer
+    /// for a different block. A provider that has not seen the block yet is
+    /// asked again once, then the request goes as it came (noted as
+    /// `pin_unavailable`). If the pinned block left the served chain while
+    /// the provider answered, the answer is not used: the request is pinned
+    /// again once, and refused if that block leaves the chain too.
+    async fn forward_pinned(&self, url: &str, method: &str, params: &Value) -> Result<Value, (i64, String)> {
+        for _ in 0..2 {
+            let Some(pin) = pin_request(method, params, |number| self.bal.pin_block(number)) else {
+                return self.query(url, method, params).await;
+            };
+            let mut answer = None;
+            for attempt in 0..2 {
+                match self.query(url, method, &pin.params).await {
+                    Err((_, message)) if unknown_block(&message) => {
+                        if attempt == 0 { tokio::time::sleep(PIN_RETRY_WAIT).await; }
+                    }
+                    other => { answer = Some(other); break; }
+                }
+            }
+            let Some(answer) = answer else {
+                crate::provenance::note(|record| record.fallback("pin_unavailable"));
+                return self.query(url, method, params).await;
+            };
+            if self.bal.is_canonical(pin.hash) == Some(false) {
+                crate::provenance::note(|record| record.fallback("pinned_block_reorged"));
+                continue;
+            }
+            let answer = answer?;
+            crate::provenance::note(|record| record.block(pin.number, pin.hash));
+            return Ok(answer);
+        }
+        Err((-32000, "pinned_block_reorged: the block this request was pinned to left the served chain twice; retry".into()))
+    }
+
+    /// `crawler_leaseSnapshot([seconds?])`: holds the served block's snapshot
+    /// for one operation's reads (RPC spec 3.1). Requests that then name the
+    /// returned block hash (EIP-1898, `requireCanonical: true`) all see that
+    /// one block, while it stays on the served chain. Bounded: MAX_LEASES at
+    /// once, each for at most MAX_LEASE; released by `crawler_releaseSnapshot`
+    /// or when its time is up.
+    fn lease_snapshot(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let args = params.as_array().filter(|args| args.len() <= 1)
+            .ok_or_else(|| (-32602, "Expected an optional lease time in seconds".to_owned()))?;
+        let ttl = match args.first() {
+            None | Some(Value::Null) => DEFAULT_LEASE,
+            Some(value) => value.as_u64().filter(|seconds| (1..=MAX_LEASE.as_secs()).contains(seconds))
+                .map(Duration::from_secs)
+                .ok_or_else(|| (-32602, format!("Lease time must be 1 to {} seconds", MAX_LEASE.as_secs())))?,
+        };
+        let published = self.bal.lease_head()
+            .ok_or_else(|| (-32000, "no_served_block: no fresh served block to lease".to_owned()))?;
+        let head = published.exec.head;
+        let verified = published.verified;
+        let id = self.leases.hold(published, ttl).ok_or_else(|| (-32005, "too_many_leases: release a snapshot lease first".to_owned()))?;
+        let leases = self.leases.clone();
+        let expiring = id.clone();
+        crate::net::spawn(async move {
+            tokio::time::sleep(ttl).await;
+            leases.release(&expiring);
+        });
+        Ok(json!({"lease": id, "blockNumber": format!("{:#x}", head.number), "blockHash": format!("{:#x}", head.hash),
+            "verified": verified, "expiresIn": ttl.as_secs()}))
+    }
+
+    /// `crawler_releaseSnapshot([lease])`: whether the lease was still held.
+    fn release_snapshot(&self, params: &Value) -> Result<Value, (i64, String)> {
+        let id = params.as_array().filter(|args| args.len() == 1).and_then(|args| args[0].as_str())
+            .ok_or_else(|| (-32602, "Expected one lease id".to_owned()))?;
+        Ok(json!(self.leases.release(id)))
+    }
 }
 
-/// `params` with a "latest" (or missing) block tag replaced by `number`, for
-/// the state methods that take one; `None` when there is nothing to pin
-/// ("pending", an explicit block, other methods). Faults.md 3.1: "latest" is
-/// resolved once, to the block the crawler serves, so a forwarded read never
-/// sees an older chain than a receipt or block number it has already given.
-pub fn pin_latest(method: &str, params: &Value, number: u64) -> Option<Value> {
-    let index = match method {
-        "eth_getBalance" | "eth_getTransactionCount" | "eth_getCode" | "eth_call" | "eth_estimateGas"
-        | "eth_createAccessList" => 1,
-        "eth_getStorageAt" => 2,
+/// Snapshot leases by unguessable id (see `RpcState::lease_snapshot`).
+#[derive(Default)]
+pub struct Leases {
+    held: Mutex<HashMap<String, (std::time::Instant, Arc<crate::bal::Published>)>>,
+}
+
+impl Leases {
+    /// Holds `published` for `ttl`; `None` when MAX_LEASES are held.
+    fn hold(&self, published: Arc<crate::bal::Published>, ttl: Duration) -> Option<String> {
+        let mut held = self.held.lock().unwrap();
+        let now = std::time::Instant::now();
+        held.retain(|_, (until, _)| *until > now);
+        if held.len() >= MAX_LEASES {
+            return None;
+        }
+        let id = format!("{:032x}", rand::random::<u128>());
+        held.insert(id.clone(), (now + ttl, published));
+        Some(id)
+    }
+
+    fn release(&self, id: &str) -> bool {
+        self.held.lock().unwrap().remove(id).is_some()
+    }
+
+    fn len(&self) -> usize {
+        self.held.lock().unwrap().len()
+    }
+}
+
+/// Notes a peer answer as complete for the request, and anchors a receipt or
+/// transaction to its block (authenticated or provisional).
+fn note_peer_answer(bal: &crate::bal::BalSync, value: &Value) {
+    let block = value.get("blockNumber").and_then(Value::as_str).and_then(|raw| raw.strip_prefix("0x"))
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok());
+    let anchored = block.map(|number| bal.is_verified_number(number));
+    crate::provenance::note(|record| {
+        record.add_source(crate::provenance::Source::PeerBlockData);
+        record.verification(crate::provenance::Verification::Verified);
+        record.coverage(crate::provenance::Coverage::Complete);
+        if let Some(authenticated) = anchored {
+            record.anchor(if authenticated { crate::provenance::Anchor::Authenticated } else { crate::provenance::Anchor::Provisional });
+        }
+    });
+}
+
+/// A forwarded state request pinned to one block of the served chain.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub params: Value,
+    pub number: u64,
+    pub hash: B256,
+}
+
+/// `params` pinned to the served-chain block they name, for the state
+/// methods that take a block: "latest" (or no tag) is the served block and
+/// a quantity the retained block of that number, both as `block(named)`
+/// gives them. The EIP-1898 methods get `{"blockHash", "requireCanonical":
+/// true}`; `eth_estimateGas` / `eth_createAccessList`, which providers do not
+/// all accept a hash for, get the number. `None` when there is nothing to
+/// pin: "pending", other tags, a hash the caller chose, extra arguments
+/// (state overrides), other methods, or a block not retained here.
+pub fn pin_request(method: &str, params: &Value, block: impl Fn(Option<u64>) -> Option<(u64, B256)>) -> Option<Pin> {
+    if method == "eth_getLogs" {
+        return pin_log_filter(params, block);
+    }
+    let (index, by_hash) = match method {
+        "eth_getBalance" | "eth_getTransactionCount" | "eth_getCode" | "eth_call" => (1, true),
+        "eth_estimateGas" | "eth_createAccessList" => (1, false),
+        "eth_getStorageAt" => (2, true),
         _ => return None,
     };
     let args = params.as_array()?;
     if args.len() < index || args.len() > index + 1 {
         return None;
     }
-    match args.get(index) {
-        None | Some(Value::Null) => {}
-        Some(Value::String(tag)) if tag == "latest" => {}
+    let named = match crate::bal::parse_selector(args.get(index)).ok()? {
+        crate::bal::Selector::Latest => None,
+        crate::bal::Selector::Number(number) => Some(number),
         _ => return None,
-    }
+    };
+    let (number, hash) = block(named)?;
     let mut pinned = args[..index].to_vec();
-    pinned.push(json!(format!("{number:#x}")));
-    Some(Value::Array(pinned))
+    pinned.push(if by_hash {
+        json!({"blockHash": format!("{hash:#x}"), "requireCanonical": true})
+    } else {
+        json!(format!("{number:#x}"))
+    });
+    Some(Pin { params: Value::Array(pinned), number, hash })
+}
+
+/// An `eth_getLogs` filter whose "latest" (or missing) bounds are replaced by
+/// the served block's number, as the local answer resolves them (RPC spec 5):
+/// a provider then cannot answer for blocks this crawler has not served.
+/// `None` for a `blockHash` filter, or bounds that are all explicit or other tags.
+fn pin_log_filter(params: &Value, block: impl Fn(Option<u64>) -> Option<(u64, B256)>) -> Option<Pin> {
+    let args = params.as_array().filter(|args| args.len() == 1)?;
+    let filter = args[0].as_object().filter(|filter| !filter.contains_key("blockHash"))?;
+    let latest = |key: &str| match filter.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(tag)) => tag == "latest",
+        _ => false,
+    };
+    let bounds: Vec<&str> = ["fromBlock", "toBlock"].into_iter().filter(|key| latest(key)).collect();
+    if bounds.is_empty() {
+        return None;
+    }
+    let (number, hash) = block(None)?;
+    let mut pinned = filter.clone();
+    for key in bounds {
+        pinned.insert(key.to_owned(), json!(format!("{number:#x}")));
+    }
+    Some(Pin { params: json!([pinned]), number, hash })
+}
+
+/// Where a state method's block selector is (`None`: it takes none).
+pub fn selector_index(method: &str) -> Option<usize> {
+    match method {
+        "eth_getBalance" | "eth_getTransactionCount" | "eth_getCode" | "eth_call" | "eth_estimateGas"
+        | "eth_createAccessList" => Some(1),
+        "eth_getStorageAt" | "eth_getProof" => Some(2),
+        _ => None,
+    }
 }
 
 /// A provider error saying it does not have the requested block (yet).
 fn unknown_block(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
-    ["header not found", "unknown block", "block not found", "not found: block", "no historical rpc"]
+    ["header not found", "header for hash not found", "unknown block", "block not found", "not found: block",
+        "no historical rpc", "could not be found", "not currently canonical"]
         .iter()
         .any(|text| message.contains(text))
 }
@@ -1376,14 +1584,40 @@ pub(crate) async fn request(state: &Arc<RpcState>, value: &Value, source: &str) 
     let started = std::time::Instant::now();
     let result: Result<Value, Failure> = if !params.is_array() {
         Err((-32602, "Expected positional params array".to_owned()).into())
-    } else if method == "eth_simulateV1" {
-        state.simulate(&params).await
-    } else if method == "crawler_simulationParent" {
-        state.simulation_parent(&params).await
-    } else if let Some(local) = state.execute_locally(method, &params).await {
-        local
+    } else if method == "eth_simulateV1" || method == "crawler_simulationParent" {
+        let answer = if method == "eth_simulateV1" { state.simulate(&params).await } else { state.simulation_parent(&params).await };
+        if answer.is_ok() {
+            // The configured local execution node's answer, not checked here
+            // (loopback only, so nothing left this computer).
+            crate::provenance::note(|record| {
+                record.provider_answer();
+                record.fallback("simulation_backend");
+            });
+        }
+        answer
+    } else if method == "crawler_provenance" {
+        state.provenance_lookup(&params)
+    } else if let Some(reason) = selector_index(method)
+        .and_then(|index| crate::bal::parse_selector(params.get(index)).err())
+    {
+        // Refused here: a malformed block is not a local miss to forward.
+        Err((-32602, format!("Invalid block selector: {reason}")).into())
+    } else if method == "crawler_leaseSnapshot" {
+        state.lease_snapshot(&params).map_err(Failure::from)
+    } else if method == "crawler_releaseSnapshot" {
+        state.release_snapshot(&params).map_err(Failure::from)
     } else {
-        state.execute(method, &params, source).await.map_err(Failure::from)
+        let (local, tried) = crate::provenance::attempt(state.execute_locally(method, &params)).await;
+        match local {
+            Some(local) => {
+                crate::provenance::merge(&tried);
+                local
+            }
+            None => {
+                crate::provenance::merge_failure(&tried);
+                state.execute(method, &params, source).await.map_err(Failure::from)
+            }
+        }
     };
     state.metrics.record(
         method,
@@ -1423,7 +1657,15 @@ pub async fn handler(
         Ok(value) => value,
         Err(_) => return Json(error(Value::Null, -32700, "Parse error")).into_response(),
     };
-    use crate::rpc_metrics::source::{label, traced};
+    use crate::provenance::traced;
+    // A local caller that opts in receives one token per answer, to read the
+    // full provenance record once (crawler_provenance).
+    let keep = headers.get(crate::provenance::REQUEST_HEADER).and_then(|v| v.to_str().ok()) == Some("1");
+    let rpc = app.rpc.clone();
+    let finish = move |record: crate::provenance::Record| -> (&'static str, Option<String>) {
+        let label = record.label();
+        (label, keep.then(|| rpc.keep_provenance(record)))
+    };
     // Everything this request sends outside is the named wallet's work.
     let wallet = crate::net::wallet_key(
         headers.get(crate::net::WALLET_HEADER).and_then(|value| value.to_str().ok()),
@@ -1435,12 +1677,12 @@ pub async fn handler(
                 Value::Null,
                 -32600,
                 "Batch must contain 1 to 100 requests",
-            ), label(0).to_owned()))
+            ), vec![finish(crate::provenance::Record::default())]))
         } else {
             // Independent requests run at once; signed submissions keep
             // their order (nonces), so a batch with one runs in sequence.
             let submits = batch.iter().any(|item| item["method"] == "eth_sendRawTransaction");
-            let traced: Vec<(Option<Value>, u8)> = if submits {
+            let traced: Vec<(Option<Value>, crate::provenance::Record)> = if submits {
                 let mut results = Vec::new();
                 for item in batch {
                     results.push(traced(request(&app.rpc, item, source)).await);
@@ -1449,25 +1691,33 @@ pub async fn handler(
             } else {
                 futures_util::future::join_all(batch.iter().map(|item| traced(request(&app.rpc, item, source)))).await
             };
-            let (results, sources): (Vec<Value>, Vec<&str>) = traced.into_iter()
-                .filter_map(|(answer, bits)| Some((answer?, label(bits))))
+            // Notifications (no id) have no answer, so no label or token.
+            let (results, marks): (Vec<Value>, Vec<_>) = traced.into_iter()
+                .filter_map(|(answer, record)| Some((answer?, finish(record))))
                 .unzip();
             if results.is_empty() {
                 None
             } else {
-                Some((Value::Array(results), sources.join(",")))
+                Some((Value::Array(results), marks))
             }
         }
     } else {
-        let (answer, bits) = traced(request(&app.rpc, &value, source)).await;
-        answer.map(|answer| (answer, label(bits).to_owned()))
+        let (answer, record) = traced(request(&app.rpc, &value, source)).await;
+        answer.map(|answer| (answer, vec![finish(record)]))
     }
     };
     match crate::net::with_wallet(wallet, answer).await {
-        Some((result, sources)) => {
+        Some((result, marks)) => {
             let mut response = Json(result).into_response();
-            if let Ok(value) = axum::http::HeaderValue::from_str(&sources) {
+            let labels: Vec<&str> = marks.iter().map(|(label, _)| *label).collect();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&labels.join(",")) {
                 response.headers_mut().insert(crate::rpc_metrics::source::HEADER, value);
+            }
+            if keep {
+                let tokens: Vec<&str> = marks.iter().filter_map(|(_, token)| token.as_deref()).collect();
+                if let Ok(value) = axum::http::HeaderValue::from_str(&tokens.join(",")) {
+                    response.headers_mut().insert(crate::provenance::TOKEN_HEADER, value);
+                }
             }
             response
         }
@@ -1484,20 +1734,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forwarded_latest_state_requests_are_pinned_to_the_served_block() {
+    fn forwarded_state_requests_are_pinned_to_the_served_chain() {
         let wallet = "0x00000000000000000000000000000000000000c1";
         let call = json!({"to": wallet, "data": "0x8da5cb5b"});
-        assert_eq!(pin_latest("eth_call", &json!([call.clone()]), 16), Some(json!([call.clone(), "0x10"])));
-        assert_eq!(pin_latest("eth_call", &json!([call.clone(), "latest"]), 16), Some(json!([call.clone(), "0x10"])));
-        assert_eq!(pin_latest("eth_getCode", &json!([wallet, "latest"]), 16), Some(json!([wallet, "0x10"])));
-        assert_eq!(pin_latest("eth_getStorageAt", &json!([wallet, "0x0", null]), 16), Some(json!([wallet, "0x0", "0x10"])));
-        // Left as they are: pending (nonces), explicit blocks, overrides, other methods.
-        assert_eq!(pin_latest("eth_getTransactionCount", &json!([wallet, "pending"]), 16), None);
-        assert_eq!(pin_latest("eth_getBalance", &json!([wallet, "0x5"]), 16), None);
-        assert_eq!(pin_latest("eth_call", &json!([call, "latest", {}]), 16), None);
-        assert_eq!(pin_latest("eth_getLogs", &json!([{}]), 16), None);
+        let served = B256::repeat_byte(0x16);
+        let older = B256::repeat_byte(0x05);
+        // The served block is 16; block 5 is retained; others are not.
+        let chain = |number: Option<u64>| match number {
+            None => Some((16, served)),
+            Some(5) => Some((5, older)),
+            Some(_) => None,
+        };
+        let by_hash = |hash: B256| json!({"blockHash": format!("{hash:#x}"), "requireCanonical": true});
+        let pinned = |method: &str, params: Value| pin_request(method, &params, chain).map(|pin| (pin.params, pin.number, pin.hash));
+        assert_eq!(pinned("eth_call", json!([call.clone()])), Some((json!([call.clone(), by_hash(served)]), 16, served)));
+        assert_eq!(pinned("eth_call", json!([call.clone(), "latest"])), Some((json!([call.clone(), by_hash(served)]), 16, served)));
+        assert_eq!(pinned("eth_getCode", json!([wallet, "latest"])), Some((json!([wallet, by_hash(served)]), 16, served)));
+        assert_eq!(pinned("eth_getStorageAt", json!([wallet, "0x0", null])), Some((json!([wallet, "0x0", by_hash(served)]), 16, served)));
+        // An explicit retained number is pinned to its hash on the served chain.
+        assert_eq!(pinned("eth_getBalance", json!([wallet, "0x5"])), Some((json!([wallet, by_hash(older)]), 5, older)));
+        assert_eq!(pinned("eth_getBalance", json!([wallet, {"blockNumber": "0x5"}])), Some((json!([wallet, by_hash(older)]), 5, older)));
+        // Providers do not all take a hash here: pinned by number.
+        assert_eq!(pinned("eth_estimateGas", json!([call.clone()])), Some((json!([call.clone(), "0x10"]), 16, served)));
+        assert_eq!(pinned("eth_createAccessList", json!([call.clone(), "0x5"])), Some((json!([call.clone(), "0x5"]), 5, older)));
+        // Left as they are: pending (nonces), other tags, a caller's hash, a
+        // block not retained, overrides, other methods.
+        assert_eq!(pinned("eth_getTransactionCount", json!([wallet, "pending"])), None);
+        assert_eq!(pinned("eth_getBalance", json!([wallet, "finalized"])), None);
+        assert_eq!(pinned("eth_getBalance", json!([wallet, by_hash(older)])), None);
+        assert_eq!(pinned("eth_getBalance", json!([wallet, "0x9"])), None);
+        assert_eq!(pinned("eth_call", json!([call, "latest", {}])), None);
+        // Log filters: "latest" or missing bounds become the served number.
+        let logs = |filter: Value| pin_request("eth_getLogs", &json!([filter]), chain).map(|pin| pin.params);
+        assert_eq!(logs(json!({})), Some(json!([{"fromBlock": "0x10", "toBlock": "0x10"}])));
+        assert_eq!(logs(json!({"fromBlock": "0x5", "toBlock": "latest", "address": wallet})),
+            Some(json!([{"fromBlock": "0x5", "toBlock": "0x10", "address": wallet}])));
+        assert_eq!(logs(json!({"fromBlock": "0x5", "toBlock": "0x9"})), None);
+        assert_eq!(logs(json!({"fromBlock": "finalized", "toBlock": "safe"})), None);
+        assert_eq!(logs(json!({"blockHash": format!("{served:#x}")})), None);
         assert!(unknown_block("header not found") && unknown_block("Unknown block"));
+        assert!(unknown_block("header for hash not found") && unknown_block("hash 0x01 is not currently canonical"));
         assert!(!unknown_block("execution reverted"));
+    }
+
+    #[test]
+    fn snapshot_leases_are_bounded() {
+        assert_eq!(selector_index("eth_getProof"), Some(2));
+        assert_eq!(selector_index("eth_getLogs"), None);
+        let leases = Leases::default();
+        assert!(!leases.release("unknown"));
+        assert_eq!(leases.len(), 0);
     }
 
     // Historical mainnet transaction, also used by Reth's decoding tests.

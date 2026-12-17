@@ -558,7 +558,12 @@ pub struct StateView {
     /// Requests that waited for the served block to catch up (LAG_WAIT),
     /// and how many of them were then answered locally.
     lag_waits: [AtomicU64; 2],
+    /// The light client's finalized execution block hash, if it has one.
+    finalized: std::sync::OnceLock<FinalizedHash>,
 }
+
+/// The light client's finalized execution block hash, when known.
+pub type FinalizedHash = Box<dyn Fn() -> Option<B256> + Send + Sync>;
 
 impl StateView {
     /// Acquires the value at an older authenticated ancestor of the pinned
@@ -762,7 +767,13 @@ impl StateView {
             heals: Default::default(),
             last_verified: Default::default(),
             lag_waits: Default::default(),
+            finalized: Default::default(),
         }
+    }
+
+    /// Sets the source of the finalized block hash (the beacon light client).
+    pub fn set_finalized(&self, finalized: FinalizedHash) {
+        let _ = self.finalized.set(finalized);
     }
 
     pub fn set_journal_outcome(&self, outcome: String) {
@@ -943,23 +954,28 @@ impl StateView {
 
     /// The published block a request names, with its snapshot: "latest",
     /// "pending" or no tag is the served block (`fresh_waiting`); a number,
-    /// hash or EIP-1898 object is resolved once to the retained block on the
-    /// served chain, which stays pinned until the answer is complete. A block
-    /// above the served one, off its chain, older than the retained layers,
-    /// above the newest verified block, or a tag with other semantics
-    /// (earliest, safe, finalized) is not answered here (Faults.md 3.1).
+    /// hash, EIP-1898 object or "finalized" (the light client's finalized
+    /// block) is resolved once to the retained block on the served chain,
+    /// which stays pinned until the answer is complete. A block above the
+    /// served one, off its chain, older than the retained layers, above the
+    /// newest verified block, or a tag this view cannot resolve exactly
+    /// ("earliest", and "safe", which is not the finalized block) is not
+    /// answered here (Faults.md 3.1; RPC spec 3.1). A malformed selector is
+    /// `invalid_selector`: the caller refuses it rather than forwarding it.
     pub async fn resolve(&self, tag: Option<&Value>, class: LagClass, deadline: Instant) -> Result<Arc<Published>, &'static str> {
-        let symbolic = match tag {
-            None | Some(Value::Null) => true,
-            Some(Value::String(tag)) => tag == "latest" || tag == "pending",
-            _ => false,
+        let (number, hash) = match parse_selector(tag).map_err(|_| "invalid_selector")? {
+            Selector::Latest | Selector::Pending => return self.fresh_waiting(class, deadline).await,
+            Selector::Earliest | Selector::Safe => return Err("other_block"),
+            Selector::Finalized => {
+                let finalized = self.finalized.get().and_then(|finalized| finalized()).ok_or("no_finalized_head")?;
+                (None, Some(finalized))
+            }
+            Selector::Number(number) => (Some(number), None),
+            // Only canonical blocks are served here, whatever requireCanonical says.
+            Selector::Hash { hash, .. } => (None, Some(hash)),
         };
-        if symbolic {
-            return self.fresh_waiting(class, deadline).await;
-        }
         if self.quarantined.load(Ordering::Acquire) { return Err("integrity_quarantine"); }
         let current = self.published.lock().unwrap().clone().ok_or("not_ready")?;
-        let (number, hash) = block_selector(tag).ok_or("other_block")?;
         let tip = current.exec.head;
         let number = match (number, hash) {
             (Some(number), _) => number,
@@ -994,9 +1010,26 @@ impl StateView {
         }))
     }
 
-    /// Whether `published` is the block currently served (not an older pin).
-    pub fn is_served(&self, published: &Arc<Published>) -> bool {
-        self.published.lock().unwrap().as_ref().is_some_and(|current| Arc::ptr_eq(current, published))
+    /// Hash of block `number` on the served chain while it is retained.
+    pub fn canonical_hash(&self, number: u64) -> Option<B256> {
+        let current = self.published.lock().unwrap().clone()?;
+        let tip = current.exec.head;
+        if number > tip.number { return None; }
+        current.snapshot.block_hash(number).or_else(|| self.tree.ancestor(tip.hash, number))
+    }
+
+    /// Whether `hash` is still a block of the served chain (retained part).
+    pub fn is_canonical(&self, hash: B256) -> Option<bool> {
+        let current = self.published.lock().unwrap().clone()?;
+        if current.exec.head.hash == hash { return Some(true); }
+        let head = self.tree.heads().into_iter().find(|head| head.hash == hash)?;
+        Some(self.canonical_hash(head.number) == Some(hash))
+    }
+
+    /// Whether block `number` of the served chain is at or below the newest
+    /// block published as verified (so it is authenticated, not provisional).
+    pub fn is_verified_number(&self, number: u64) -> bool {
+        self.last_verified.lock().unwrap().is_some_and(|verified| verified.number >= number)
     }
 
     /// Requests that waited for the next block, and those then answered here.
@@ -1036,7 +1069,6 @@ impl StateView {
         self.served_lag[lag].fetch_add(1, Ordering::Relaxed);
         if !published.verified {
             self.served_provisional.fetch_add(1, Ordering::Relaxed);
-            crate::rpc_metrics::source::mark(crate::rpc_metrics::source::PROVISIONAL);
         }
     }
 
@@ -1190,13 +1222,17 @@ impl StateView {
             .read_local(method, address, args, args.get(tag_index))
             .await
         {
-            Ok(value) => {
+            Ok((value, pin)) => {
+                let head = pin.exec.head;
+                crate::provenance::note(|record| record.verified_at(
+                    crate::provenance::Source::LocalState, head.number, head.hash, pin.verified));
                 self.local_reads.fetch_add(1, Ordering::Relaxed);
                 self.answered_locally();
                 self.served_at_current_lag();
                 Some(value)
             }
             Err(reason) => {
+                crate::provenance::note(|record| record.fallback(reason));
                 self.fallback_reads.fetch_add(1, Ordering::Relaxed);
                 *self.forwarded.lock().unwrap().entry(reason).or_default() += 1;
                 tracing::debug!(method, reason, "State read forwarded");
@@ -1211,14 +1247,25 @@ impl StateView {
         address: Address,
         args: &[Value],
         tag: Option<&Value>,
-    ) -> Result<Value, &'static str> {
+    ) -> Result<(Value, Arc<Published>), &'static str> {
         let class = if method == "eth_getTransactionCount" { LagClass::Nonce } else { LagClass::Reads };
         let budget = if self.proofs.over_tor() { TOR_READ_LOOKUP_BUDGET } else { READ_LOOKUP_BUDGET };
         // One deadline from the start: a wait for the next block uses it up.
         let deadline = Instant::now() + budget;
         let published = self.resolve(tag, class, deadline).await?;
-        // Healing replays access lists up to the served block only.
-        let served = self.is_served(&published);
+        let value = self.read_at(method, address, args, &published, deadline).await?;
+        Ok((value, published))
+    }
+
+    /// The value of one state read at the resolved block `published`.
+    async fn read_at(
+        &self,
+        method: &str,
+        address: Address,
+        args: &[Value],
+        published: &Arc<Published>,
+        deadline: Instant,
+    ) -> Result<Value, &'static str> {
         let (exec, snapshot) = (&published.exec, &published.snapshot);
         let key = account_key(address);
         let local = |_| "local_state_error";
@@ -1241,8 +1288,9 @@ impl StateView {
                     let (proven, value) = match session.storage(address, slot, &block).await {
                         Ok(value) => value,
                         Err(_) => {
-                            if !served { return Err("proof_failed"); }
-                            self.heal(&published, address, Some(slot), deadline).await.map_err(lookup)?;
+                            // An older anchor plus the verified access lists up to this
+                            // pin (served or older), or a proof at this pin.
+                            self.heal(published, address, Some(slot), deadline).await.map_err(lookup)?;
                             let value = snapshot.storage(key, slot_key(slot)).await.map_err(local)?.ok_or("healing_unknown")?;
                             return Ok(json!(state_store::word(value)));
                         }
@@ -1270,9 +1318,8 @@ impl StateView {
                     Ok(found) => found,
                     Err(_) => {
                         // The pinned root was not served: an older anchor
-                        // plus the verified access lists since then.
-                        if !served { return Err("proof_failed"); }
-                        self.heal(&published, address, None, deadline).await.map_err(lookup)?;
+                        // plus the verified access lists up to the pin.
+                        self.heal(published, address, None, deadline).await.map_err(lookup)?;
                         let account = snapshot.account(key).await.map_err(local)?.ok_or("healing_unknown")?;
                         return Ok(match method {
                             "eth_getBalance" => json!(state_store::quantity(account.balance)),
@@ -1331,6 +1378,89 @@ fn check_log_range(from: u64, to: u64, served: u64) -> anyhow::Result<()> {
     anyhow::ensure!(to <= served, "block range extends beyond current head block");
     anyhow::ensure!(to - from < LOG_RANGE_BLOCKS, "log range must be at most {LOG_RANGE_BLOCKS} blocks");
     Ok(())
+}
+
+/// The block range of an `eth_getLogs` filter, both bounds resolved once
+/// against one served block `served` (RPC spec 5): "latest", "pending" and a
+/// missing bound are that block even if a newer one arrives meanwhile;
+/// `finalized` is the light client's finalized block when a bound names it.
+/// "safe" (the justified block, not known here) and anything malformed are
+/// errors. The range is then checked by `check_log_range`.
+fn log_bounds(filter: &serde_json::Map<String, Value>, served: u64, finalized: Option<u64>) -> anyhow::Result<(u64, u64)> {
+    let bound = |key: &str| -> anyhow::Result<u64> {
+        Ok(match filter.get(key) {
+            None | Some(Value::Null) => served,
+            Some(Value::String(tag)) => match tag.as_str() {
+                "latest" | "pending" => served,
+                "earliest" => 0,
+                "finalized" => finalized.ok_or_else(|| anyhow::anyhow!("no authenticated finalized head"))?,
+                "safe" => anyhow::bail!("\"safe\" log bounds are not resolved locally"),
+                other => quantity_u64(other).ok_or_else(|| anyhow::anyhow!("invalid block range params"))?,
+            },
+            Some(_) => anyhow::bail!("invalid block range params"),
+        })
+    };
+    let (from, to) = (bound("fromBlock")?, bound("toBlock")?);
+    check_log_range(from, to, served)?;
+    Ok((from, to))
+}
+
+/// A state method's block selector (RPC spec 3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Selector {
+    Latest,
+    Pending,
+    Earliest,
+    Safe,
+    Finalized,
+    Number(u64),
+    Hash { hash: B256, require_canonical: bool },
+}
+
+/// Parses a block selector: absent/null (latest), a tag, a quantity, or an
+/// EIP-1898 object with exactly one of `blockHash` / `blockNumber` and, with
+/// a hash only, a boolean `requireCanonical`. Anything else is an error, so
+/// it is refused rather than forwarded as if it were a local miss.
+pub fn parse_selector(tag: Option<&Value>) -> Result<Selector, &'static str> {
+    fn named(text: &str) -> Result<Selector, &'static str> {
+        Ok(match text {
+            "latest" => Selector::Latest,
+            "pending" => Selector::Pending,
+            "earliest" => Selector::Earliest,
+            "safe" => Selector::Safe,
+            "finalized" => Selector::Finalized,
+            other => Selector::Number(quantity_u64(other).ok_or("invalid block tag")?),
+        })
+    }
+    match tag {
+        None | Some(Value::Null) => Ok(Selector::Latest),
+        Some(Value::String(text)) => named(text),
+        Some(Value::Object(object)) => {
+            if object.keys().any(|key| !matches!(key.as_str(), "blockHash" | "blockNumber" | "requireCanonical")) {
+                return Err("unknown block selector field");
+            }
+            let require_canonical = match object.get("requireCanonical") {
+                None => None,
+                Some(Value::Bool(value)) => Some(*value),
+                Some(_) => return Err("requireCanonical must be a boolean"),
+            };
+            match (object.get("blockHash"), object.get("blockNumber")) {
+                (Some(hash), None) => {
+                    let hash = hash.as_str().and_then(|raw| raw.parse::<B256>().ok()).ok_or("invalid block hash")?;
+                    Ok(Selector::Hash { hash, require_canonical: require_canonical.unwrap_or(false) })
+                }
+                (None, Some(number)) => {
+                    if require_canonical.is_some() {
+                        return Err("requireCanonical applies to a block hash only");
+                    }
+                    named(number.as_str().ok_or("invalid block number")?)
+                }
+                (Some(_), Some(_)) => Err("blockHash and blockNumber are mutually exclusive"),
+                (None, None) => Err("block selector names no block"),
+            }
+        }
+        _ => Err("invalid block selector"),
+    }
 }
 
 /// The block a tag names by number and/or hash: a quantity, or an EIP-1898
@@ -2118,21 +2248,16 @@ impl BalSync {
                     anyhow::ensure!(!filter.contains_key("fromBlock") && !filter.contains_key("toBlock"), "blockHash excludes block range");
                     vec![self.authenticated_header(&json!({"blockHash":hash})).await?]
                 } else {
+                    // Both bounds are resolved once, against this one served
+                    // header (RPC spec 5): "latest" in fromBlock and toBlock
+                    // is the same block even if a new one arrives meanwhile.
                     let served = self.authenticated_header(&json!("latest")).await?;
-                    let mut range = [0u64; 2];
-                    for (bound, key) in range.iter_mut().zip(["fromBlock", "toBlock"]) {
-                        *bound = match filter.get(key) {
-                            None | Some(Value::Null) => served.head.number,
-                            Some(Value::String(tag)) if tag == "earliest" => 0,
-                            Some(tag) => match tag.as_str().and_then(quantity_u64) {
-                                Some(number) => number,
-                                // latest, pending, safe, finalized.
-                                None => self.authenticated_header(tag).await?.head.number,
-                            },
-                        };
-                    }
-                    let [from, to] = range;
-                    check_log_range(from, to, served.head.number)?;
+                    let finalized = if ["fromBlock", "toBlock"].iter().any(|key| filter.get(*key).and_then(Value::as_str) == Some("finalized")) {
+                        Some(self.authenticated_header(&json!("finalized")).await?.head.number)
+                    } else {
+                        None
+                    };
+                    let (from, to) = log_bounds(filter, served.head.number, finalized)?;
                     if self.authenticated_header(&json!(format!("{from:#x}"))).await.is_ok() {
                         // The whole range is in the retained history.
                         let mut headers = Vec::new();
@@ -2144,6 +2269,14 @@ impl BalSync {
                             }
                             headers.push(header);
                         }
+                        // ... and ends on the chain of the served header the
+                        // bounds were resolved against.
+                        let last = headers.last().map(|header| header.head.hash);
+                        anyhow::ensure!(
+                            last.is_some() && (last == Some(served.head.hash).filter(|_| to == served.head.number)
+                                || self.view.tree.ancestor(served.head.hash, to) == last),
+                            "reorg during log range pinning"
+                        );
                         headers
                     } else {
                         self.history_headers(from, to, patient).await?
@@ -2227,16 +2360,29 @@ impl BalSync {
         Ok(json!({"depth":depth,"elapsed_ms":started.elapsed().as_millis(),"result":result}))
     }
 
+    /// A header of the served chain, noted in the request's provenance as
+    /// peer block data anchored as that header is (a retained ancestor at or
+    /// below the newest verified block is authenticated; a provisional tip is not).
     pub async fn authenticated_header(&self, tag: &Value) -> anyhow::Result<VerifiedHeader> {
+        let header = self.authenticated_header_inner(tag).await?;
+        let authenticated = self.view.is_verified_number(header.head.number);
+        crate::provenance::note(|record| {
+            record.add_source(crate::provenance::Source::PeerBlockData);
+            record.anchor(if authenticated { crate::provenance::Anchor::Authenticated } else { crate::provenance::Anchor::Provisional });
+            record.verification(crate::provenance::Verification::Verified);
+        });
+        Ok(header)
+    }
+
+    async fn authenticated_header_inner(&self, tag: &Value) -> anyhow::Result<VerifiedHeader> {
         let published = self.view.fresh_for(LagClass::Reads).map_err(|why| anyhow::anyhow!(why))?;
         if is_current_tag(Some(tag), &published.exec.head) {
-            if !published.verified {
-                crate::rpc_metrics::source::mark(crate::rpc_metrics::source::PROVISIONAL);
-            }
             return Ok(VerifiedHeader { head:published.exec.head, bal_hash:published.exec.header.block_access_list_hash,
                 header:published.exec.header.clone() });
         }
-        if matches!(tag.as_str(), Some("safe" | "finalized")) {
+        // "safe" (the justified block) is not known here, and the finalized
+        // block is not it: such a request goes elsewhere (RPC spec 3.1).
+        if tag.as_str() == Some("finalized") {
             if let HeadSource::Beacon(oracle) = &self.head_source {
                 let finalized = oracle.finalized_head().ok_or_else(|| anyhow::anyhow!("no authenticated finalized head"))?;
                 return self.headers(finalized.block_hash, 1).await?.into_iter().next()
@@ -2349,6 +2495,10 @@ impl BalSync {
             HeadSource::Provider => None,
         };
         let tip = provider_tip.clone();
+        if let HeadSource::Beacon(beacon) = &head_source {
+            let beacon = beacon.clone();
+            view.set_finalized(Box::new(move || beacon.finalized_head().map(|head| head.block_hash)));
+        }
         view.set_head_time(Box::new(move || {
             let verified = oracle.as_ref().and_then(|oracle| oracle.verified_head_time());
             let provider = tip
@@ -2717,8 +2867,15 @@ impl BalSync {
             _ => anyhow::bail!("invalid storage keys"),
         };
         anyhow::ensure!(keys.len() <= 64, "at most 64 storage keys per proof");
-        let published = self.view.fresh().ok_or_else(|| anyhow::anyhow!("no fresh verified state"))?;
-        anyhow::ensure!(is_current_tag(args.get(2), &published.exec.head), "proofs are served for the current head only");
+        // The requested block, resolved once and pinned (current head or a
+        // retained block of the served chain). SNAP peers serve recent roots
+        // only; a proof that cannot be built for this root is an error, never
+        // a value from another block.
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let published = self.view.resolve(args.get(2), LagClass::Reads, deadline).await.map_err(|why| match why {
+            "other_block" | "provisional_head" => anyhow::anyhow!("proofs are served for retained blocks of the verified chain only"),
+            why => anyhow::anyhow!("no verified state for this block: {why}"),
+        })?;
         let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("eth_getProof needs SNAP"))?.clone();
         let block = published.exec.state_block();
         let (account, account_proof) = tokio::time::timeout(Duration::from_secs(8), snap.account_proof(address, block)).await??;
@@ -2735,6 +2892,8 @@ impl BalSync {
             .await
             .into_iter()
             .collect::<anyhow::Result<_>>()?;
+        crate::provenance::note(|record| record.verified_at(
+            crate::provenance::Source::Snap, block.number, block.hash, published.verified));
         Ok(json!({"address": address.to_string(), "accountProof": account_proof,
             "balance": state_store::quantity(account.balance), "nonce": format!("{:#x}", account.nonce),
             "codeHash": account.code_hash, "storageHash": account.storage_root, "storageProof": storage}))
@@ -2865,12 +3024,29 @@ impl BalSync {
         self.view.read(method, params).await
     }
 
-    /// The served block's number while it is fresh enough for reads: what
-    /// "latest" means here (eth_blockNumber, receipts, logs, local state).
-    /// `None` while the served block lags, so a forwarded request then gets
-    /// the provider's newer "latest" instead.
-    pub fn served_number(&self) -> Option<u64> {
-        self.view.fresh_for(LagClass::Reads).ok().map(|published| published.exec.head.number)
+    /// Whether served-chain block `number` is authenticated (not provisional).
+    pub fn is_verified_number(&self, number: u64) -> bool {
+        self.view.is_verified_number(number)
+    }
+
+    /// Whether `hash` is still on the served chain; `None` when not known here.
+    pub fn is_canonical(&self, hash: B256) -> Option<bool> {
+        self.view.is_canonical(hash)
+    }
+
+    /// The served block with its snapshot, for a bounded lease.
+    pub fn lease_head(&self) -> Option<Arc<Published>> {
+        self.view.fresh()
+    }
+
+    /// The served-chain block a forwarded request is pinned to: the served
+    /// block (fresh enough for reads) for `None`, the retained block of that
+    /// number otherwise.
+    pub fn pin_block(&self, number: Option<u64>) -> Option<(u64, B256)> {
+        match number {
+            None => self.view.fresh().map(|published| (published.exec.head.number, published.exec.head.hash)),
+            Some(number) => self.view.canonical_hash(number).map(|hash| (number, hash)),
+        }
     }
 
     pub async fn known_nonce(&self, address: Address) -> Option<u64> {
@@ -3853,6 +4029,30 @@ mod tests {
         assert_eq!(check_log_range(5, 4, 100).unwrap_err().to_string(), "invalid block range params");
         assert!(check_log_range(0, LOG_RANGE_BLOCKS, 20_000).is_err(), "one block too many");
         assert!(check_log_range(1, LOG_RANGE_BLOCKS, 20_000).is_ok());
+    }
+
+    #[test]
+    fn log_bounds_are_resolved_once_against_the_served_block() {
+        // RPC spec 5 acceptance, at served block 100 with block 90 finalized.
+        let bounds = |filter: Value| log_bounds(filter.as_object().unwrap(), 100, Some(90)).map_err(|error| error.to_string());
+        assert_eq!(bounds(json!({})), Ok((100, 100)), "no bounds: the served block");
+        assert_eq!(bounds(json!({"fromBlock": "latest", "toBlock": "pending"})), Ok((100, 100)));
+        assert_eq!(bounds(json!({"fromBlock": null, "toBlock": null})), Ok((100, 100)));
+        assert_eq!(bounds(json!({"fromBlock": "0x5a", "toBlock": "latest"})), Ok((90, 100)));
+        assert_eq!(bounds(json!({"fromBlock": "finalized", "toBlock": "latest"})), Ok((90, 100)));
+        assert_eq!(bounds(json!({"fromBlock": "earliest", "toBlock": "0x10"})), Ok((0, 16)));
+        // Past the served block: refused, never cut short.
+        for filter in [json!({"fromBlock": "0x63", "toBlock": "0x66"}), json!({"fromBlock": "0x65", "toBlock": "0x66"})] {
+            assert_eq!(bounds(filter), Err("block range extends beyond current head block".into()));
+        }
+        assert_eq!(bounds(json!({"fromBlock": "latest", "toBlock": "0x5a"})), Err("invalid block range params".into()));
+        // Oversized, unknown here, malformed.
+        assert!(log_bounds(json!({"fromBlock": "earliest"}).as_object().unwrap(), 20_000, None).is_err());
+        assert_eq!(bounds(json!({"toBlock": "safe"})), Err("\"safe\" log bounds are not resolved locally".into()));
+        assert!(log_bounds(json!({"fromBlock": "finalized"}).as_object().unwrap(), 100, None).is_err());
+        for bad in [json!({"fromBlock": 5}), json!({"toBlock": {"blockNumber": "0x5"}}), json!({"fromBlock": "0xzz"}), json!({"toBlock": "newest"})] {
+            assert_eq!(bounds(bad.clone()), Err("invalid block range params".into()), "{bad}");
+        }
     }
 
     #[test]

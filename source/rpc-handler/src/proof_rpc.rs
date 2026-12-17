@@ -639,7 +639,29 @@ pub struct Session {
 }
 
 impl Session {
+    /// One verified lookup, noted in the current request's provenance: a
+    /// proof endpoint learns which key is wanted (noted before it is asked,
+    /// whatever the outcome), SNAP peers do not single out the request.
     async fn get(&self, address: Address, kind: Kind, block: &StateBlock) -> anyhow::Result<Proven> {
+        use crate::provenance::{Disclosure, Source, note};
+        let mut via_tor = false;
+        let result = self.get_inner(address, kind, block, &mut via_tor).await;
+        // Without SNAP peers (or in an endpoint session) a lookup goes to the
+        // proof endpoints, unless Tor SNAP answered it first.
+        let endpoints = !via_tor && (self.endpoints || self.rpc.snap.is_none());
+        if endpoints && self.rpc.has_endpoints() {
+            // Noted whatever the outcome: the key may have left this computer.
+            // An answer shared with an earlier identical lookup is noted too
+            // (conservative: this request would have sent it).
+            note(|record| record.disclose(Disclosure { wallet_keys: true, ..Default::default() }));
+        }
+        if result.is_ok() {
+            note(|record| record.add_source(if endpoints { Source::ProviderProof } else { Source::Snap }));
+        }
+        result
+    }
+
+    async fn get_inner(&self, address: Address, kind: Kind, block: &StateBlock, via_tor: &mut bool) -> anyhow::Result<Proven> {
         let left = self
             .deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
@@ -656,6 +678,7 @@ impl Session {
                     match tokio::time::timeout(wait, tor_lookup(tor, address, kind, *block)).await {
                         Ok(Ok(proven)) => {
                             counters.tor_snap_answers.fetch_add(1, Ordering::Relaxed);
+                            *via_tor = true;
                             return Ok(proven);
                         }
                         Ok(Err(error)) => {

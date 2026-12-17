@@ -31,6 +31,7 @@ MAX_NAME_CHARS = 64            # longest address-book name shown on the approval
 SWAP_DEADLINE_MARGIN_S = 180   # a swap's on-chain deadline: the approval window plus this (time to be mined)
 NONCE_MEMORY_S = 600           # a nonce this signer broadcast is reserved locally this long (RPC "pending" can lag)
 
+import contextlib
 import hashlib
 import json
 
@@ -87,6 +88,13 @@ COUNTED = ("sent", "pending", "unknown", "partial")   # outcomes that count agai
                                                       # maybe on-chain. "failed" and "dropped" moved nothing.
 _NOT_MINED_YET = ("Broadcast, but not confirmed yet: the network accepted the transaction and has not mined it. "
                   "Do not pay again; the Wallet tab's payment list shows when it is confirmed or has failed.")
+
+
+def _pinned(rpc):
+    """One prepared operation's chain reads at one block (Rpc.pinned: a local RPC Handler's leased block), so its
+    pause, session, allow-list, limit and gas checks cannot each see a different block. Any other client: no pin."""
+    pinned = getattr(rpc, "pinned", None)
+    return pinned() if callable(pinned) else contextlib.nullcontext()
 
 
 def _ok(out) -> bool:
@@ -682,7 +690,7 @@ class SessionSigner:
         to = to_checksum_address(to)
         name = name if isinstance(name, str) and name.isprintable() and 0 < len(name) <= MAX_NAME_CHARS else None
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 _, (allowed,), (remaining,) = self._common_checks(now, ("isAllowedRecipient", to),
                                                                   ("remainingToday",))
@@ -730,7 +738,7 @@ class SessionSigner:
         now = time.time()
         if type(notes) is not int or not 1 <= notes <= MAX_PRIVATE_NOTES:
             raise PolicyWalletRefused(f"Nothing was sent: a private payment is 1 to {MAX_PRIVATE_NOTES} notes.")
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 _, (vault,), (remaining,) = self._common_checks(now, ("privateVault",), ("vaultRemainingToday",))
                 pv1 = self.policy.private_recipients.get(name)
@@ -819,7 +827,7 @@ class SessionSigner:
         name = name if isinstance(name, str) and name.isprintable() and 0 < len(name) <= MAX_NAME_CHARS else None
         show = lambda units: f"{assets.show(units, t.decimals)} {t.symbol}"   # noqa: E731
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 try:
                     _, (allowed,), (remaining,), (per_tx, _, _, _) = self._common_checks(
@@ -898,7 +906,7 @@ class SessionSigner:
         show_in = lambda u: f"{assets.show(u, dec_in)} {a}"     # noqa: E731
         show_out = lambda u: f"{assets.show(u, dec_out)} {b}"   # noqa: E731
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 limit_reads = [("remainingToday",)] if a == "ETH" else [("tokenRemainingToday", pool_in),
                                                                           ("tokenLimits", pool_in)]
@@ -986,7 +994,7 @@ class SessionSigner:
         if expected is None:
             raise PolicyWalletRefused(f"I didn't {fn} anything: wrapping is not supported on this network.")
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 try:
                     _, (weth,) = self._common_checks(now, ("weth",))
@@ -1129,7 +1137,7 @@ class SessionSigner:
         show = lambda u: f"{assets.show(u, t.decimals)} {name}"   # noqa: E731
         spends = action in ("supply", "borrow")
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 limit_reads = [] if not spends else ([("remainingToday",)] if onchain == ZERO else
                                                      [("tokenRemainingToday", onchain), ("tokenLimits", onchain)])
@@ -1289,7 +1297,7 @@ class SessionSigner:
             raise PolicyWalletRefused(f"Nothing was minted: {e}.") from None
         collection = self.nft_collection()
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 _, (wallet_owner,) = self._common_checks(now, ("owner",))
                 try:
@@ -1352,7 +1360,7 @@ class SessionSigner:
     def prepare_pause(self) -> PreparedAction | None:
         """The on-chain pause(), for approval. None if it is already paused on-chain."""
         now = time.time()
-        with self.lock:
+        with self.lock, _pinned(self.rpc):
             try:
                 (paused,), = self._common_checks(now, allow_frozen=True)
                 if paused:

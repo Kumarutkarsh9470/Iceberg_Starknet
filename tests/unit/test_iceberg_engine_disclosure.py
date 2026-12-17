@@ -127,9 +127,13 @@ def test_requests_are_listed_under_who_received_them():
     balance, broadcast = disclosure.WHY_METHOD["eth_getBalance"], disclosure.WHY_METHOD["eth_sendRawTransaction"]
     assert out[0] == {"who": PROVIDER, "what": f"eth_getBalance {WALLET} (x2)", "why": balance}
     assert out[1] == {"who": disclosure.PEERS, "what": "eth_sendRawTransaction the signed transaction", "why": broadcast}
-    assert out[2]["who"] == "This computer" and out[2]["what"].startswith("2 reads")
-    assert out[3]["who"] == "Unknown" and out[3]["what"].startswith("1 read ") and PROVIDER in out[3]["what"]
-    assert len(out) == 4
+    # The verified read and the provisional read are counted apart: a provisional block is not verified (RPC spec 6).
+    assert out[2]["who"] == "This computer" and out[2]["what"].startswith("1 read answered") and "verified" in out[2]["what"]
+    assert out[3]["who"] == "This computer" and "provisional block" in out[3]["what"]
+    assert "not counted as verified" in out[3]["what"]
+    assert out[4]["who"] == "Not checked here" and out[4]["what"].startswith("2 answers came from " + PROVIDER)
+    assert out[5]["who"] == "Unknown" and out[5]["what"].startswith("1 read ") and PROVIDER in out[5]["what"]
+    assert len(out) == 6
 
 
 def test_a_handler_that_labels_nothing_is_named_as_the_reason():
@@ -196,3 +200,71 @@ def test_reads_counted_as_local_say_a_first_read_may_have_reached_the_proof_endp
 def test_a_handler_that_does_not_report_its_proof_endpoints_is_not_taken_to_have_none():
     line = next(i for i in disclosure.reads(handler(proofs=None)) if "proof endpoints" in i["who"])
     assert "does not name them" in line["who"]
+
+
+# ---------------------------------------------------------------- per-request provenance (RPC spec finding 5)
+
+def prov(label, *, keys=False, verification=None, anchor="authenticated"):
+    return {"label": label, "verification": verification or ("provider_trusted" if label == "provider" else "verified"),
+            "anchor": anchor, "disclosed": {"walletKeys": keys, "fullRequest": label == "provider", "fullCalldata": False}}
+
+
+def test_with_records_a_proven_read_is_listed_under_the_proof_endpoints_and_the_hedge_goes():
+    items = [{**req("eth_getBalance", WALLET, "verified"), "provenance": prov("verified", keys=True)},
+             {**req("eth_getCode", WALLET, "verified"), "provenance": prov("verified")}]
+    out = disclosure.requests(items, handler())
+    assert out[0]["who"] == ", ".join(PROOFS) and out[0]["what"].startswith(f"eth_getBalance {WALLET} (proven there")
+    assert out[1]["who"] == "This computer" and out[1]["what"].startswith("2 reads answered")
+    assert "may have been fetched" not in out[1]["what"]          # exact now: no hedge
+    assert len(out) == 2
+
+
+def test_a_provider_answer_checked_against_a_proof_is_not_called_unchecked():
+    checked = {**req("eth_call", f"limits() on {WALLET}", "provider"), "provenance": prov("provider", verification="partially_verified")}
+    trusted = {**req("eth_call", f"limits() on {WALLET}", "provider"), "provenance": prov("provider")}
+    assert "Not checked here" not in [i["who"] for i in disclosure.requests([checked], handler())]
+    assert "Not checked here" in [i["who"] for i in disclosure.requests([trusted], handler())]
+
+
+def test_tokens_are_exchanged_for_records_once_and_a_failure_leaves_none(monkeypatch):
+    from policy_wallet import rpc
+    calls = []
+
+    class FakeRpc:
+        def __init__(self, url, retry=True):
+            assert rpc._recorder.get() is None            # the lookups are not requests of the payment
+        def batch(self, reqs):
+            calls.append(reqs)
+            return [prov("verified") if p[0] == "a" * 32 else None for _, p in reqs]
+        def close(self):
+            pass
+
+    monkeypatch.setattr(rpc, "Rpc", FakeRpc)
+    items = [{**req("eth_getBalance", WALLET, "verified"), "token": "a" * 32},
+             {**req("eth_getCode", WALLET, "verified"), "token": "b" * 32}, req("eth_chainId", "", "verified")]
+    with rpc.record_requests([]):
+        rpc.attach_provenance(items, url="http://127.0.0.1:8000/rpc")
+    assert items[0]["provenance"]["label"] == "verified" and items[1]["provenance"] is None
+    assert "token" not in items[0] and "provenance" not in items[2]
+    rpc.attach_provenance(items, url="http://127.0.0.1:8000/rpc")
+    assert len(calls) == 1                                        # each token read once
+
+
+def test_the_opt_in_header_is_sent_only_to_the_local_handler_while_recording():
+    from policy_wallet import rpc
+    local, remote = rpc.Rpc("http://127.0.0.1:8000/rpc"), rpc.Rpc("https://rpc.example/key")
+    assert rpc.PROVENANCE_HEADER not in local._headers()
+    with rpc.record_requests([]):
+        assert local._headers()[rpc.PROVENANCE_HEADER] == "1"
+        assert rpc.PROVENANCE_HEADER not in remote._headers()     # a remote RPC never gets it
+
+
+def test_recorded_items_keep_only_well_formed_tokens_in_request_order():
+    from policy_wallet import rpc
+    sink = []
+    with rpc.record_requests(sink):
+        rpc._record([{"method": "eth_getBalance", "params": [WALLET]}, {"method": "crawler_walletStatus", "params": []},
+                     {"method": "eth_getCode", "params": [WALLET]}], ["verified", "verified", "provider"], remote=False,
+                    tokens=["c" * 32, "d" * 32, None])
+    assert [i.get("token") for i in sink] == ["c" * 32, None]
+    assert rpc._is_token("e" * 32) and not rpc._is_token("x" * 32) and not rpc._is_token("e" * 31)

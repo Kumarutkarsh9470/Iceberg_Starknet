@@ -227,25 +227,51 @@ def requests(items: list | None, r: dict | None = None) -> list[dict]:
     request that left this computer on its own line (repeats folded into one, "x3"), the ones the RPC Handler answered
     from local chain state counted in one line. A request is listed under who received it: the configured RPC when it
     is not the local handler, the handler's fallback provider when the handler says the provider answered it,
-    Ethereum peers for the signed transaction."""
+    Ethereum peers for the signed transaction.
+
+    With the handler's per-request provenance (RPC spec finding 5; policy_wallet.rpc.attach_provenance) the lines are
+    exact: a read answered at a provisional block (a block hash the provider named, not yet confirmed by the light
+    client) is never counted as verified; a read whose account was proven at a proof endpoint is listed under those
+    endpoints (its address went there; the answer was checked here); and answers the provider sent that were not
+    checked here are said to be unchecked."""
     if not items:
         return []
     r = r or route()
     st = r.get("status") or {}
     provider = st.get("fallback_provider") or "the fallback provider"
+    if r.get("handler"):
+        try:
+            from policy_wallet.rpc import attach_provenance
+            attach_provenance(items)
+        except Exception:  # noqa: BLE001 - a diagnostic list must never stop a payment
+            pass
+    hosts = _proof_hosts(st)
     seen: dict[tuple[str, str, str], int] = {}
-    local = unknown = 0
+    local = provisional = unknown = unchecked = 0
+    unresolved_local = False   # a local answer without a provenance record: say what may have happened
     labelled = any(it.get("source") in ("verified", "provisional", "provider") for it in items)
     for it in items:
         method, about, source = it.get("method", "?"), it.get("about") or "", it.get("source")
+        prov = it.get("provenance") if isinstance(it.get("provenance"), dict) else None
         if not r.get("handler") or source == "remote":
             who = r.get("host", "?")
         elif method == "eth_sendRawTransaction":
             who = PEERS          # the handler sends transactions to peers only, never to its provider
         elif source == "provider":
             who = provider
+            if prov is None or prov.get("verification") == "provider_trusted":
+                unchecked += 1
         elif source in ("verified", "provisional"):
-            local += 1
+            if source == "verified":
+                local += 1
+            else:
+                provisional += 1
+            if prov is None:
+                unresolved_local = True
+            elif (prov.get("disclosed") or {}).get("walletKeys"):
+                key = (hosts or "a proof endpoint", f"{method} {about}".strip() + " (proven there; the answer was "
+                                                       "checked on this computer)", why(it))
+                seen[key] = seen.get(key, 0) + 1
             continue
         else:
             unknown += 1
@@ -259,9 +285,18 @@ def requests(items: list | None, r: dict | None = None) -> list[dict]:
     if local:
         # "verified" includes an account fetched by eth_getProof from a proof endpoint and checked here: say so
         first = (f"; an account read for the first time may have been fetched, with its address, from Ethereum peers "
-                 f"over Tor or from {hosts}" if (hosts := _proof_hosts(st)) and r.get("handler") else "")
+                 f"over Tor or from {hosts}" if hosts and r.get("handler") and unresolved_local else "")
         out.append({"who": "This computer", "what": f"{local} read{'s' if local > 1 else ''} answered by the RPC Handler "
                                                     f"from verified chain state, none of them sent to {provider}{first}"})
+    if provisional:
+        out.append({"who": "This computer", "what": f"{provisional} read{'s' if provisional > 1 else ''} answered by "
+                                                    f"the RPC Handler at a provisional block: checked against a block "
+                                                    f"that {provider} named and the light client had not yet confirmed, "
+                                                    f"so not counted as verified"})
+    if unchecked:
+        out.append({"who": "Not checked here", "what": f"{unchecked} answer{'s' if unchecked > 1 else ''} came from "
+                                                       f"{provider} and {'were' if unchecked > 1 else 'was'} used as "
+                                                       f"sent, without a proof checked on this computer"})
     if unknown:   # no label: assume the worst, that the provider got them
         cause = ("this RPC Handler build does not label its answers; rebuild it" if not labelled
                else "the request failed or the handler gave no label")

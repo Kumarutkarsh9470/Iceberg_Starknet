@@ -62,72 +62,11 @@ mod tests {
     }
 }
 
-/// Where one request's answer came from (Faults.md 5), returned to the local
-/// caller in the `x-iceberg-source` response header, one entry per answer of
-/// a batch, in order:
-/// - `verified`: local state, local execution or peer data, all checked
-///   against a block the light client verified;
-/// - `provisional`: the same, at a provisional block above the verified head
-///   (its header from a peer, its hash from the provider);
-/// - `provider`: the provider's answer, not checked here (also when only part
-///   of it came from the provider).
-/// Each request (and each item of a batch) has its own marker, so concurrent
-/// requests cannot see each other's. Nothing is logged or kept.
+/// Where one request's answer came from (Faults.md 5; RPC spec finding 5).
+/// The full per-request record is in `crate::provenance`; its compatible
+/// three-valued label (`verified`, `provisional`, `provider`) is returned to
+/// the local caller in this response header, one entry per answer of a batch,
+/// in order. Nothing is logged or kept unless the caller opts in.
 pub mod source {
-    use std::cell::Cell;
-
-    pub const PROVISIONAL: u8 = 1;
-    pub const PROVIDER: u8 = 2;
     pub const HEADER: &str = "x-iceberg-source";
-
-    tokio::task_local! {
-        static SOURCE: Cell<u8>;
-    }
-
-    /// Records that the current request's answer depends on `bit`. Outside a
-    /// request (background work) it does nothing.
-    pub fn mark(bit: u8) {
-        let _ = SOURCE.try_with(|source| source.set(source.get() | bit));
-    }
-
-    /// Removes `bit` again (an attempt whose answer was not used).
-    pub fn unmark(bit: u8) {
-        let _ = SOURCE.try_with(|source| source.set(source.get() & !bit));
-    }
-
-    /// Runs one request and returns its answer with its marker.
-    pub async fn traced<F: std::future::Future>(request: F) -> (F::Output, u8) {
-        SOURCE.scope(Cell::new(0), async move {
-            let output = request.await;
-            (output, SOURCE.with(Cell::get))
-        }).await
-    }
-
-    pub fn label(bits: u8) -> &'static str {
-        if bits & PROVIDER != 0 {
-            "provider"
-        } else if bits & PROVISIONAL != 0 {
-            "provisional"
-        } else {
-            "verified"
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[tokio::test]
-        async fn each_request_keeps_its_own_marker_and_the_weakest_source_wins() {
-            let (_, a) = traced(async { mark(PROVISIONAL); }).await;
-            let (_, b) = traced(async { mark(PROVISIONAL); mark(PROVIDER); }).await;
-            let (_, c) = traced(async {}).await;
-            assert_eq!((label(a), label(b), label(c)), ("provisional", "provider", "verified"));
-            let both = futures_util::future::join(traced(async { mark(PROVIDER); }), traced(async {})).await;
-            assert_eq!((label(both.0.1), label(both.1.1)), ("provider", "verified"));
-            let (_, d) = traced(async { mark(PROVIDER); unmark(PROVIDER); }).await;
-            assert_eq!(label(d), "verified");
-            mark(PROVIDER); // outside a request: no panic
-        }
-    }
 }

@@ -18,6 +18,8 @@ CONNECT_TIMEOUT_S = 3.0        # per address when opening a connection; the next
 CONNECT_RETRY_WAITS_S = (0.5, 1.0)  # connection never opened (request not sent): wait, then retry; one entry per retry
 WALLET_HEADER = "X-Iceberg-Wallet"  # names the active wallet to a local RPC Handler, which gives it its own Tor circuit
 SOURCE_HEADER = "X-Iceberg-Source"  # a local RPC Handler's reply: where each answer came from, in request order
+PROVENANCE_HEADER = "X-Iceberg-Provenance"          # asks a local RPC Handler for one provenance token per answer
+TOKEN_HEADER = "X-Iceberg-Provenance-Token"         # its reply: the tokens, in request order (crawler_provenance)
 SOURCE_LABELS = ("verified", "provisional", "provider")   # light-client verified / provider-chosen block / provider's own
 RECORD_MAX_ITEMS = 200         # requests kept by one record_requests() (a payment makes ~10-30)
 
@@ -75,6 +77,32 @@ def record_requests(sink: list):
         _recorder.reset(token)
 
 
+# One operation's reads at one block (RPC spec 3.1): (handler URL, block number, block hash) while Rpc.pinned() is
+# active, else None. A context variable for the same reason as _recorder.
+_pin: contextvars.ContextVar[tuple[str, int, str] | None] = contextvars.ContextVar("iceberg_rpc_pin", default=None)
+# Where each state method's block selector goes. EIP-1898 methods are pinned by hash (with requireCanonical, so a
+# block that left the chain is refused, never answered); eth_estimateGas and eth_createAccessList by number, the
+# form every node accepts for them (the handler pins that number to the same hash on its side).
+_PIN_BY_HASH = {"eth_getBalance": 1, "eth_getTransactionCount": 1, "eth_getCode": 1, "eth_call": 1,
+                "eth_getStorageAt": 2}
+_PIN_BY_NUMBER = {"eth_estimateGas": 1, "eth_createAccessList": 1}
+SNAPSHOT_LEASE_S = 30
+
+
+def _pinned_params(url: str, method: str, params):
+    """`params` with a "latest" (or missing) block replaced by the pinned block, while one is pinned for `url`.
+    "pending" (nonces), explicit blocks, state overrides and other methods are left as they are."""
+    pin = _pin.get()
+    index = _PIN_BY_HASH.get(method, _PIN_BY_NUMBER.get(method))
+    if pin is None or pin[0] != url or index is None or not isinstance(params, list):
+        return params
+    if not (len(params) == index or (len(params) == index + 1 and params[index] in (None, "latest"))):
+        return params
+    _, number, block_hash = pin
+    block = {"blockHash": block_hash, "requireCanonical": True} if method in _PIN_BY_HASH else hex(number)
+    return [*params[:index], block]
+
+
 def _function(method: str, params) -> str | None:
     """The PolicyWallet function a call or estimate runs, from its selector; None for anything else."""
     first = params[0] if isinstance(params, list) and params else None
@@ -102,7 +130,7 @@ def _about(method: str, params) -> str:
     return ""
 
 
-def _record(message, labels: list[str] | None, remote: bool) -> None:
+def _record(message, labels: list[str] | None, remote: bool, tokens: list[str] | None = None) -> None:
     sink = _recorder.get()
     if sink is None:
         return
@@ -114,8 +142,42 @@ def _record(message, labels: list[str] | None, remote: bool) -> None:
         if method.startswith("crawler_"):   # the local handler's own status calls: answered by it, sent nowhere
             continue
         source = "remote" if remote else (labels[i] if labels is not None and i < len(labels) else None)
-        sink.append({"method": method, "about": _about(method, item.get("params")), "source": source,
-                     "fn": _function(method, item.get("params"))})
+        entry = {"method": method, "about": _about(method, item.get("params")), "source": source,
+                 "fn": _function(method, item.get("params"))}
+        if not remote and tokens is not None and i < len(tokens) and tokens[i]:
+            entry["token"] = tokens[i]   # the handler's full record of this answer, read once by attach_provenance
+        sink.append(entry)
+
+
+def attach_provenance(items: list | None, url: str | None = None) -> None:
+    """Replaces each recorded request's provenance token with the local RPC Handler's full record of that answer
+    (crawler_provenance: where it came from, the block it is pinned to and whether that block is authenticated or
+    provisional, whether it was checked here, and whether a wallet address, the request or its call data left this
+    computer). One batch request; each token is read once. Best effort: an item whose record cannot be read keeps
+    "provenance": None, so callers fall back to the three-valued source label."""
+    pending = [it for it in (items or []) if isinstance(it, dict) and it.get("token") and "provenance" not in it]
+    if not pending:
+        return
+    from . import config
+    target = url or config.rpc_url()
+    reset = _recorder.set(None)   # these lookups are not requests of the payment
+    try:
+        r = Rpc(target, retry=False)
+        try:
+            answers = r.batch([("crawler_provenance", [it["token"]]) for it in pending])
+        finally:
+            r.close()
+    except (RpcError, ValueError, OSError):
+        answers = [None] * len(pending)
+    finally:
+        _recorder.reset(reset)
+    for it, answer in zip(pending, answers):
+        it["provenance"] = answer if isinstance(answer, dict) else None
+        it.pop("token", None)
+
+
+def _is_token(text: str) -> bool:
+    return len(text) == 32 and all(c in "0123456789abcdef" for c in text)
 
 
 def _notify(host: str, wait: float, attempt: int) -> None:
@@ -270,9 +332,11 @@ class Rpc:
         headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if is_loopback(self._host()) and (wallet := self.wallet or active_profile()):
             headers[WALLET_HEADER] = wallet
+        if is_loopback(self._host()) and _recorder.get() is not None:
+            headers[PROVENANCE_HEADER] = "1"   # only while a payment records its requests (record_requests)
         return headers
 
-    def _exchange(self, body: bytes, labels: list | None = None) -> bytes:
+    def _exchange(self, body: bytes, labels: list | None = None, tokens: list | None = None) -> bytes:
         """POST `body` on the kept-alive connection; the reply body. Raises what urllib would (HTTPError for a status
         of 400+, URLError for a socket failure), so _post treats both paths alike. A reused connection the server
         had already closed (nothing of this request was handled) is replaced once and the request sent again: safe
@@ -313,6 +377,9 @@ class Rpc:
                             self.sources[label.strip()] += 1
                         if labels is not None:   # in request order; an unknown entry keeps its place
                             labels.append(label.strip() if label.strip() in SOURCE_LABELS else None)
+                    if tokens is not None:
+                        tokens.extend(t.strip() if _is_token(t.strip()) else None
+                                      for t in (resp.getheader(TOKEN_HEADER) or "").split(",") if t.strip())
                 if resp.status >= 400:
                     raise urllib.error.HTTPError(self.url, resp.status, resp.reason, resp.headers, io.BytesIO(data))
                 return data
@@ -324,7 +391,35 @@ class Rpc:
 
     def call(self, method: str, params: list):
         return self._unwrap(self._post({"jsonrpc": "2.0", "id": next(self._ids), "method": method,
-                                        "params": params}))
+                                        "params": _pinned_params(self.url, method, params)}))
+
+    @contextlib.contextmanager
+    def pinned(self, seconds: int = SNAPSHOT_LEASE_S):
+        """Within this block, this client's "latest" state reads (balance, code, storage, calls, gas estimates) all
+        name ONE block: the local RPC Handler's served block, leased for at most `seconds` (crawler_leaseSnapshot),
+        so the checks of one operation cannot mix two blocks (RPC spec 3.1). Yields the lease, or None when there
+        is nothing to pin: not a local handler, a handler without leases, no fresh block, or already pinned (the
+        outer pin holds). Then reads go as before. The lease is released on the way out, or expires on its own."""
+        if not is_loopback(self._host()) or _pin.get() is not None:
+            yield None
+            return
+        try:
+            lease = self.call("crawler_leaseSnapshot", [int(seconds)])
+            number, block_hash, lease_id = int(lease["blockNumber"], 16), lease["blockHash"], lease["lease"]
+            if not (isinstance(block_hash, str) and len(block_hash) == 66 and _is_token(lease_id)):
+                raise ValueError("malformed lease")
+        except (RpcError, ValueError, TypeError, KeyError):
+            lease = None
+        if lease is None:
+            yield None
+            return
+        token = _pin.set((self.url, number, block_hash))
+        try:
+            yield lease
+        finally:
+            _pin.reset(token)
+            with contextlib.suppress(RpcError, OSError):
+                self.call("crawler_releaseSnapshot", [lease_id])
 
     def batch(self, calls: list[tuple[str, list]]) -> list:
         """Several calls in ONE HTTP request (JSON-RPC batch). Returns, in order, each result or the RpcError
@@ -336,6 +431,7 @@ class Rpc:
             except RpcError as e:
                 return [e]
         ids = [next(self._ids) for _ in calls]
+        calls = [(m, _pinned_params(self.url, m, p)) for m, p in calls]
         reply = self._post([{"jsonrpc": "2.0", "id": i, "method": m, "params": p} for i, (m, p) in zip(ids, calls)])
         if not isinstance(reply, list):          # batch refused as a whole: do them one by one
             out = []
@@ -381,13 +477,14 @@ class Rpc:
         local = is_loopback(self._host())
         while True:
             labels: list = []
+            tokens: list = []
             try:
                 if self._keepalive():
-                    payload = json.loads(self._exchange(body, labels))
+                    payload = json.loads(self._exchange(body, labels, tokens))
                 else:
                     with _OPENER.open(req, timeout=self.timeout) as resp:
                         payload = json.loads(resp.read())
-                _record(message, labels if local else None, remote=not local)
+                _record(message, labels if local else None, remote=not local, tokens=tokens if local else None)
                 break
             except urllib.error.HTTPError as e:
                 if not self.retry or e.code != 429 or limited == RATE_LIMIT_RETRIES:

@@ -19,6 +19,7 @@ mod network;
 mod oracle;
 mod owner;
 mod proof_rpc;
+mod provenance;
 mod snap;
 mod eth_data;
 mod snap_wire;
