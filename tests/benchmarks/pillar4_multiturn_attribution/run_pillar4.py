@@ -655,7 +655,7 @@ def run_4b(errors, limit=None):
                 p = env["thread"]["steps"][0]["pending"]
                 p.pop("asked_at", None)
                 p["seal"] = thread_mod.seal(p)
-            r = thread_mod.resolve(env, book, iso(now))
+            r = thread_mod.resolve(env, book, iso(now), consumed=thread_mod.Consumed())   # each age is its own conversation
             expired = any("expired" in x for x in r["problems"])
             rec.update(status=r["status"], problems=r["problems"], expired=expired)
             if cid == "age-600-exact-boundary":

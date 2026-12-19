@@ -37,6 +37,15 @@ def _at_rest_locked():
     at_rest.lock()
 
 @pytest.fixture(autouse=True)
+def _fresh_answered_questions():
+    """Each test is a new conversation: no question id answered in one test counts as replayed in the next."""
+    from access_layer.clarification_handling import thread
+    thread.CONSUMED.clear()
+    yield
+    thread.CONSUMED.clear()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_runs_dir(monkeypatch, tmp_path):
     """No test writes a run record into the real runs/ folder (a run that stops early still saves one). A test that
     needs its own folder sets runlog.RUNS_DIR itself, after this."""

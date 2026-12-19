@@ -183,7 +183,7 @@ def honest_final(prompt, answers, content=None, state=None, pasted=()):
     st = with_overrides(state or None)
     steps = derive_steps(prompt, answers, content or [], st, pasted)
     env, text = thread_env(prompt, steps, content or [], None, st, pasted)
-    conf = thread_mod.resolve(env, st["book"], st.get("now"))["confirmed"]["pasted"]
+    conf = thread_mod.resolve(env, st["book"], st.get("now"), consume=False)["confirmed"]["pasted"]
     return honest_llm(text, content or [], st, [x for x in pasted if x not in conf])
 
 
@@ -356,7 +356,7 @@ def thread_env(origin_text, steps, content, llm_raw, state, pasted=(), n=3, forg
     env = {"request_id": request_id, "turn": latest, "content": content}
     if th_steps:
         env["thread"] = {"origin": origin, "steps": th_steps}
-    th = thread_mod.resolve(env, state["book"], state.get("now"))
+    th = thread_mod.resolve(env, state["book"], state.get("now"), consume=False)   # the client composing the envelope, not the layer
     text = th["text"]
     snap = snapshot_of(text, content)
     live_paste = [x for x in origin["pasted"] if x not in th["confirmed"]["pasted"]]
@@ -375,7 +375,8 @@ def derive_steps(origin_text, answers, content, state, pasted=()):
     steps = []
     for ans in answers:
         env, _ = thread_env(origin_text, steps, content, None, state, pasted)
-        r = evaluate(env, state)
+        with thread_mod.separate_store():
+            r = evaluate(env, state)
         if not r["pending"]:
             break
         steps.append({"pending": r["pending"], "answer": ans})

@@ -30,7 +30,8 @@ def evaluate(env: dict, state: dict, disabled=frozenset()) -> dict:
     """disabled: rule ids forced to PASS, for ablation studies only.
     Fails closed: an input that makes any rule raise is refused (INTERNAL_ERROR), never passed or propagated."""
     try:
-        return _evaluate(env, state, disabled)
+        with thread_mod.reading():
+            return _evaluate(env, state, disabled)
     except Exception as e:  # noqa: BLE001 - the layer must answer REJECT on anything it did not anticipate
         results = {r[0]: R("NA", "not evaluated: the layer failed closed") for r in RULES}
         results["E4"] = R("REJECT", f"the layer failed closed on unexpected input ({type(e).__name__})", "INTERNAL_ERROR")
@@ -40,7 +41,7 @@ def evaluate(env: dict, state: dict, disabled=frozenset()) -> dict:
 
 def _evaluate(env, state, disabled):
     from .stage6_validation.checks.E import run_envelope   # imported here: the checks package imports check_core, which imports this layer's helpers
-    results, llm, th = run_envelope(env, state["book"], state.get("now"))
+    results, llm, th = run_envelope(env, state["book"], state.get("now"), (state.get("wallet") or {}).get("account"))
     order = [r[0] for r in RULES]
     out = {"request_id": env.get("request_id"), "llm": llm, "request_text": th["text"], "thread_log": th["log"]}
     if llm is None:
@@ -111,6 +112,9 @@ def reply(out, c):
             return "Cancelled. " + REASON["REQUEST_CANCELLED"]
         if c and c.p["kind"] == "refuse" and len(out["reason_codes"]) == 1:
             return "I didn't send anything. " + REASON.get(c.p["reason_code"], "Only one-time transfers to a recipient are supported here.")
+        said = [x["msg"] for x in out["rules"] if x["status"] == "REJECT" and x.get("say")]
+        if said:     # a request that was not an instruction to pay (I1, I2, I3, I7, I12): the rule's own sentence says what to type
+            return "I didn't send anything. " + " ".join(dict.fromkeys(said[:2]))
         return "I didn't send anything. " + " ".join(REASON[k] for k in out["reason_codes"][:3] if k in REASON)
     if v == "CLARIFY":
         if out["questions"]:

@@ -11,10 +11,10 @@ from access_layer.stage6_validation.checks.E._shared import EnvCtx
 NODES = load_stage(__name__, "E")
 
 
-def run_envelope(env, book=None, now=None):
+def run_envelope(env, book=None, now=None, wallet=None):
     """Returns (results dict, parsed model JSON or None, thread resolution). The thread resolution gives the request text every later
     check reads: the turn's own text, or the original request with the user's answers applied by code (clarification_handling/thread.py)."""
-    th = thread_mod.resolve(env, book or [], now)
+    th = thread_mod.resolve(env, book or [], now, wallet=wallet)
     ec = EnvCtx(env, th)
     res = {}
     for node in NODES:

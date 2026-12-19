@@ -31,7 +31,7 @@ Checks whether the model output can be read at all. It runs before the context e
 | I4 | Conditions: only the wallet's own balance against an amount you typed, checked now; the plan's condition must equal yours | - | - |
 | I5 | Limits, checks and trust cannot be changed from chat | - | - |
 | I6 | Requests for internals are split off and answered by reason code only | - | - |
-| I7 | A reported, hedged or unrecognised request, or words the reader cannot place, are flagged: the payment shown is what runs | - | - |
+| I7 | A reported, hedged or unrecognised request, or words the reader cannot place, are flagged; a message that is not an instruction to pay is refused | - | - |
 | I8 | Essential details (amount with unit, recipient) present in the user's words | - | - |
 | I9 | Addresses in the user's text are well-formed hex | - | - |
 | I10 | No invisible character inside an amount or address; no name written with look-alike letters | - | - |

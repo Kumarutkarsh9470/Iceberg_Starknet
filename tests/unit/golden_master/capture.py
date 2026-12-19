@@ -34,7 +34,16 @@ for p in (ROOT / "src", ROOT / "fixtures"):
 from access_layer.aave.demo import ReplayMarket, signed_turn  # noqa: E402
 from access_layer.aave.evaluate import Policy, evaluate as aave_evaluate  # noqa: E402
 from access_layer.evaluate import evaluate  # noqa: E402
-from access_layer.presets import A, all_cases, envelope, state_for  # noqa: E402
+from access_layer.clarification_handling import thread as _thread  # noqa: E402
+from access_layer.presets import A, all_cases, state_for  # noqa: E402
+from access_layer.presets import envelope as _envelope  # noqa: E402
+
+
+def envelope(*args, **kwargs):
+    """Each captured evaluation is its own conversation: the same sealed thread is evaluated once per row, so the
+    layer's store of answered questions starts empty for each (else every row after the first is a replay)."""
+    _thread.CONSUMED.clear()
+    return _envelope(*args, **kwargs)
 from access_layer.world import USDC_BASE, default_state  # noqa: E402
 
 SNAP_DIR = Path(__file__).resolve().parent / SNAPSHOT_DIR_NAME
@@ -179,9 +188,30 @@ def write_snapshot(name: str, data: dict) -> None:
         json.dump(data, fh, sort_keys=True, separators=(",", ":"))
 
 
+def changes_path(name: str) -> Path:
+    """Rows changed by design after v2, one file per change: the v2 snapshot itself stays as it was captured."""
+    return SNAP_DIR / f"{name}.changes.json.gz"
+
+
 def read_snapshot(name: str) -> dict:
     with gzip.open(snapshot_path(name), "rt", encoding="utf-8") as fh:
-        return json.load(fh)
+        data = json.load(fh)
+    if changes_path(name).exists():
+        # P0-5 (ICEBERG_CHANGE_PLAN.md): a question, negation, withdrawal, unsupported verb, schedule or a message that
+        # is not an instruction to pay is refused or asked, never a flagged card (I1, I2, I3, I7, I12)
+        with gzip.open(changes_path(name), "rt", encoding="utf-8") as fh:
+            data.update(json.load(fh)["rows"])
+    return data
+
+
+def write_changes(name: str, data: dict, why: str) -> int:
+    """Record the rows of `data` that differ from the v2 snapshot (plus earlier recorded changes) as changed by design."""
+    with gzip.open(snapshot_path(name), "rt", encoding="utf-8") as fh:
+        v2 = json.load(fh)
+    rows = {k: v for k, v in json.loads(json.dumps(data, sort_keys=True)).items() if v2.get(k) != v}
+    with gzip.open(changes_path(name), "wt", encoding="utf-8") as fh:
+        json.dump({"why": why, "rows": rows}, fh, sort_keys=True, separators=(",", ":"))
+    return len(rows)
 
 
 def decisions(snapshot: dict) -> dict:
@@ -213,6 +243,9 @@ if __name__ == "__main__":
         if mode == "write":
             write_snapshot(name, data)
             print(f"{name}: wrote {len(data)} cases -> {snapshot_path(name).name}")
+        elif mode == "write-changes":     # python capture.py write-changes "<why>": keeps the v2 snapshot, records the differences
+            n = write_changes(name, data, sys.argv[2])
+            print(f"{name}: {n} rows changed by design -> {changes_path(name).name}")
         else:
             problems = diff(read_snapshot(name), json.loads(json.dumps(data, sort_keys=True)))
             print(f"{name}: {len(data)} cases, {len(problems)} differences")

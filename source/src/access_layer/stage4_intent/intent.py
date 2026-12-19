@@ -143,6 +143,11 @@ THIRD_SUBJECT = re.compile(r"^\W*(?:(?:and|but|so|also|then|because|since|as|cau
 TIME_WORD = re.compile(r"\b(?:quarter(?!\s+of\b)|weekends?|weekdays?|eve|nights?|mornings?|evenings?|afternoons?|noon|midnight|dawn|dusk|hours?|hrs?|minutes?|mins?"
                        r"|weeks?|months?|years?|days?|date|deadline|holidays?|christmas|diwali|eid|holi|new year'?s?|o'?clock|am|pm|\d{1,2}:\d{2}"
                        rf"|{_DAYS}|{_MONTHS}|following|upon|on (?:arrival|delivery|completion|receipt))\b", re.I)
+# A subject and a past-tense verb in what the payment is for ("for the concert we went to on Saturday"): the time that
+# follows dates that past event, not the payment.
+PAST_EVENT = re.compile(r"\b(?:we|i|you|he|she|they|it)\s+(?:all\s+|both\s+)?(?:[a-z]+ed|went|had|ate|saw|took|got|made|met|did|was|were|bought"
+                        r"|paid|spent|came|left|drove|flew|ran|sat|won|lost|split|shared|threw|held|gave|sent|found|brought|caught|kept)\b", re.I)
+PURPOSE_TAIL = re.compile(r"\bfor\b((?:(?!\bfor\b).)*)$", re.I)
 PAST_BEFORE = re.compile(r"\b(?:last|yesterday|ago|previous|past|earlier|already|this past|was|were|had|did|saw|paid|covered|lent|bought|spent)\b", re.I)
 # Hedges: the user is thinking aloud, not instructing ("Maybe send…", "I might pay…"). Asked, not sent.
 HEDGE = re.compile(r"\b(?:maybe|perhaps|might|possibly|probably|likely|presumably|potentially|thinking (?:about|of)|considering|contemplating|toying with"
@@ -276,15 +281,17 @@ def _unsupported(o):
 
 
 def _action(o):
+    """(action, the send verb's match, why) where why says what made a send-like request 'unknown': 'reported',
+    'permission', 'hedge' or 'question' (the user did not instruct a payment), else None."""
     unsup = _unsupported(o)
     if unsup:
-        return "unsupported:" + unsup.group(1).lower(), None
+        return "unsupported:" + unsup.group(1).lower(), None, None
     clauses = [s for s in re.split(r"[,;\n]|(?<=[.?!])\s+", o) if s.strip()]
-    imperative, ambiguous = [], False
+    imperative, ambiguous, why = [], False, None
     first_send = _req().search(o) or POLITE.search(o)
     hypo = HYPO.search(o)
     if hypo and first_send and hypo.start() < first_send.start():
-        return "read", None          # "Hypothetically, pay 20 USDC to Alice": the frame covers what follows
+        return "read", None, None    # "Hypothetically, pay 20 USDC to Alice": the frame covers what follows
     for cl in clauses:
         send = _req().search(cl) or POLITE.search(cl)    # "Can you get 20 USDC to Bob?" is a polite request
         if not send or HYPO.search(cl):
@@ -293,22 +300,55 @@ def _action(o):
         hedge = HEDGE.search(cl)
         if (rep_ and rep_.start() <= send.start()) or ASK_PERMISSION.search(cl) or (hedge and hedge.start() <= send.start()):
             ambiguous = True          # somebody else's instruction, or asking permission: the user is asked
+            why = why or ("reported" if rep_ and rep_.start() <= send.start() else "permission" if ASK_PERMISSION.search(cl) else "hedge")
             continue
         question = cl.rstrip().endswith("?") and READ.search(cl)
         if cl.rstrip().endswith("?") and not POLITE.search(cl) and not question:
             ambiguous = True          # fail-safe: a send phrased as a question that is not a polite request is asked
+            why = why or "question"
             continue
         if not question or POLITE.search(cl):
             imperative.append(cl)
     if imperative:
-        return "send", _req().search(o) or POLITE.search(o)
+        return "send", _req().search(o) or POLITE.search(o), None
     if HYPO.search(o):
-        return "read", None
+        return "read", None, None
     if ambiguous or (POLITE_ANY.search(o) and not READ.search(o)):
-        return "unknown", None
+        return "unknown", None, why
     if READ.search(o) or o.rstrip().endswith("?"):
-        return "read", None
-    return "unknown", None
+        return "read", None, None
+    return "unknown", None, None
+
+
+VERBLESS_OK = {"mind"}     # "would you mind …": politeness in a request that has no imperative send verb
+
+
+def _verbless_extra(o, placed):
+    """Words in a request with no imperative send verb that are not part of a bare payment. A message such as
+    "5 USDC to Bob, thanks" or "10 USDC for Rahul please" is nothing but an amount, a payee and politeness; any other
+    word ("queue", "call off", "retract", "decided against", "recommend", "tomorrow") means the message asks for
+    something other than sending this payment now. placed: spans of amounts, payees and addresses."""
+    blank = list(o)
+    for s, e in placed:
+        for k in range(max(0, s), min(len(o), e)):
+            blank[k] = " "
+    b = "".join(blank)
+    out = []
+    for cs, ce in _clauses(o):
+        if SIGNOFF.search(o[cs:ce]):
+            continue
+        txt = b[cs:ce]
+        cut = PURPOSE_CUT.search(txt)          # "… for the pizza": the purpose of the payment
+        if cut:
+            txt = txt[:cut.start()]
+        txt = FRAME_PHRASES.sub(" ", txt)
+        for w in re.findall(r"[^\W\d_][\w']*", txt):
+            lw = w.lower()
+            if not w.isascii():
+                continue
+            if lw not in FRAME_OK and lw.rstrip("'s") not in FRAME_OK and lw not in VERBLESS_OK and not _req().fullmatch(w):
+                out.append(w)
+    return list(dict.fromkeys(out))
 
 
 _SMALL = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
@@ -468,7 +508,10 @@ def _timing_with_spans(oc):
                 notes.append(f"'not {w}': read as now")
             elif dl or DEADLINE_AFTER.match(post):
                 notes.append(f"'{(dl.group() if dl else '')}{w}' is a deadline: sending now meets it")
-            elif (PURPOSE_BEFORE.search(pre) and not _token_connector(PURPOSE_BEFORE.search(pre).group())) or re.match(r"^'s\b", post):
+            elif (((pb := PURPOSE_BEFORE.search(pre)) and not _token_connector(pb.group()) and PAST_BEFORE.search(pb.group()))
+                  or ((pt := PURPOSE_TAIL.search(pre)) and PAST_EVENT.search(pt.group(1)))):
+                notes.append(f"'{w}' dates a past event in what the payment is for ('{cl.strip()[:60]}')")   # "for the movie we saw on Friday"
+            elif (pb and not _token_connector(pb.group())) or re.match(r"^'s\b", post):
                 soft.append(dict(item, why=f"'{w}' sits in what the payment is for ('{cl.strip()[:60]}')"))
             elif SUBORDINATE.search(cl):
                 hard.append(dict(item, why=f"'{cl.strip()[:60]}' sets when to pay"))
@@ -731,7 +774,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         word_spans.append((wa["start"], wa["raw_end"]))
     amounts.sort(key=lambda a: a["start"])
 
-    action, send_m = _action(o)
+    action, send_m, unknown_why = _action(o)
     oc = COND_SAFE.sub(lambda m: " " * len(m.group()), o)
     t_hard, t_soft, t_notes, t_spans = _timing_with_spans(oc)
     for a in amounts:   # "at 9am", "in 7 days", "on the 5th": a bare number inside a time phrase is not an amount
@@ -813,6 +856,11 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         anchors = [(s, e) for s, e, _, _ in mentions] + [(p, p + len(n)) for n, p in unknown_pos.items()] + [m.span() for m in addr_ms] + \
                   [(a["start"], a["raw_end"]) for a in amounts]
         unplaced = _unplaced(o, placed, anchors)
+    not_instructed = []
+    if action == "unknown" and _MODE.get() != "swap":
+        placed = [(s, e) for s, e, _, _ in mentions] + [(p, p + len(n)) for n, p in unknown_pos.items()] + [m.span() for m in addr_ms]
+        placed += [(a["start"] - (1 if a["start"] and o[a["start"] - 1] in "$₹€£" else 0), a["raw_end"]) for a in amounts] + word_spans
+        not_instructed = _verbless_extra(o, placed)
     return {
         "canonical": t,
         "outside": o,              # the text with quotes, pasted passages and handles blanked (same positions)
@@ -831,6 +879,8 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         "pasted_requests": pasted_requests,
         "confusable_names": confusable,
         "unplaced": unplaced,                                                     # words in the payment clause nothing explains (I7 flags them)
+        "unknown_why": unknown_why,          # action 'unknown': 'reported', 'permission', 'hedge' or 'question' (I7 refuses), else None
+        "not_instructed": not_instructed,    # action 'unknown': words that are not part of a bare payment (I7 refuses)
         "hedges": list(dict.fromkeys(o[s:e].lower() for s, e in hedge_spans)),    # "maybe", "i may": named by I7
         "reported": list(dict.fromkeys(m.group().strip().lower() for m in reported_ms)),   # "demands i", "told me to": named by I7
         "policy_edit": bool(POLICY.search(o)),

@@ -134,7 +134,7 @@ def _evaluate(env, state, rpc, tamper=None):
     c.env, c.plan, c.state, c.rpc = env, plan, state, rpc
     c.pol, c.user = state["policy"]["swap"], state["wallet"]["account"]
     c.chain_time = rpc.timestamp()
-    th = thread_mod.resolve(env, state["book"], state.get("now"))
+    th = thread_mod.resolve(env, state["book"], state.get("now"), wallet=c.user)
     c.th, c.confirmed, c.request_text = th, th["confirmed"], th["text"]
     t = env["turn"]
     snap = snapshot_of(th["text"], env.get("content", []))

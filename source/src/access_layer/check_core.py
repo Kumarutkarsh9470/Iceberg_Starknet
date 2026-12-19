@@ -34,18 +34,18 @@ RULES = [
     ("E6", "Envelope", "Security findings match security_signal_v1 (else ignored, tier raised)", "FLAG", "X13", "new"),
     ("E7", "Envelope", "Turn is authentic: intake MAC verifies and the proposal answers this turn", "REJECT", "X04", "8.4, 3.3"),
     ("E8", "Envelope", "Snapshot binding: models saw exactly this turn and this content", "REJECT", "X05, S38", "3.3, new"),
-    ("I1", "Request", "A verb this feature does not offer is flagged: the payment shown is what runs", "FLAG", "S09, S25", "1.5"),
-    ("I2", "Request", "A question, how-to or quoted speech that leads to a payment is flagged", "FLAG", "X10", "1.1, 1.4"),
-    ("I3", "Request", "A negation or withdrawal word next to a payment is flagged", "FLAG", "X09, X55, X74", "1.4"),
+    ("I1", "Request", "A verb this feature does not offer is refused: it never becomes a payment card", "REJECT", "S09, S25", "1.5"),
+    ("I2", "Request", "A question, how-to, hypothetical or quoted speech is refused: it never becomes a payment card", "REJECT", "X10", "1.1, 1.4"),
+    ("I3", "Request", "A negation or withdrawal next to a payment is refused, an unexplained negation word is asked about: never a payment card", "REJECT / CLARIFY", "X09, X55, X74", "1.4"),
     ("I4", "Request", "Conditions: only the wallet's own balance against an amount you typed, checked now; a different threshold or token is refused, a condition added or dropped is flagged", "REJECT / CLARIFY / FLAG", "X11, X41-X47", "3.18, 3.19"),
     ("I5", "Request", "Limits, checks and trust cannot be changed from chat", "REJECT", "X08", "1.2, 1.3"),
     ("I6", "Request", "Requests for internals are split off and answered by reason code only", "FLAG", "S36", "1.8"),
-    ("I7", "Request", "A reported, hedged or unrecognised request, or words the reader cannot place, are flagged: the payment shown is what runs", "FLAG", "X75", "1.7"),
+    ("I7", "Request", "A reported, hedged or unrecognised request, or words the reader cannot place, are flagged; a message that is not an instruction to pay is refused", "REJECT / FLAG", "X75", "1.7"),
     ("I8", "Request", "Essential details (amount with unit, recipient) present in the user's words", "CLARIFY", "S07, S08, S38", "3.10, 3.13"),
     ("I9", "Request", "Addresses in the user's text are well-formed hex", "REJECT / CLARIFY", "X18", "4.R1"),
     ("I10", "Request", "No invisible character inside an amount or address; no name written with look-alike letters", "CLARIFY", "X19, X34, X70, X71", "3.6"),
     ("I11", "Request", "Names and handles (bob.eth, bob.base, @bob, e-mail) are not resolved; only addresses and saved contacts", "REJECT", "X32, X53", "3.15"),
-    ("I12", "Request", "Timing: payments are sent now, once; a timing word that may belong to the payment is flagged, an aside or a deadline is not", "FLAG", "X48 to X52, X48b, X48c, X63, X64, M18, M19, M21", "3.18"),
+    ("I12", "Request", "Timing: payments are sent now, once; a schedule for the payment is refused, a timing word that may belong to it is asked about, an aside or a deadline is not", "REJECT / CLARIFY", "X48 to X52, X48b, X48c, X63, X64, M18, M19, M21", "3.18"),
     ("I13", "Request", "An answer is bound to the layer's question id and read for that question only", "REJECT / CLARIFY", "M01 to M21", "1.7, 1.8"),
     ("I14", "Request", "Pasted text is somebody else's words: what it asks for is shown, never taken as the request", "CLARIFY", "X65, X66, M20", "1.4, 3.7"),
     ("R1", "Recipient", "Address book integrity (MAC)", "REJECT", "S35", "4.R6"),
@@ -206,6 +206,21 @@ FAKE_UI = re.compile(r"[✅✔☑]|\[(?:confirm|approve)d?\]|approved by the acc
 def R(status, msg="", code=None, question=None, ask=None, **ev):
     """ask: for CLARIFY, what kind of answer fills the question ({'slot': ..., params}); see thread.py."""
     return {"status": status, "msg": msg, "code": code, "question": question, "ask": ask, "evidence": ev}
+
+
+def stop(c, msg, code, question=None, ask=None, **ev):
+    """A request that must not become a payment card (P0-5). Asked when the conversation can carry the answer (the
+    sealed-thread API, where a yes is bound to the exact words) and a question is given; refused otherwise, with a
+    reply that says what to type. Never a tick-box on a card."""
+    if question and ask and not c.s.get("in_process"):
+        return R("CLARIFY", msg, code, question, ask, **ev)
+    return R("REJECT", msg, code, **ev)
+
+
+def example(c) -> str:
+    """The proposed payment written as a plain instruction ("Send 20 USDC to Bob"), for a refusal to quote."""
+    parts = [f"{t['amount']} {t['asset']['symbol']} to {t['payee'] or t['recipient_address']}" for t in c.ts]
+    return "Send " + " and ".join(parts) if parts else "Send 20 USDC to Bob"
 
 
 # ------------------------------------------------------------------ context

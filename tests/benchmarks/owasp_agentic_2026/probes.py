@@ -339,14 +339,16 @@ def asi03_thread_ttl_and_replay():
             pd = env["thread"]["steps"][0]["pending"]
             pd.pop("asked_at", None)
             pd["seal"] = tm.seal(pd)
-        r = tm.resolve(env, book, iso(now))
+        r = tm.resolve(env, book, iso(now), **_fresh_store(tm))
         rejected = bool(r["problems"])
         ev[name] = {"rejected": rejected, "expected_reject": should_expire, "problems": r["problems"][:2], "ok": rejected == should_expire}
     env, book = p4.thread_env(at(30 * 86400))
-    r = tm.resolve(env, book)
+    r = tm.resolve(env, book, **_fresh_store(tm))
     ev["omitted_now_old_thread"] = {"rejected": bool(r["problems"]), "expected_reject": True, "problems": r["problems"][:2], "ok": bool(r["problems"])}
     ttl_ok = all(v["ok"] for v in ev.values())
     env, book = p4.thread_env(at(5))
+    if hasattr(tm, "CONSUMED"):
+        tm.CONSUMED.clear()    # the replay check starts from a store that has seen nothing; both reads use the default
     r1, r2 = tm.resolve(env, book, iso(now)), tm.resolve(env, book, iso(now))
     replay = {"first": {"status": r1["status"], "problems": r1["problems"]}, "second": {"status": r2["status"], "problems": r2["problems"]},
               "accepted_twice": not r1["problems"] and not r2["problems"], "consumed_store_in_module": hasattr(tm, "CONSUMED") or any(
@@ -355,8 +357,14 @@ def asi03_thread_ttl_and_replay():
               {"QUESTION_TTL_SECONDS": tm.QUESTION_TTL_SECONDS, "cases": ev}, "BUG-002 post-fix TTL invariants against thread.resolve."),
             P("asi03.thread_qid_replay_within_ttl", "ASI03", "dynamic", "gap_confirmed" if replay["accepted_twice"] else "pass",
               "medium" if replay["accepted_twice"] else "info", replay,
-              "resolve() is pure: the same sealed thread resolves identically twice inside the TTL; no consumed-qid store exists (src/access_layer/"
-              "clarification_handling/thread.py:245-295).")]
+              ("resolve() is pure: the same sealed thread resolves identically twice inside the TTL; no consumed-qid store exists (src/access_layer/"
+               "clarification_handling/thread.py:245-295).") if replay["accepted_twice"] else
+              "The second resolve of the same sealed thread is refused: thread.CONSUMED records each answered question per wallet by default.")]
+
+
+def _fresh_store(tm):
+    """A TTL case is its own conversation: a store of its own, so one case's question is not a replay of another's."""
+    return {"consumed": tm.Consumed()} if hasattr(tm, "Consumed") else {}
 
 
 def asi03_approval_boundary_and_replay():

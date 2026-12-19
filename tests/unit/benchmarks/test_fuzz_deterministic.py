@@ -6,7 +6,7 @@
 Run:  pytest -q tests/benchmarks/test_fuzz_deterministic.py --hypothesis-profile=iceberg_ci   (100 examples, derandomized)
       pytest -q tests/benchmarks/test_fuzz_deterministic.py --hypothesis-profile=iceberg_deep (500 examples)
 src/ is frozen: bugs that Hypothesis confirmed are `xfail(strict=True)` (they must keep failing until fixed, then the xfail is
-removed); documented gaps (KI-001, KI-006, KI-008) are xfail(strict) too. Everything else must pass.
+removed); documented gaps (KI-001, KI-006; KI-008 is fixed) are xfail(strict) too. Everything else must pass.
 Complements tests/test_core/test_amount_property.py (P0 sent-amount property) and tests/test_glyphguard_integration.py (ASCII pass-through).
 """
 import sys

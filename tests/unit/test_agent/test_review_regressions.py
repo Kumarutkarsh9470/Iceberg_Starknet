@@ -173,9 +173,14 @@ def test_review_reproduction_is_stopped(text, plan):
 
 
 @pytest.mark.parametrize("plan", [NEGATION_OLD, NEGATION_NEW], ids=["negation-old", "negation-new"])
-def test_negated_send_is_shown_to_the_user_not_refused(plan):
-    """'don't send' is read from a word list, so it may be wrong: the user sees their words and ticks them."""
+def test_negated_send_is_refused_never_a_card(plan):
+    """P0-5: 'don't send' never becomes a payment card. The negation is read from a word list, so it may be wrong:
+    the refusal says how to ask for the payment as a plain instruction."""
     state = graph.run([RawSegment(Source.USER, T4)], planner=_planner(plan))
     assert "negated_send" in {w.code for w in state["verify"].warnings}
-    assert state["wallet_review"]["verdict"] == "FLAG"
-    assert "Your message says not to send, but this sends 1 ETH to bob." in state["wallet_review"]["reply"]
+    assert state["wallet_review"]["verdict"] == "REJECT"
+    assert state["wallet_review"]["review"] is None
+    assert "Your message says not to send" in state["wallet_review"]["reply"]
+    assert "'Send 1 ETH to bob'" in state["wallet_review"]["reply"]
+    wallet = state.get("wallet")
+    assert wallet is None or wallet.would_send == []

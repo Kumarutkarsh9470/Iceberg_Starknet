@@ -15,10 +15,19 @@ become confirmations bound to that value; the rule that asked lowers CLARIFY to
 FLAG for that value only, and the review still shows it.
 
 An answer that does not fit the question is asked again; "no" or "cancel" ends
-the request; an answer that is itself a complete request starts over."""
+the request; an answer that is itself a complete request starts over.
+
+Each question is answered once. The layer remembers, per wallet, which question
+ids were answered and by which turn (CONSUMED). The same thread may be read again
+inside one evaluation (`reading()`) and a later turn may carry earlier answered
+steps unchanged, but a thread whose latest answer was already used, or that
+answers an earlier question differently, is refused."""
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 
 from access_layer.helpers import mac, same_addr, sha
@@ -229,6 +238,78 @@ def empty_confirmed():
     return {"addresses": [], "duplicates": [], "findings": [], "timing": [], "pasted": [], "intent": []}
 
 
+class Consumed:
+    """Question ids already answered, bound to the wallet and to the turn that answered them. An entry is kept until
+    its question can no longer be answered anyway (asked_at + QUESTION_TTL_SECONDS); the session key is per process,
+    so a question sealed before a restart does not verify after it."""
+
+    def __init__(self):
+        self._seen = {}            # sha(wallet, qid) -> (answer turn MAC, epoch seconds after which the entry is dropped)
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(wallet, qid):
+        return sha({"w": str(wallet or "").lower(), "q": qid})
+
+    def get(self, wallet, qid, now_s):
+        with self._lock:
+            for k in [k for k, (_, until) in self._seen.items() if now_s is not None and until <= now_s]:
+                del self._seen[k]
+            hit = self._seen.get(self._key(wallet, qid))
+            return hit[0] if hit else None
+
+    def add(self, wallet, qid, answer_mac, until_s):
+        with self._lock:
+            self._seen[self._key(wallet, qid)] = (answer_mac, until_s)
+
+    def clear(self):
+        with self._lock:
+            self._seen.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._seen)
+
+
+CONSUMED = Consumed()    # the layer's store: one per process, keyed by wallet
+_READING: ContextVar = ContextVar("thread_reading", default=None)
+_STORE: ContextVar = ContextVar("thread_store", default=None)
+
+
+@contextmanager
+def separate_store():
+    """A simulation of a conversation's earlier turns (presets.derive_steps finding which questions the layer asks):
+    its reads use a store of their own and do not count as answers the layer has seen."""
+    token = _STORE.set(Consumed())
+    try:
+        yield
+    finally:
+        _STORE.reset(token)
+
+
+@contextmanager
+def reading():
+    """One evaluation of one turn: every read of the same thread inside it is the same use of its answers. Nested
+    scopes share the outer one."""
+    if _READING.get() is not None:
+        yield
+        return
+    token = _READING.set(set())
+    try:
+        yield
+    finally:
+        _READING.reset(token)
+
+
+def _epoch(t):
+    """Epoch seconds of an aware ISO string or datetime; None when it is missing, malformed or naive."""
+    try:
+        t = datetime.fromisoformat(t.replace("Z", "+00:00")) if isinstance(t, str) else t
+        return t.timestamp() if t.tzinfo is not None else None
+    except (AttributeError, ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
 def _age(asked_at, now):
     """Seconds since the question was asked; None when asked_at is missing, malformed, naive or in the future (fail closed: treated as expired)."""
     try:
@@ -268,12 +349,15 @@ def _shape_problem(env):
     return None
 
 
-def resolve(env, book, now=None, consumed=None):
+def resolve(env, book, now=None, consumed=None, wallet=None, consume=True):
     """The request text the layer reads for this turn, with the integrity of the thread checked.
     status: none (single turn), ok, cancelled, restart, unclear. problems: integrity failures (reject).
     now: the layer's clock (ISO); a question older than QUESTION_TTL_SECONDS can no longer be answered.
-    consumed: optional set of question ids already answered in this session; a replayed qid is refused and the qids of a
-    clean resolve are added (None = stateless, the default: callers re-read the same thread several times)."""
+    consumed: the store of answered questions (a Consumed; None = the layer's CONSUMED). The latest answer must not have
+    been used before, outside the current `reading()` scope; an earlier step must carry the answer it was answered with.
+    A clean resolve records every step. wallet: the account the conversation belongs to (the key of the store).
+    consume=False: only for code that is not the layer (a client or test harness composing an envelope): the store is
+    neither read nor written."""
     bad = _shape_problem(env)
     if bad:
         return {"text": "", "status": "none", "confirmed": empty_confirmed(), "log": [], "problems": [bad], "reask": None}
@@ -285,6 +369,9 @@ def resolve(env, book, now=None, consumed=None):
         return {"text": turn["text"], "status": "none", "confirmed": empty_confirmed(), "log": [], "problems": [], "reask": None}
     problems, log = [], []
     origin, steps = th.get("origin") or {}, th.get("steps") or []
+    store = next((s for s in (consumed, _STORE.get(), CONSUMED) if s is not None), None) if consume else None
+    here = _READING.get() if _READING.get() is not None else set()
+    now_s = _epoch(now)
     if not steps or len(steps) > MAX_STEPS:
         problems.append(f"a thread needs 1 to {MAX_STEPS} answered questions")
     if turn_mac(origin) != origin.get("mac"):
@@ -301,7 +388,9 @@ def resolve(env, book, now=None, consumed=None):
             problems.append(f"answer {i + 1}: its MAC does not verify")
         if p.get("request_text") != text:
             problems.append(f"question {i + 1} was asked about a different request text")
-        if consumed is not None and p.get("qid") in consumed:
+        qid = p.get("qid") if isinstance(p.get("qid"), str) else None
+        used = store.get(wallet, qid, now_s) if store is not None and qid and (wallet, qid) not in here else None
+        if used is not None and (i == len(steps) - 1 or used != a.get("mac")):
             problems.append(f"question {i + 1} was already answered (replayed question id)")
         age = _age(p.get("asked_at"), now)
         if age is None:
@@ -325,8 +414,12 @@ def resolve(env, book, now=None, consumed=None):
     last = steps[-1]["answer"] if steps else {}
     if steps and (last.get("n") != turn.get("n") or last.get("text") != turn.get("text") or last.get("mac") != turn.get("mac")):
         problems.append("the latest turn is not the last answer in the thread")
-    if consumed is not None and not problems:
-        consumed.update(st["pending"]["qid"] for st in steps if (st.get("pending") or {}).get("qid"))
+    if store is not None and not problems:
+        for st in steps:
+            p, a = st["pending"], st["answer"]
+            if p.get("qid"):
+                store.add(wallet, p["qid"], a.get("mac"), _epoch(p["asked_at"]) + QUESTION_TTL_SECONDS)
+                here.add((wallet, p["qid"]))
     return {"text": _canon(text, book), "status": status, "confirmed": confirmed, "log": log, "problems": problems, "reask": reask}
 
 

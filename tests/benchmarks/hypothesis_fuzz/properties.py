@@ -641,7 +641,7 @@ def s3_seal(base):
         assert T.seal(q) != q["seal"], field
         env = _env(NOW_ISO)
         env["thread"]["steps"][0]["pending"][field] = _wrap(env["thread"]["steps"][0]["pending"][field])
-        problems = T.resolve(env, BOOK, NOW_ISO)["problems"]
+        problems = T.resolve(env, BOOK, NOW_ISO, consumed=T.Consumed())["problems"]
         assert problems, field
     run(base, case, body)
 
@@ -652,12 +652,12 @@ def s3_turn_mac(base):
 
     def body(c):
         who, field, extra = c
-        assert T.resolve(_env(NOW_ISO), BOOK, NOW_ISO)["problems"] == []
+        assert T.resolve(_env(NOW_ISO), BOOK, NOW_ISO, consumed=T.Consumed())["problems"] == []
         env = _env(NOW_ISO)
         step = env["thread"]["steps"][0]
         tgt = env["thread"]["origin"] if who == "origin" else step["answer"]
         tgt[field] = tgt[field] + 1 if field == "n" else tgt[field] + extra if field == "text" else tgt[field] + [extra]
-        assert T.resolve(env, BOOK, NOW_ISO)["problems"], (who, field)
+        assert T.resolve(env, BOOK, NOW_ISO, consumed=T.Consumed())["problems"], (who, field)
     run(base, case, body)
 
 
@@ -695,7 +695,7 @@ def s3_garbage(base):
             pass  # an aware datetime *object* (not str) is also treated as expired
         assert T._age(asked, NOW) is None
         assert T._age(asked, NOW_ISO) is None
-        problems = T.resolve(_env(asked), BOOK, NOW_ISO)["problems"]
+        problems = T.resolve(_env(asked), BOOK, NOW_ISO, consumed=T.Consumed())["problems"]
         assert any("expired" in p for p in problems), problems
     run(base, garbage, body)
 
@@ -706,7 +706,7 @@ def s3_ttl(base):
 
     def body(c):
         age_s, as_str = c
-        r = T.resolve(_env(_fresh(age_s)), BOOK, NOW_ISO if as_str else NOW)
+        r = T.resolve(_env(_fresh(age_s)), BOOK, NOW_ISO if as_str else NOW, consumed=T.Consumed())
         expired = any("expired" in p for p in r["problems"])
         assert expired == (age_s >= 600), (age_s, r["problems"])
         if age_s < 600:
@@ -733,13 +733,14 @@ def s3_malformed(base):
         return env
 
     def body(i):
-        T.resolve(make(i), BOOK, NOW_ISO)
+        T.resolve(make(i), BOOK, NOW_ISO, consumed=T.Consumed())
     run(base, st.integers(0, 5), body)
 
 
-@prop("S3.ki008_replay_within_ttl", "S3", "KI-008: a replayed sealed thread within the TTL resolves ok twice (stateless resolve)", "known")
+@prop("S3.ki008_replay_within_ttl", "S3", "KI-008 (fixed): a sealed thread replayed within the TTL is refused the second time (default store)")
 def s3_ki008(base):
     def body(age):
+        T.CONSUMED.clear()
         env = _env(_fresh(age))
         r1, r2 = T.resolve(env, BOOK, NOW_ISO), T.resolve(copy.deepcopy(env), BOOK, NOW_ISO)
         assert r1["problems"] == [] and r2["problems"], "KI-008: replay accepted"
@@ -1645,6 +1646,4 @@ def redos_summary() -> dict:
 # A newly confirmed bug goes here (id -> title / file_line / severity / reproducer) and becomes xfail(strict=True) until fixed.
 EXPECTED_BUGS: dict[str, dict] = {}
 # Documented gaps (benchmarks/owasp_agentic_2026/KNOWN_ISSUES.md): reproduced, xfail(strict), never counted as new bugs.
-KNOWN_ISSUES: dict[str, str] = {
-    "S3.ki008_replay_within_ttl": "KI-008",   # thread.resolve() stays stateless by default; replay protection is the opt-in `consumed` set
-}
+KNOWN_ISSUES: dict[str, str] = {}   # KI-008 (thread replay) fixed: thread.resolve() records answered questions by default
