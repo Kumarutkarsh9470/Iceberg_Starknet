@@ -806,6 +806,7 @@ def _delete_wallet_runs(pid: str, wallet: str | None) -> None:
         )
         if hit:
             try:
+                runlog.trace_path(path.stem).unlink(missing_ok=True)   # its diagnostic trace, if traces were on
                 path.unlink(missing_ok=True)
             except OSError:
                 pass

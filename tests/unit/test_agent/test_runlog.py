@@ -448,4 +448,6 @@ def test_startup_failure_writes_error_record(tmp_path, monkeypatch):
         eng._execute([RawSegment(Source.USER, "hi")], lambda e: None, None, None, 0, False, None, 0.0, "t", None, None)
     (path,) = list(tmp_path.glob("*.json"))
     rec = json.loads(path.read_text())
-    assert rec["stopped_at"] == "startup" and "model down" in rec["error"]["message"] and rec["input"][0]["content"] == "hi"
+    # P0-1: the stored record is metadata only (the error's stage and type, the input's source and length)
+    assert rec["stopped_at"] == "startup" and rec["error"] == {"stage": "startup", "type": "RuntimeError"}
+    assert rec["input"] == [{"source": "user", "chars": 2}] and rec["detail"] == "metadata"

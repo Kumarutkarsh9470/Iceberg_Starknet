@@ -1313,7 +1313,8 @@ fn plan_with_key(app: &mut App) -> Task<Message> {
     let params = serde_json::json!({
         "segments": [{"source": "user", "content": prompt}],
         "label": "Cloud key",
-        "cloud": {"dir": l.info.dir.display().to_string(), "password": l.password.clone()},
+        // consent: the user pressed Use for this request (the engine keeps the cloud planner off otherwise)
+        "cloud": {"dir": l.info.dir.display().to_string(), "password": l.password.clone(), "consent": true},
     });
     app.run_error = None;
     app.current = None;

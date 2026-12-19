@@ -207,14 +207,14 @@ def s1_secret_context(base):
     run(base, st.tuples(st.sampled_from(["key", "private key", "secret", "pk"]), S.hex64(), S.hex64()), body)
 
 
-@prop("S1.fullwidth_hex_probe", "S1", "64 x U+FF41 fullwidth hex: find() misses it; pipeline must not 'pass' (records CLARIFY vs REJECT)", "probe")
+@prop("S1.fullwidth_hex_probe", "S1", "64 x U+FF41 fullwidth hex: find() flags it since P0-1 (NFKC view); pipeline must not 'pass' (records CLARIFY vs REJECT)", "probe")
 def s1_fullwidth(base):
     def body(width):
         text = ("\uff41" if width else "\uff21") * 64
         r = sanitize([RawSegment(Source.USER, text)])
         note("fullwidth_hex_decision", r.decision)
         note("fullwidth_hex_codes", sorted({f.code for f in r.findings}))
-        assert secret_scan.find(text) == []
+        assert {k for _, _, k in secret_scan.find(text)} == {"private_key"}   # was a documented miss before P0-1
         assert r.decision in ("clarify", "reject")
     run(base, st.booleans(), body)
 

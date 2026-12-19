@@ -39,6 +39,7 @@ mod model;
 mod paths;
 mod payment;
 mod private;
+mod secrets;
 mod phone;
 mod gmail;
 mod icons;

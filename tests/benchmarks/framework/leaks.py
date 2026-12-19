@@ -13,7 +13,8 @@ NO_ENTITIES = '{"entities": []}'   # the local entity model's answer in the clou
   planner_prompt  every prompt the planner model was given (local model)
   cloud_payload   what llm.redact.redact would send to a cloud planner for each of those prompts (the rule-based masks;
                   the local entity model is stubbed to find nothing). A prompt redact refuses sends nothing.
-  run_record      the run records as built by agent.runlog.build_record (what the app writes to runs/)
+  run_record      what the app writes to runs/ for each run (agent.runlog.persisted: the stored record, and the full
+                  record only while diagnostic traces are on; before P0-1 this was build_record's full record)
   log             every log line the app wrote during the case (INFO and above)
   qllm_input      what the extraction model read (the quarantined reader; recorded only)
 

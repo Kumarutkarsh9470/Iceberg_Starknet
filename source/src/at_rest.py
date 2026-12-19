@@ -156,6 +156,11 @@ def current_key() -> bytes | None:
     return _KEY
 
 
+def account_tag() -> str | None:
+    """The logged-in PC account's short tag (which key seals its files, not who it is); None when locked."""
+    return _TAG if _KEY is not None else None
+
+
 def strict() -> bool:
     return _STRICT and _KEY is not None
 

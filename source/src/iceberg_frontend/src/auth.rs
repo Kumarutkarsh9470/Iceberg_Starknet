@@ -606,7 +606,7 @@ pub fn on_reply(app: &mut App, op: AuOp, r: Result<Value, Failure>) -> Task<Mess
                 Some(st) => apply(app, st),
                 None => refresh(app),
             };
-            Task::batch([t, crate::payment::refresh(app)])
+            Task::batch([t, crate::payment::refresh(app), crate::secrets::refresh(app)])
         }
         (AuOp::AccountLogin, Err(e)) => {
             app.auth.busy = false;
@@ -684,6 +684,7 @@ pub fn apply(app: &mut App, v: Value) -> Task<Message> {
     }
     if old_acct != new_acct {
         app.auth.integrity_pass.clear();
+        app.secrets.forget();
         // Another account (or none): nothing typed for the previous one's wallets stays in the fields.
         app.pay.reset_view();
         app.pay.login_name.clear();

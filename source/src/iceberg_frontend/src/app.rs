@@ -354,6 +354,8 @@ pub struct App {
     pub history: Vec<Value>,
     pub history_dir: String,
     pub history_filter: String,
+    /// history.traces: whether this PC account keeps full diagnostic traces, and until when (None: not asked yet).
+    pub traces: Option<Value>,
     pub selected: Option<String>,
     pub detail: Option<Loaded>,
     pub detail_busy: bool,
@@ -376,6 +378,8 @@ pub struct App {
     pub cloud: crate::cloudkey::CloudKey,
     pub vrpc: crate::vrpc::Vrpc,
     pub gmail: crate::gmail::Gmail,
+    /// The account page's secret box (vault.*).
+    pub secrets: crate::secrets::Secrets,
 
     pub toasts: Vec<Toast>,
     next_toast: u64,
@@ -428,6 +432,8 @@ pub enum Op {
     History,
     Detail(String),
     Recall,
+    /// history.traces: read or switch the opt-in diagnostic traces.
+    Traces,
     Rules,
     Preview(u64),
     Propose,
@@ -443,6 +449,7 @@ pub enum Op {
     Private(crate::private::POp),
     Phone(crate::phone::PhOp),
     Gmail(crate::gmail::GOp),
+    Secrets(crate::secrets::SOp),
     CloudKey(crate::cloudkey::COp),
     Vrpc(crate::vrpc::VOp),
 }
@@ -518,6 +525,8 @@ pub enum Message {
     Copy(String),
 
     HistoryFilter(String),
+    /// Turn the opt-in diagnostic traces on or off (History page).
+    Traces(bool),
     OpenRun(String),
     /// Load a saved run onto the home page, with its request back in the request box.
     Recall(String),
@@ -534,6 +543,7 @@ pub enum Message {
     Private(crate::private::Msg),
     Phone(crate::phone::Msg),
     Gmail(crate::gmail::Msg),
+    Secrets(crate::secrets::Msg),
     CloudKey(crate::cloudkey::Msg),
     Vrpc(crate::vrpc::Msg),
 
@@ -625,6 +635,7 @@ impl App {
             history: Vec::new(),
             history_dir: String::new(),
             history_filter: String::new(),
+            traces: None,
             selected: None,
             detail: None,
             detail_busy: false,
@@ -642,6 +653,7 @@ impl App {
             vrpc: crate::vrpc::Vrpc::new(),
             phone: crate::phone::Phone::new(),
             gmail: crate::gmail::Gmail::new(),
+            secrets: crate::secrets::Secrets::default(),
             toasts: Vec::new(),
             next_toast: 0,
             heights: std::collections::HashMap::new(),
@@ -1431,6 +1443,7 @@ impl App {
                 self.history_filter = f;
                 Task::none()
             }
+            Message::Traces(on) => self.call(Op::Traces, "history.traces", json!({"on": on})),
             Message::OpenRun(id) => {
                 self.page = Page::History;
                 if self.detail.as_ref().is_some_and(|d| d.run_id() == id) {
@@ -1482,6 +1495,7 @@ impl App {
             Message::Private(m) => crate::private::update(self, m),
             Message::Phone(m) => crate::phone::update(self, m),
             Message::Gmail(m) => crate::gmail::update(self, m),
+            Message::Secrets(m) => crate::secrets::update(self, m),
             Message::CloudKey(m) => crate::cloudkey::update(self, m),
             Message::Vrpc(m) => crate::vrpc::update(self, m),
 
@@ -1993,17 +2007,24 @@ impl App {
             (Op::Private(a), r) => return crate::private::on_reply(self, a, r),
             (Op::Phone(a), r) => return crate::phone::on_reply(self, a, r),
             (Op::Gmail(a), r) => return crate::gmail::on_reply(self, a, r),
+            (Op::Secrets(a), r) => return crate::secrets::on_reply(self, a, r),
             (Op::CloudKey(a), r) => return crate::cloudkey::on_reply(self, a, r),
             (Op::Vrpc(a), r) => return crate::vrpc::on_reply(self, a, r),
             (Op::History, Ok(v)) => {
                 self.history = model::arr(&v, &["runs"]).to_vec();
                 self.history_dir = model::s(&v, &["dir"]).unwrap_or("").to_owned();
+                let traces = if self.traces.is_none() { self.call(Op::Traces, "history.traces", json!({})) } else { Task::none() };
                 if self.page == Page::History && self.selected.is_none()
                     && let Some(first) = self.history.first().and_then(|r| model::s(r, &["run_id"])).map(str::to_owned)
                 {
-                    return self.update(Message::OpenRun(first));
+                    return Task::batch([traces, self.update(Message::OpenRun(first))]);
                 }
+                return traces;
             }
+            (Op::Traces, r) => match r {
+                Ok(v) => self.traces = Some(v),
+                Err(e) => self.toast(Tone::Danger, e.message),
+            },
             (Op::Detail(id), r) => {
                 if self.selected.as_deref() == Some(id.as_str()) {
                     self.detail_busy = false;
@@ -2021,8 +2042,11 @@ impl App {
             (Op::Recall, r) => match r {
                 Ok(v) if self.live.is_none() => {
                     let l = Loaded::new(v, Vec::new());
-                    let request = model::arr(&l.record, &["input"]).first().and_then(|x| model::s(x, &["content"])).unwrap_or("").to_owned();
-                    self.user = text_editor::Content::with_text(&request);
+                    match model::arr(&l.record, &["input"]).first().and_then(|x| model::s(x, &["content"])) {
+                        Some(request) => self.user = text_editor::Content::with_text(request),
+                        // A metadata-only record (the default) does not keep what was typed.
+                        None => self.toast(Tone::Info, "This run's request text was not kept: records hold metadata only unless full traces are on."),
+                    }
                     self.docs.clear();
                     self.nft_image = None;
                     self.label.clear();

@@ -60,7 +60,7 @@ def test_gmail_run_record_has_no_email_text(tmp_path):
     for text in (_blob(rec), path.read_text(encoding="utf-8")):
         for secret in (BODY, SNIPPET, SUBJECT, SENDER, "billing@acme.test", "invoice 7731", "Invoice 7731"):
             assert secret not in text, secret
-        assert "sha256" in text
+    assert "sha256" in _blob(rec)   # the full record (UI reply, opt-in trace) holds digests; the stored one no email at all
     ex = rec["exec"]
     assert ex["extractions"][0]["inputs"][0].count("'sha256'") >= 1
     assert "DATA-" in ex["extractions"][0]["inputs"][0] and "how much?" in ex["extractions"][0]["inputs"][0]

@@ -354,7 +354,9 @@ def _visible(text) -> str:
 def _summary(rec: dict) -> dict:
     """Small per-run view for lists. The UI derives the outcome from these fields only."""
     user = next((s.get("content") for s in rec.get("input") or []
-                 if s.get("source") == "user" and isinstance(s.get("content"), str)), "")
+                 if s.get("source") == "user" and isinstance(s.get("content"), str)), None)
+    if user is None:   # a metadata-only record (agent.runlog.RECORD_DETAIL) keeps a code-written title instead
+        user = rec.get("title") if isinstance(rec.get("title"), str) else ""
     san, pllm = rec.get("sanitize") or {}, rec.get("pllm") or {}
     ex, ver, pol = rec.get("exec") or {}, rec.get("verify") or {}, rec.get("policy") or {}
     return {
@@ -555,9 +557,14 @@ def _cloud_planner(cloud) -> tuple:
     key (llm.cloud); everything else in the pipeline is unchanged. (None, None) for a normal run."""
     if cloud is None:
         return None, None
-    if not isinstance(cloud, dict) or set(cloud) != {"dir", "password"} or not all(
-            isinstance(v, str) for v in cloud.values()):
-        raise EngineError("bad_request", "cloud must be {dir, password}")
+    if not isinstance(cloud, dict) or set(cloud) - {"consent"} != {"dir", "password"} or not all(
+            isinstance(cloud[k], str) for k in ("dir", "password")):
+        raise EngineError("bad_request", "cloud must be {dir, password, consent}")
+    from security import outbound
+    try:   # off by default: the user starts each cloud run explicitly (the Cloud key page's Use)
+        outbound.cloud_run(cloud.get("consent"))
+    except outbound.OutboundRefused as e:
+        raise EngineError("cloud_off", str(e)) from None
     from llm import PLLM, ollama_chat
     from llm.cloud import CLOUD_MODEL, cloud_chat
     from llm.redact import RedactingChat
@@ -717,6 +724,7 @@ def op_history_list(params: dict, event) -> dict:
 
 
 def op_history_get(params: dict, event) -> dict:
+    from agent import runlog
     path = _run_path(params.get("run_id"))
     try:
         record = json.loads(at_rest.read_text(path))
@@ -727,7 +735,35 @@ def op_history_get(params: dict, event) -> dict:
     mine = _record_filter()
     if mine is not None and not mine(record):
         raise EngineError("forbidden", "That run belongs to another session or admin account.")
+    runlog.purge_traces()
+    try:   # a diagnostic trace of this run (traces were on when it ran, and it has not expired): the full record
+        trace = json.loads(at_rest.read_text(runlog.trace_path(record.get("run_id") or path.stem)))
+        if isinstance(trace, dict) and trace.get("run_id") == record.get("run_id"):
+            record = {**trace, "session": record.get("session"), "policy_wallet": record.get("policy_wallet")}
+    except (OSError, ValueError):
+        pass
     return {"record": record, "summary": _summary(record), "view": _view(record), "path": str(path), "ticket": None}
+
+
+def op_history_traces(params: dict, event) -> dict:
+    """Diagnostic traces for this PC account: {"on": true} keeps the full record of each run (request, prompts,
+    model output) for agent.runlog.TRACE_KEEP_DAYS, for TRACE_OPT_IN_DAYS; {"on": false} stops it; no "on": the state.
+    Off by default: run records hold metadata only."""
+    from agent import runlog
+    on = params.get("on")
+    if on is not None and not isinstance(on, bool):
+        raise EngineError("bad_request", "on must be true or false")
+    until = runlog.set_traces(on) if on is not None else runlog.traces_until()
+    if on is False:   # stopping also deletes what was kept
+        for path in runlog.traces_dir().glob("*.json") if runlog.traces_dir().is_dir() else ():
+            if not path.name.startswith("enabled-"):
+                try:
+                    at_rest.read_text(path)       # only this account's own traces (another's is Locked)
+                    path.unlink()
+                except (OSError, ValueError):
+                    continue
+    return {"on": until is not None, "until": until, "keep_days": runlog.TRACE_KEEP_DAYS,
+            "opt_in_days": runlog.TRACE_OPT_IN_DAYS, "detail": runlog.RECORD_DETAIL}
 
 
 def _record_filter():
@@ -963,6 +999,7 @@ OPS = {
     "run.stop": op_run_stop,
     "history.list": op_history_list,
     "history.get": op_history_get,
+    "history.traces": op_history_traces,
     "rules.list": op_rules_list,
     "rules.preview": op_rules_preview,
     "rules.propose": op_rules_propose,
@@ -998,3 +1035,7 @@ OPS.update(_phone.OPS)
 from . import vrpc as _vrpc  # noqa: E402  (secondary demo, separate from the core flow; needs EngineError, _str above)
 
 OPS.update(_vrpc.OPS)
+
+from . import vault as _vault  # noqa: E402  (the secret-entry channel; needs EngineError, _str above)
+
+OPS.update(_vault.OPS)

@@ -91,6 +91,8 @@ pub const TOR_BAR_W: f32 = 260.0;
 pub const TOR_WORDS_BOTTOM: f32 = 0.1;
 /// Problem rows listed on the integrity card (files changed outside Iceberg); the rest are counted.
 pub const INTEGRITY_ROWS: usize = 4;
+/// Secrets listed on the account card (the box holds up to vault.MAX_ENTRIES).
+pub const SECRET_ROWS: usize = 8;
 
 // W11 (account home: be the admin, or open one session with its password) and W11.1 (the dial turning while a
 // password is checked). Both full-bleed on the login panel, like W9/W10.
@@ -144,7 +146,7 @@ fn home_at<'a>(app: &'a App, addr: &'a str, label: &'a str, size: iced::Size) ->
     if let Some(card) = integrity_card(app, p) {
         right = right.push(card);
     }
-    let right = right.push(admin_card(app, p)).push(legend(p, g));
+    let right = right.push(admin_card(app, p)).push(secrets_card(app, p)).push(legend(p, g));
     let body = row![container(wallets(app, p, list_h)).width(Length::Fill), right].spacing(SPLIT_GAP).align_y(Alignment::Start);
     let col = column![container(head).height(HEAD_H).center_y(HEAD_H), body].spacing(HEAD_GAP).width(COL_W);
     let fg = container(col).padding(Padding { left: x0, top: COL_TOP + dy + rise, bottom: 40.0, ..Padding::ZERO });
@@ -411,6 +413,76 @@ fn integrity_card(app: &App, p: Pal) -> Option<El<'_>> {
     col = col.push(field).push(secondary(p, "Accept The Files As They Are Now", submit));
     Some(container(col).padding(ADMIN_PAD).width(Length::Fill).style(card_box(p)).into())
 }
+
+/// The secret box (secrets.rs, vault.*): labels, a reveal behind the account password, and a form to add one.
+fn secrets_card(app: &App, p: Pal) -> El<'_> {
+    use crate::secrets::Msg as S;
+    let s = &app.secrets;
+    let busy = s.busy || !app.ready();
+    let field = |placeholder: &str, value: &str, secure: bool, on: fn(String) -> S, submit: Option<Message>| {
+        text_input(placeholder, value)
+            .secure(secure)
+            .on_input(move |v| Message::Secrets(on(v)))
+            .on_submit_maybe(submit)
+            .size(13.5)
+            .padding(Padding::from([((FIELD_H - 18.0) / 2.0) as u16, 14]))
+            .style(move |_: &iced::Theme, _: text_input::Status| text_input::Style {
+                background: if p.dark { well(p) } else { Color::WHITE }.into(),
+                border: Border { color: p.a(PASSWORD_EDGE), width: 1.0, radius: 10.0.into() },
+                icon: p.muted,
+                placeholder: p.faint,
+                value: p.text,
+                selection: p.selection,
+            })
+    };
+    let mut col = column![card_head(p, Icon::Key, "Secrets", help(p, SECRETS_TIP))].spacing(10);
+    let entries = s.entries.as_deref().unwrap_or(&[]);
+    if entries.is_empty() {
+        col = col.push(text("Keep a seed phrase, key or password here instead of typing it into a request.").size(13).color(p.muted));
+    }
+    let can_reveal = !busy && !s.password().is_empty();
+    for e in entries.iter().take(SECRET_ROWS) {
+        let label = model::s(e, &["label"]).unwrap_or("").to_owned();
+        let kind = model::s(e, &["kind"]).unwrap_or("other").replace('_', " ");
+        let shown = s.shown().filter(|(l, _)| *l == label).map(|(_, v)| v.to_owned());
+        let actions = row![
+            button(text(if shown.is_some() { "Hide" } else { "Show" }).size(12))
+                .padding(Padding::from([3, 8]))
+                .style(crate::theme::chip_btn(p))
+                .on_press_maybe(if shown.is_some() { Some(Message::Secrets(S::Hide)) } else { can_reveal.then(|| Message::Secrets(S::Reveal(label.clone()))) }),
+            button(text("Delete").size(12)).padding(Padding::from([3, 8])).style(crate::theme::chip_btn(p))
+                .on_press_maybe((!busy).then(|| Message::Secrets(S::Delete(label.clone())))),
+        ]
+        .spacing(6);
+        let mut item = column![row![
+            column![
+                text(model::safe(&label)).size(13).font(UI_SEMIBOLD).color(p.text),
+                text(format!("{kind} · {} characters", e["chars"].as_u64().unwrap_or(0))).size(12).color(p.muted),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            actions,
+        ]
+        .align_y(Alignment::Center)]
+        .spacing(6);
+        if let Some(v) = shown {
+            item = item.push(text(v).size(12).font(crate::theme::MONO).color(p.text));
+        }
+        col = col.push(item);
+    }
+    if !entries.is_empty() {
+        col = col.push(field("Account password, to show one", s.password(), true, S::Password, None));
+    }
+    let save = (!busy && !s.label.trim().is_empty() && !s.value().is_empty()).then_some(Message::Secrets(S::Save));
+    col = col
+        .push(field("Label (for example: old MetaMask)", &s.label, false, S::Label, None))
+        .push(field("Secret", s.value(), true, S::Value, save.clone()))
+        .push(secondary(p, "Save Secret", save));
+    container(col).padding(ADMIN_PAD).width(Length::Fill).style(card_box(p)).into()
+}
+
+const SECRETS_TIP: &str = "Sealed with this account's key. No model, run record or log ever reads them; a request that \
+contains a secret is refused before any model sees it. Showing one needs the account password.";
 
 const INTEGRITY_TIP: &str = "An older copy you restored on purpose is accepted as it is; a deleted file is no longer expected. \
 A file that was altered or copied from another wallet is set aside (renamed .rejected) and never used.";

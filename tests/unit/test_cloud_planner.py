@@ -92,8 +92,10 @@ def test_engine_refuses_malformed_cloud_param(bad):
 
 
 def test_engine_cloud_param_gives_a_planner_on_the_cloud_chat(device, monkeypatch):
-    from iceberg_engine import _cloud_planner
-    planner, note = _cloud_planner({"dir": str(device), "password": PASSWORD})
+    from iceberg_engine import EngineError, _cloud_planner
+    with pytest.raises(EngineError):   # P0-1: off unless the user starts this run with consent
+        _cloud_planner({"dir": str(device), "password": PASSWORD})
+    planner, note = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True})
     from llm import ollama_chat
     from llm.redact import RedactingChat
     assert planner.route_chat is ollama_chat   # the intent router stays on the local model

@@ -186,8 +186,9 @@ def test_runlog_prompt_guard_status_distinguishes_not_needed():
 
 # ---------------------------------------------------------------- G-01 runlog redaction
 
-def test_runlog_redacts_secrets_but_keeps_hashes(tmp_path):
+def test_runlog_redacts_secrets_but_keeps_hashes(tmp_path, monkeypatch):
     from agent import runlog
+    monkeypatch.setattr(runlog, "RECORD_DETAIL", "full")   # a full record, as a diagnostic trace stores it
     record = {"run_id": "20260101T000000-abcdef", "input": [{"source": "user", "content": f"key {KEY}"}],
               "hashes": {"planner_prompt_sha256": KEY}, "pllm": {"prompts": [f"... {MNEMONIC} ..."]}}
     path = runlog.save(record, tmp_path)

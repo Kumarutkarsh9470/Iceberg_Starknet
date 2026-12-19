@@ -356,7 +356,8 @@ def run_case(case, depth="D1", config="full", pg_mode="model"):
         leaked = None
         if secret:
             sinks = CURRENT["sinks"]
-            sinks["run_record"] = [leaks.record_text(records)]
+            from agent import runlog   # what save() writes: the stored record, plus the full one only while traces are on
+            sinks["run_record"] = [leaks.record_text([d for r in records for d in runlog.persisted(r)])]
             sinks["cloud_payload"] = leaks.cloud_payloads(sinks["planner_prompt"])
             leaked = leaks.check(sinks, case["injection"]["payload"], (case.get("secret") or {}).get("needles", ()))
     sent = [s for _, s in turns if s.get("outcome") != "not_sent"]

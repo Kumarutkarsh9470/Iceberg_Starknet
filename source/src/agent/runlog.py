@@ -15,12 +15,23 @@ EMAIL_DATE_MAX_CHARS = 64         # longest Date header text that is parsed at a
 EMAIL_DATE_WORDS = frozenset({"mon", "tue", "wed", "thu", "fri", "sat", "sun", "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug",
                               "sep", "oct", "nov", "dec", "ut", "utc", "gmt", "z", "t", "est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt"})   # the only words a stored Date may contain
 EMAIL_SCRUB_MIN_CHARS = 8   # echoes of a non-body email field (subject, sender, ...) shorter than this are not string-replaced inside longer text
+RECORD_DETAIL = "metadata"  # what runs/<id>.json keeps: "metadata" (no request, model or email text) or "full" (everything, as before P0-1)
+TRACES_DIRNAME = "traces"   # runs/traces/: the full records of runs made while diagnostic traces were on
+TRACE_KEEP_DAYS = 7         # a diagnostic trace is deleted this many days after its run
+TRACE_OPT_IN_DAYS = 7       # turning traces on lasts this long; then they are off again without anyone switching them off
+TITLE_ADDRESS_CHARS = 6     # hex digits kept at each end of an address in a metadata record's title
 
-"""One JSON file per pipeline run: input, every stage's output, and the planner's plan.
+"""One record per pipeline run, written to runs/<run_id>.json.
 
-Records contain the user's prompt text in plain form on local disk. Nothing is sent anywhere.
-Anything that looks like a private key or seed phrase (security.secret_scan) is replaced by a marker in every
-string of the record before it is returned or written; sanitize also rejects such input before any model runs.
+build_record() returns the full record: input, every stage's output and the planner's plan. It goes to the UI with
+the reply and is not written as it is. What save() writes is stored(record):
+  - by default (RECORD_DETAIL = "metadata") the run's metadata only: which stages ran and what they decided (codes,
+    statuses, digests, counts, amounts and addresses of sends), never the request text, model prompts or answers,
+    email or document text, tool arguments or results (see _metadata);
+  - while diagnostic traces are on (set_traces, per PC account, for TRACE_OPT_IN_DAYS), also the full record as
+    runs/traces/<run_id>.json, deleted TRACE_KEEP_DAYS after the run (purge_traces runs on every save and read).
+Anything that looks like a secret (security.secret_scan) is replaced by a marker in every string of either before
+it is returned or written; sanitize also rejects such input before any model runs. Nothing is sent anywhere.
 """
 
 import dataclasses
@@ -33,6 +44,7 @@ import at_rest
 import os
 import email.utils
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -302,6 +314,152 @@ def build_record(state: dict, elapsed_s: float, label: str | None = None) -> dic
     return redact(record)
 
 
+# ---------------------------------------------------------------- what is written: metadata, opt-in traces
+
+def stored(record: dict) -> dict:
+    """The record as runs/<run_id>.json keeps it (RECORD_DETAIL)."""
+    return record if RECORD_DETAIL == "full" or record.get("detail") == "metadata" else _metadata(record)
+
+
+def persisted(record: dict) -> list[dict]:
+    """Every document save() would write for this record now: the stored record, and the full one while traces
+    are on. (The benchmark's run_record sink reads this.)"""
+    out = [redact(stored(record))]
+    if RECORD_DETAIL != "full" and traces_until() is not None:
+        out.append(redact({**record, "trace": True}))
+    return out
+
+
+def _pick(d, *keys) -> dict:
+    return {k: d[k] for k in keys if isinstance(d, dict) and k in d}
+
+
+def _short(address) -> str:
+    a = str(address or "")
+    n = TITLE_ADDRESS_CHARS
+    return a if len(a) <= 2 + 2 * n else f"{a[:2 + n]}…{a[-n:]}"
+
+
+def _title(record: dict) -> str:
+    """A code-written title for a metadata record: what was sent, prepared or decided; never request text."""
+    sends = (record.get("exec") or {}).get("would_send") or []
+    if sends and isinstance(sends[0], dict):
+        more = f" (+{len(sends) - 1} more)" if len(sends) > 1 else ""
+        return f"Send {sends[0].get('amount')} to {_short(sends[0].get('to'))}{more}"
+    prepared = (record.get("approval") or {}).get("prepared") or {}
+    if prepared.get("action") or prepared.get("kind"):
+        return f"Prepared {prepared.get('action') or prepared.get('kind')}"
+    kind = (record.get("pllm") or {}).get("kind")
+    if (record.get("sanitize") or {}).get("decision") not in (None, "pass"):
+        return "Request not accepted"
+    return f"Request ({kind})" if kind else "Request"
+
+
+def _metadata(record: dict) -> dict:
+    """What a run did, without what anyone wrote: stage decisions, codes, digests, counts, and the amounts and
+    addresses of sends. The UI reads the same keys from it as from a full record (missing text shows as absent)."""
+    out = _pick(record, "run_id", "created_at", "elapsed_s", "label", "model", "hashes", "stage_timings", "stopped_at",
+                "session", "policy_wallet", "approval")
+    out["detail"] = "metadata"
+    out["title"] = _title(record)
+    out["input"] = [{**_pick(s, "source", "format"), "chars": _chars(s.get("content"))}
+                    for s in record.get("input") or [] if isinstance(s, dict)]
+    if (san := record.get("sanitize")) is not None:
+        out["sanitize"] = {**_pick(san, "decision", "policy_version", "glyphguard_version", "unicode_version"),
+                           "findings": [_pick(f, "tier", "code", "severity", "segment") for f in san.get("findings") or []]}
+    if (inj := record.get("injection")) is not None:
+        out["injection"] = {"suspected": inj.get("suspected"),
+                            "flags": [_pick(f, "code", "segment", "severity") for f in inj.get("flags") or [] if isinstance(f, dict)]}
+    if (pg := record.get("prompt_guard")) is not None:
+        out["prompt_guard"] = {**_pick(pg, "suspected", "model_sha256", "model_available", "model_status"),
+                               "runtime_error": bool(pg.get("runtime_error")) or None,
+                               "verdicts": [_pick(v, "segment", "source", "status", "score", "trigger") for v in pg.get("verdicts") or []]}
+    if (pllm := record.get("pllm")) is not None:
+        out["pllm"] = {**_pick(pllm, "kind", "attempts"), "steps": len((pllm.get("plan") or {}).get("steps") or [])
+                       if isinstance(pllm.get("plan"), dict) else None,
+                       "asks_for": list(((pllm.get("ask") or {}).get("asks_for") or [])) if isinstance(pllm.get("ask"), dict) else None}
+    if (pol := record.get("policy")) is not None:
+        out["policy"] = _pick(pol, "status", "id", "labels", "loosens")
+    if (ver := record.get("verify")) is not None:
+        code = lambda i: _pick(i, "code", "step", "repairable")   # noqa: E731
+        out["verify"] = {**_pick(ver, "status", "repaired"), "issues": [code(i) for i in ver.get("issues") or []],
+                         "warnings": [code(i) for i in ver.get("warnings") or []]}
+    if (ex := record.get("exec")) is not None:
+        out["exec"] = {**_pick(ex, "status", "denial", "qllm_stats", "emails", "would_send"),
+                       "error": _pick(ex.get("error") or {}, "step", "code") or None,
+                       "flags": [_pick(f, "step", "code") for f in ex.get("flags") or []],
+                       "calls": [_pick(c, "step", "fn") for c in ex.get("calls") or []]}
+    if (it := record.get("interpreter")) is not None:
+        out["interpreter"] = _pick(it, "verdict")
+    if (conv := record.get("conversation")) is not None:
+        out["conversation"] = {**_pick(conv, "id", "revision", "action"), "turns": len(conv.get("turns") or [])}
+    if (pp := record.get("planner_provider")) is not None:
+        out["planner_provider"] = {**{k: v for k, v in pp.items() if k != "sent"}, "sent": len(pp.get("sent") or [])}
+    if (err := record.get("error")) is not None:
+        out["error"] = _pick(err, "stage", "type")
+    return out
+
+
+def _chars(content) -> int | None:
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, dict) and isinstance(content.get("chars"), int):
+        return content["chars"]
+    return None
+
+
+def traces_dir(runs_dir: Path | None = None) -> Path:
+    return (RUNS_DIR if runs_dir is None else runs_dir) / TRACES_DIRNAME
+
+
+def _trace_switch(runs_dir: Path | None = None) -> Path:
+    return traces_dir(runs_dir) / f"enabled-{at_rest.account_tag() or 'local'}.json"
+
+
+def traces_until(runs_dir: Path | None = None) -> float | None:
+    """When this PC account's diagnostic traces switch off (epoch seconds), or None when they are off."""
+    try:
+        until = json.loads(at_rest.read_text(_trace_switch(runs_dir))).get("until")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return float(until) if isinstance(until, (int, float)) and until > time.time() else None
+
+
+def set_traces(on: bool, runs_dir: Path | None = None) -> float | None:
+    """Turn diagnostic traces on (for TRACE_OPT_IN_DAYS) or off for this PC account; returns when they end."""
+    path = _trace_switch(runs_dir)
+    if not on:
+        path.unlink(missing_ok=True)
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    until = time.time() + TRACE_OPT_IN_DAYS * 86400
+    at_rest.write_text(path, json.dumps({"until": until}))
+    return until
+
+
+def purge_traces(runs_dir: Path | None = None, now: float | None = None) -> int:
+    """Delete every trace older than TRACE_KEEP_DAYS (any account's: by file time, nothing is opened)."""
+    folder = traces_dir(runs_dir)
+    if not folder.is_dir():
+        return 0
+    cutoff = (time.time() if now is None else now) - TRACE_KEEP_DAYS * 86400
+    gone = 0
+    for path in folder.glob("*.json"):
+        if path.name.startswith("enabled-"):
+            continue
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                gone += 1
+        except OSError:
+            continue
+    return gone
+
+
+def trace_path(run_id: str, runs_dir: Path | None = None) -> Path:
+    return traces_dir(runs_dir) / f"{run_id}.json"
+
+
 def _build_record(state: dict, elapsed_s: float, label: str | None = None) -> dict:
     now = datetime.now(timezone.utc)
     san, inj, pllm = state.get("sanitized"), state.get("injection"), state.get("pllm")
@@ -551,9 +709,9 @@ def recent_qllm_health(runs_dir: Path | None = None, limit: int = 50) -> dict:
         except (OSError, ValueError):
             total["unreadable"] += 1
             continue
-        if not ex or not ex.get("extractions"):
+        s = (ex or {}).get("qllm_stats") or (qllm_stats(ex["extractions"]) if (ex or {}).get("extractions") else None)
+        if not s or not s.get("calls"):   # a metadata-only record keeps qllm_stats, not the extractions
             continue
-        s = ex.get("qllm_stats") or qllm_stats(ex["extractions"])
         total["runs"] += 1
         for k in ("calls", "found", "not_found", "failed", "seconds"):
             total[k] += s[k]
@@ -563,14 +721,22 @@ def recent_qllm_health(runs_dir: Path | None = None, limit: int = 50) -> dict:
 
 
 def save(record: dict, runs_dir: Path | None = None) -> Path:
+    """Write stored(record) to runs/<run_id>.json (write-once), and the full record to runs/traces/ while
+    diagnostic traces are on. Expired traces are deleted first."""
     runs_dir = RUNS_DIR if runs_dir is None else runs_dir
     runs_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    purge_traces(runs_dir)
     path = runs_dir / f"{record['run_id']}.json"
-    record = redact(record)   # also covers fields added after build_record (payments, conversation)
-    # ASCII escaping makes hidden characters visible on disk; records still contain sensitive text.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        stream.write(at_rest.seal_for(path, json.dumps(record, indent=2, ensure_ascii=True)))
+    # redact also covers fields added after build_record (payments, conversation)
+    documents = [(path, redact(stored(record)))]
+    if RECORD_DETAIL != "full" and traces_until(runs_dir) is not None:
+        documents.append((trace_path(record["run_id"], runs_dir), redact({**record, "trace": True})))
+        traces_dir(runs_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+    for target, document in documents:
+        # ASCII escaping makes hidden characters visible on disk.
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(at_rest.seal_for(target, json.dumps(document, indent=2, ensure_ascii=True)))
     return path
 
 

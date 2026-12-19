@@ -623,3 +623,8 @@ mod tests {
         assert_eq!(iso_to_unix("2026-11-25T07:53:51.378479+00:00"), Some(1_795_593_231));
     }
 }
+
+/// Seconds since the Unix epoch (0 if the clock is before it).
+pub fn now_secs() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}

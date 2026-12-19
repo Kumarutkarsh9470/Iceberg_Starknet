@@ -27,9 +27,27 @@ PREFIX_KEY_MIN_CHARS = 30      # shortest body after "ghp_" / "github_pat_" / "A
 XPRV_MIN_CHARS = 60            # shortest base58 body after "xprv" read as an extended private key (a full one is 107)
 REDACTION = "[REDACTED:{kind}]"
 REDACT_MAX_PASSES = 6          # redact() rescans its own output until nothing is found; this only bounds a pathological input
+MNEMONIC_NO_GRAMMAR_WORDS = 11   # a run this long, plain-spaced, with no grammar word is a seed (11 of 12 typed alone)
+# Derived views (find() also scans the text as rewritten; every bound below keeps one call linear in the text):
+DECODE_DEPTH = 2               # base64 / hex inside base64 / hex: how many layers are opened
+DECODE_MIN_CHARS = 24          # shortest base64 / hex token that is decoded and scanned again
+DECODE_MAX_CHARS = 4096        # longer tokens are not decoded (a run record's PDF stub, an image)
+DECODE_MAX_TOKENS = 64         # most tokens decoded per text (per layer)
+DECODE_PRINTABLE_SHARE = 0.9   # decoded bytes are scanned only when they read as text (this share printable)
+VIEW_MIN_WORDS = 11            # the word views (rot13, reversed, fuzzy, other languages) run only on texts with this many words
+DECIMAL_KEY_DIGITS = (70, 78)  # a plain integer of this many digits in [2^224, secp256k1 n) is a private key
+DECIMAL_ID_LABELS = frozenset({"token", "tokenid", "id", "nft", "namehash", "labelhash", "node", "hash", "slot", "amount",
+                               "wei", "value", "balance", "supply", "number", "field", "prime",
+                               "modulus", "order"})   # the word before it names a number, not a key
+OTHER_BIP39 = ("french", "spanish", "italian", "czech")   # eth_account's other Latin-script lists, accents folded
+TYPO_MIN_LEN = 5               # a word this long one edit away from exactly one list word reads as that word (fuzzy view)
+PREFIX_CHARS = 4               # a word of this length that starts exactly one list word reads as it (BIP-39 is 4-unique)
+FILLER_MAX_CHARS = 2           # one short non-list word repeated between phrase words ("abandon x abandon x ...") is skipped
+HALF_KEY_GAP_CHARS = 48        # two 32-hex halves this close, with key wording, are one private key
+PASSWORD_MIN_CHARS = 6         # shortest value after "password is / password:" read as a password (needs a digit or symbol)
 # One key word within KEY_CONTEXT_CHARS before a 0x token makes it a private key ...
 KEY_WORDS = frozenset({"private", "priv", "secret", "signing", "pk", "sk", "privkey", "key", "seed",
-                       "privatekey", "secretkey", "signingkey"})
+                       "privatekey", "secretkey", "signingkey", "import", "wallet", "share", "confidential", "restore"})
 # ... an explicit one counts within KEY_FAR_CONTEXT_CHARS: these, or a KEY_QUALIFIERS word directly followed by "key".
 KEY_COMPOUNDS = frozenset({"privkey", "privatekey", "secretkey", "signingkey"})
 KEY_QUALIFIERS = frozenset({"private", "priv", "secret", "signing"})
@@ -56,12 +74,15 @@ Kinds:
                  "role 0x.. as the key admin");
                - 64 hex digits written in equal pieces ("ac09 74be ..", "ac:09:..", two 32-hex lines);
                - a WIF key (base58check verified), an xprv/yprv/zprv/tprv extended key, a PEM private-key block,
-                 the base64 of 32 bytes after key wording.
+                 the base64 of 32 bytes after key wording;
+               - a DECIMAL_KEY_DIGITS integer in [2^224, n) not labelled as a token id / amount;
+               - two 32-hex halves close together with key wording ("key part 1: <32> key part 2: <32>").
   mnemonic     a run of BIP-39 English words (eth_account's local copy) separated by anything but letters (spaces,
                numbering, "|", "/", "_", quotes, bullets, emoji, NBSP, zero-width):
                - MNEMONIC_BARE_RUN_WORDS or more;
                - MIN_MNEMONIC_WORDS or more holding a checksum-valid phrase, or holding no grammar word
                  (MNEMONIC_GRAMMAR_WORDS: a 12-word sentence of list words is not a seed, 12 arbitrary list words are);
+                 MNEMONIC_NO_GRAMMAR_WORDS already when only spaces / commas separate them (11 of 12 typed alone);
                - MNEMONIC_PARTIAL_WORDS or more with seed wording near, or delimiter-separated (11 of 12 words);
                - two close runs that join into a checksum-valid phrase (a phrase split by a sentence).
   api_key      "sk-..." keys, tokens with a fixed prefix (ghp_, github_pat_, AKIA, AIza, JWT, xox?-, glpat-), the value
@@ -69,10 +90,20 @@ Kinds:
                explicit keyword ("api key", "access token"). A provider name ("alchemy", "etherscan") or "bearer" only
                counts when the token is attached to it (same URL, "Bearer <token>", or a key/id/token word in between).
   keystore     a Web3 keystore JSON object ("ciphertext" plus "kdf"/"kdfparams"/"cipherparams"/"mac").
+  password     the value after "password / passphrase / pwd" and "is", ":" or "=", when it holds a digit or a symbol.
 
-Not covered (raw text only): encoded secrets (base64 / hex / rot13 of a phrase, a key as a decimal number or in
-fullwidth digits - the confusables tier rejects those at ingress), other BIP-39 languages, word prefixes, typo'd or
-filler-interleaved phrases, passwords.
+Derived views. find() also scans bounded rewrites of the text and maps what it finds back to the original characters:
+  - NFKC with zero-width characters removed (fullwidth digits, "aban<ZWSP>don"): every rule above;
+  - rot13 and each word spelled backwards: the mnemonic rules;
+  - fuzzy English: 4-letter prefixes, one-edit typos and one repeated filler word ("abandon x abandon x ...") read as
+    list words; only a checksum-valid 12..24 word window counts;
+  - the French, Spanish, Italian and Czech lists (accents folded): a run of MIN_MNEMONIC_WORDS list words;
+  - base64 and hex tokens (DECODE_* bounds), decoded and scanned again up to DECODE_DEPTH layers (a phrase or a
+    keystore file in base64); a token whose decoding holds a secret is that secret.
+
+Still not covered: a 0x+64-hex token with no wording at all (a transaction hash looks the same), the base64 of a
+32-byte key with no wording, encodings other than base64 / hex / rot13, other scripts (Japanese, Chinese, Korean
+lists), a phrase with several typos per word, passwords given with no "password" wording.
 
 If the BIP-39 list cannot be loaded, mnemonic detection cannot work: this is logged as an error, and run() (ingress)
 rejects every input instead of letting seed phrases through. redact() keeps redacting the other kinds.
@@ -85,6 +116,7 @@ import binascii
 import hashlib
 import logging
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from functools import cache
 
@@ -115,8 +147,18 @@ _WORD = re.compile(r"[A-Za-z]+")
 _ASCII_ALNUM = re.compile(r"[0-9A-Za-z]")
 _PLAIN_GAP = re.compile(r"[ \r\n]*[,;]?[ \r\n]*")   # how words follow each other in a sentence or a comma list
 _SEED_WORDS = re.compile(
-    r"(?i)seed|mnemonic|recover|restor|phrase|secret|bip[ -]?39|back[ -]?up"
-    r"|(?<![a-z])(?:words?|import(?:ing|ed|s)?)(?![a-z])")
+    r"(?i)seed|mnemonic|recover|restor|phrase|secret|bip[ -]?39|back[ -]?up|confidential"
+    r"|(?<![a-z])(?:words?|import(?:ing|ed|s)?|(?:do not|don't|never) share)(?![a-z])")
+_ZERO_WIDTH = frozenset("​‌‍⁠﻿­")
+_MASK = "Ā"   # stands in for each character of a redaction marker in the word views: a letter that is no list word
+_ENCODED = re.compile(r"(?<![A-Za-z0-9+/=_-])(?:0[xX])?[A-Za-z0-9+/_-]{%d,}={0,2}(?![A-Za-z0-9+/=_-])" % DECODE_MIN_CHARS)
+_DECIMAL = re.compile(r"(?<![0-9.,])[0-9]{%d,%d}(?![0-9.,])" % DECIMAL_KEY_DIGITS)
+_HEX32 = re.compile(r"(?<![0-9A-Za-z])(?:0[xX])?([0-9a-fA-F]{32})(?![0-9A-Za-z])")
+_PASSWORD = re.compile(
+    r"""(?i)(?<![a-z])(?:pass(?:word|phrase|wd|code)|pwd)s?["']?[ \t]{0,3}(?:(?:is|was|=>|[:=])[ \t]{0,3}){1,2}["'`]?"""
+    r"""(?!\[REDACTED:)([^\s"'`]{%d,})""" % PASSWORD_MIN_CHARS)
+_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
+_SECP256K1_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 _SK_KEY = re.compile(r"(?<![\w-])sk-[A-Za-z0-9_-]{%d,}" % SK_KEY_MIN_CHARS)
 _PREFIX_KEY = re.compile(
     r"(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{%(n)d,}|github_pat_[A-Za-z0-9_]{%(n)d,}|AIza[0-9A-Za-z_-]{%(n)d,}"
@@ -160,10 +202,23 @@ def _word_index(words: frozenset[str]) -> dict[str, int]:
     return {w: i for i, w in enumerate(sorted(words))}
 
 
-def find(text: str) -> list[Span]:
-    """(start, end, kind) for every secret-looking span, in order."""
+def find(text: str, _depth: int = 0) -> list[Span]:
+    """(start, end, kind) for every secret-looking span, in order: the raw rules, then the derived views."""
     if not isinstance(text, str) or not text:
         return []
+    out = _find_raw(text)
+    extra = _derived(text, _depth)
+    if not extra:
+        return out
+    spans = sorted(out)
+    starts = [a for a, _, _ in spans]
+
+    def inside(span: Span) -> bool:   # within a span the raw rules found already (raw spans may overlap: check all left)
+        return any(a <= span[0] and span[1] <= b for a, b, _ in spans[:bisect_right(starts, span[0])])
+    return sorted(out + [s for s in _merged(extra) if not inside(s)])
+
+
+def _find_raw(text: str) -> list[Span]:
     mnemonics = _mnemonics(text)
     firm = _merged([(a, b, "private_key") for a, b in _encoded_keys(text)])   # WIF / xprv / PEM: win over api_key
     in_firm = _overlap_test(firm)
@@ -173,6 +228,9 @@ def find(text: str) -> list[Span]:
     out = [s for s in hexes if not in_api(s) and not in_firm(s)]   # "api key: <64 hex>" is an api_key
     out += firm + api + [(a, b, "private_key") for a, b in _split_hex_keys(text)]
     out += [(a, b, "mnemonic") for a, b in mnemonics]
+    out += [(a, b, "private_key") for a, b in _decimal_keys(text) + _half_keys(text)]
+    in_out = _overlap_test(_merged(out))
+    out += [s for s in _passwords(text) if not in_out(s)]
     stores = _keystores(text)
     store_starts = [a for a, _, _ in stores]
     out = [s for s in out if not ((i := bisect_right(store_starts, s[0])) and s[1] <= stores[i - 1][1])] + stores
@@ -417,8 +475,9 @@ def _is_seed(text: str, run: list[tuple[int, int, int]], delimited: int) -> bool
         values = [v for _, _, v in run]
         if any(_checksum_ok(values[i:i + size]) for size in MNEMONIC_SIZES for i in range(n - size + 1)):
             return True
-        if not any(text[a:b].lower() in MNEMONIC_GRAMMAR_WORDS for a, b, _ in run):
-            return True
+    if ((n >= MIN_MNEMONIC_WORDS or (n >= MNEMONIC_NO_GRAMMAR_WORDS and not delimited))
+            and not any(text[a:b].lower() in MNEMONIC_GRAMMAR_WORDS for a, b, _ in run)):
+        return True
     if delimited >= MNEMONIC_STRUCTURED_SHARE * (n - 1):
         return True
     # Seed wording before or after the run. "seed", "phrase", "secret" are list words themselves, so a label can be the
@@ -542,6 +601,281 @@ def _keystores(text: str) -> list[Span]:
     return out
 
 
+# ---------------------------------------------------------------- numbers, halves, passwords
+
+def _decimal_keys(text: str) -> list[tuple[int, int]]:
+    """A 70..78 digit integer in [2^224, n): a private key written in decimal, unless its label names a number
+    ("token id 7781...", "#7781...", "amount: ...")."""
+    out: list[tuple[int, int]] = []
+    for m in _DECIMAL.finditer(text):
+        if not (1 << 224) <= int(m.group()) < _SECP256K1_N or (m.start() and text[m.start() - 1] == "#"):
+            continue
+        labels = _segments(_before(text, m.start(), KEY_CONTEXT_CHARS))[-2:]
+        if not any(s in DECIMAL_ID_LABELS or _is_label(s, HASH_LABELS) for s, _ in labels):
+            out.append(m.span())
+    return out
+
+
+def _half_keys(text: str) -> list[tuple[int, int]]:
+    """Two 32-hex halves at most HALF_KEY_GAP_CHARS apart with key wording before the first or between them."""
+    halves = [m for m in _HEX32.finditer(text) if _key_like(m.group(1))]
+    out: list[tuple[int, int]] = []
+    for first, second in zip(halves, halves[1:]):
+        gap = text[first.end():second.start()]
+        if len(gap) > HALF_KEY_GAP_CHARS or _MARKER in gap:
+            continue
+        window = _before(text, first.start(), KEY_FAR_CONTEXT_CHARS)
+        segments = _segments(window)
+        if not _names_a_hash(segments) and (_key_wording(segments, len(window)) or _key_wording(_segments(gap), len(gap))):
+            out += [first.span(), second.span()]
+    return out
+
+
+def _passwords(text: str) -> list[Span]:
+    """The value after "password is" / "password:" / "pwd=" when it is long enough and holds a digit or a symbol.
+    Code is not a password: a call or a placeholder ("params.get(..)", "<hidden>"), or a name with no digit in it
+    ("phone_secret", "config.MIN_PASSWORD_LEN")."""
+    out: list[Span] = []
+    for m in _PASSWORD.finditer(text):
+        a = m.start(1)
+        value = m.group(1).rstrip(".,;:!?)]}")
+        if (len(value) < PASSWORD_MIN_CHARS or value.isalpha() or "(" in value or value[0] in "<{[$%"
+                or (_IDENTIFIER.fullmatch(value) and not any(c.isdigit() for c in value))):
+            continue
+        out.append((a, a + len(value), "password"))
+    return out
+
+
+# ---------------------------------------------------------------- derived views
+
+def _derived(text: str, depth: int) -> list[Span]:
+    """Spans found in the rewrites of `text` (module docstring), as positions in `text`."""
+    norm, index = _normalized(text)
+    out: list[Span] = []
+    if index is not None:
+        out += _find_raw(norm)   # markers kept: _before() must still cut at them (redact() is a fixed point)
+    masked = _MARKER_RE.sub(lambda m: _MASK * len(m.group()), norm) if _MARKER in norm else norm
+    if _bip39() and _has_words(masked, VIEW_MIN_WORDS):
+        out += [(a, b, "mnemonic") for view in (masked.translate(_ROT13), _WORD.sub(lambda m: m.group()[::-1], masked))
+                for a, b in _mnemonics(view)]
+        out += [(a, b, "mnemonic") for a, b in _fuzzy_mnemonics(masked)]
+        folded, back = _folded(masked)
+        foreign = [(a, b) for lang in OTHER_BIP39 for a, b in _foreign_mnemonics(folded, lang)]
+        out += [(a, b, "mnemonic") if back is None else (back[a], back[b - 1] + 1, "mnemonic") for a, b in foreign]
+    if depth < DECODE_DEPTH:
+        out += _decoded(masked, depth)
+    if index is not None:
+        out = [(index[a], index[b - 1] + 1, kind) for a, b, kind in out if b > a]
+    return out
+
+
+_MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
+_ROT13 = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+                       "NOPQRSTUVWXYZABCDEFGHIJKLMnopqrstuvwxyzabcdefghijklm")
+
+
+def _has_words(text: str, n: int) -> bool:
+    for i, _ in enumerate(_WORD.finditer(text), 1):
+        if i >= n:
+            return True
+    return False
+
+
+def _normalized(text: str) -> tuple[str, list[int] | None]:
+    """NFKC of each character, zero-width characters dropped, with the original index of every output character;
+    (text, None) when that changes nothing."""
+    if text.isascii():
+        return text, None
+    chars: list[str] = []
+    index: list[int] = []
+    for i, c in enumerate(text):
+        if c in _ZERO_WIDTH:
+            continue
+        n = c if c.isascii() else unicodedata.normalize("NFKC", c)
+        chars.append(n)
+        index.extend([i] * len(n))
+    norm = "".join(chars)
+    return (text, None) if norm == text else (norm, index)
+
+
+def _unaccented(text: str) -> str:
+    return "".join(x for x in unicodedata.normalize("NFKD", text) if not unicodedata.combining(x))
+
+
+def _folded(text: str) -> tuple[str, list[int] | None]:
+    """Accents removed ("ábaco" and "a" + combining accent -> "abaco"), with the index in `text` of every character;
+    (text, None) when that changes nothing."""
+    if text.isascii():
+        return text, None
+    chars: list[str] = []
+    index: list[int] = []
+    for i, c in enumerate(text):
+        if c.isascii():
+            chars.append(c)
+        elif unicodedata.combining(c):
+            continue
+        else:
+            d = _unaccented(c)
+            chars.append(d if len(d) == 1 else c)
+        index.append(i)
+    folded = "".join(chars)
+    return (text, None) if folded == text else (folded, index)
+
+
+@cache
+def _foreign_index(lang: str) -> dict[str, int]:
+    """Folded word -> its 11-bit value (its line in the official list) for another BIP-39 language; {} if missing."""
+    try:
+        from importlib.resources import files
+        words = files("eth_account.hdaccount").joinpath(f"wordlist/{lang}.txt").read_text(encoding="utf-8-sig").split()
+    except Exception:  # noqa: BLE001 - package layout changed: the other languages are a best effort
+        _log.warning("secret_scan: BIP-39 %s wordlist not found", lang)
+        return {}
+    index = {_unaccented(w): i for i, w in enumerate(words)}
+    return index if len(words) == 2048 and len(index) == 2048 else {}
+
+
+def _foreign_mnemonics(text: str, lang: str) -> list[tuple[int, int]]:
+    index = _foreign_index(lang)
+    if not index:
+        return []
+    return [(run[0][0], run[-1][1]) for run, _ in _word_runs(text, index) if len(run) >= MIN_MNEMONIC_WORDS]
+
+
+@cache
+def _prefix_index() -> dict[str, int]:
+    exact = _word_index(_bip39())
+    return {w[:PREFIX_CHARS]: v for w, v in exact.items() if len(w) > PREFIX_CHARS}
+
+
+@cache
+def _typo_index() -> dict[str, frozenset[int]]:
+    """Each list word and each of its one-letter deletions -> the values it can stand for (symmetric delete)."""
+    found: dict[str, set[int]] = {}
+    for w, v in _word_index(_bip39()).items():
+        for variant in {w, *(w[:i] + w[i + 1:] for i in range(len(w)))}:
+            found.setdefault(variant, set()).add(v)
+    return {k: frozenset(v) for k, v in found.items()}
+
+
+def _fuzzy_value(word: str, exact: dict[str, int]) -> int | None:
+    """The list word a typed word stands for: itself, its unique 4-letter prefix, or the only word one edit away."""
+    value = exact.get(word)
+    if value is not None:
+        return value
+    if len(word) == PREFIX_CHARS and (value := _prefix_index().get(word)) is not None:
+        return value
+    if len(word) < TYPO_MIN_LEN:
+        return None
+    typos, words = _typo_index(), _word_list()
+    found = set(typos.get(word, ()))
+    for i in range(len(word)):
+        found.update(typos.get(word[:i] + word[i + 1:], ()))
+    found = {v for v in found if _one_edit(word, words[v])}   # symmetric delete also yields some two-edit pairs
+    return found.pop() if len(found) == 1 else None
+
+
+@cache
+def _word_list() -> tuple[str, ...]:
+    return tuple(sorted(_bip39()))
+
+
+def _one_edit(a: str, b: str) -> bool:
+    """One insertion, deletion, substitution or swap of two neighbours turns a into b."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    if len(a) < len(b):
+        return a[i:] == b[i + 1:]
+    return a[i + 1:] == b[i + 1:] or (a[i + 2:] == b[i + 2:] and a[i:i + 2] == b[i:i + 2][::-1])
+
+
+def _fuzzy_mnemonics(text: str) -> list[tuple[int, int]]:
+    """Checksum-valid 12..24 word windows of a run of fuzzy list words (one repeated filler word allowed between)
+    separated like words in a sentence, holding at least one inexact word (exact runs are the raw rules' job)."""
+    exact = _word_index(_bip39())
+    out: list[tuple[int, int]] = []
+    run: list[tuple[int, int, int, bool]] = []   # (start, end, value, inexact)
+    filler, prev = None, 0
+
+    def flush() -> None:
+        values = [v for _, _, v, _ in run]
+        loose = [0]   # loose[i]: inexact words among run[:i] (typo'd, prefixes, or followed by the filler)
+        for _, _, _, inexact in run:
+            loose.append(loose[-1] + inexact)
+        for size in MNEMONIC_SIZES:
+            out.extend((run[i][0], run[i + size - 1][1]) for i in range(len(run) - size + 1)
+                       if loose[i + size] > loose[i] and _checksum_ok(values[i:i + size]))
+
+    for m in _WORD.finditer(text):
+        a, b = m.span()
+        word = m.group().lower()
+        gap = text[prev:a]
+        if run and not _PLAIN_GAP.fullmatch(gap):   # a phrase is written as words: code and lists end the run
+            flush()
+            run, filler = [], None
+        value = _fuzzy_value(word, exact)
+        if value is not None:
+            run.append((a, b, value, word not in exact))
+        elif run and len(word) <= FILLER_MAX_CHARS and filler in (None, word):
+            filler = word
+            run[-1] = (*run[-1][:3], True)
+        else:
+            flush()
+            run, filler = [], None
+        prev = b
+    flush()
+    return out
+
+
+def _decoded(text: str, depth: int) -> list[Span]:
+    """base64 / hex tokens whose decoded text holds a secret: the whole token, with the inner secret's kind."""
+    out: list[Span] = []
+    tried = 0
+    for m in _ENCODED.finditer(text):
+        token = m.group()
+        if len(token) > DECODE_MAX_CHARS:
+            continue
+        if tried >= DECODE_MAX_TOKENS:
+            break
+        tried += 1
+        inner = _as_text(_decoding(token))
+        found = find(inner, depth + 1) if inner else []
+        if found:
+            out.append((m.start(), m.end(), found[0][2]))
+    return out
+
+
+def _decoding(token: str) -> bytes | None:
+    """Hex (an even run of hex digits, 0x allowed) or base64 (standard or URL-safe, padding optional)."""
+    prefixed = token[:2] in ("0x", "0X")
+    body = token[2:] if prefixed else token
+    if len(body) % 2 == 0 and _HEX_ONLY.fullmatch(body):
+        return bytes.fromhex(body)
+    if prefixed:
+        return None
+    body = body.rstrip("=").replace("-", "+").replace("_", "/")
+    try:
+        return base64.b64decode(body + "=" * (-len(body) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def _as_text(raw: bytes | None) -> str | None:
+    if not raw or len(raw) < DECODE_MIN_CHARS // 2:
+        return None
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    printable = sum(1 for c in text if c.isprintable() or c in "\r\n\t")
+    return text if printable >= DECODE_PRINTABLE_SHARE * len(text) else None
+
+
 def redact(text: str) -> str:
     """text with every secret span replaced by a fixed marker (overlapping spans become one marker).
     The output is scanned again until nothing is found: a secret glued to another one ("<token>-----BEGIN ...") only
@@ -564,7 +898,7 @@ def redact(text: str) -> str:
 
 
 _KIND_TEXT = {"private_key": "a private key", "mnemonic": "a seed phrase", "api_key": "an API key",
-              "keystore": "a wallet keystore file"}
+              "keystore": "a wallet keystore file", "password": "a password"}
 
 
 def run(index: int, text: str) -> list:
@@ -578,4 +912,5 @@ def run(index: int, text: str) -> list:
         return []
     what = " and ".join(_KIND_TEXT[k] for k in kinds)
     return [Finding(TIER, "secret_in_input", Severity.REJECT, index,
-                    f"input looks like it contains {what}; remove it. Never type or paste wallet secrets here")]
+                    f"input looks like it contains {what}; remove it. Never type or paste secrets here: keep them "
+                    "in Account > Secrets, which no model reads")]

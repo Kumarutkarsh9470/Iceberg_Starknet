@@ -71,6 +71,11 @@ ChatFn = Callable[[str, str, dict], str]
 def _client(host: str, timeout: float | None = None) -> Client:
     key = host if timeout is None else (host, timeout)
     if key not in _clients:
+        from security import outbound
+        try:   # prompts go to a loopback Ollama only, unless remote models are allowed explicitly
+            outbound.model_host(host)
+        except outbound.OutboundRefused as e:
+            raise PLLMUnavailable(str(e)) from None
         # trust_env=False: no proxy from HTTP(S)_PROXY / ALL_PROXY or the Windows system proxy. httpx would otherwise
         # send every prompt and answer for 127.0.0.1 through a configured proxy (it skips only NO_PROXY hosts).
         _clients[key] = Client(host=host, timeout=TIMEOUT_S if timeout is None else timeout, trust_env=False)

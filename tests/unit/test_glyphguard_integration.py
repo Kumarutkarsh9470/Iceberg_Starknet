@@ -180,7 +180,8 @@ def test_contact_duplicate_keys_rejected(tmp_path):
     with pytest.raises(ValueError): load_address_book(path)
 
 
-def test_metadata_and_private_escaped_log(tmp_path):
+def test_metadata_and_private_escaped_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(runlog, "RECORD_DETAIL", "full")   # the request text is only on disk in a full record (a trace)
     state={'raw_input':[RawSegment(Source.USER,'hi\u200b')], 'sanitized':admission('hi\u200b')}
     path=runlog.save(runlog.build_record(state, 0), tmp_path)
     if sys.platform != "win32":   # Windows ignores POSIX mode bits

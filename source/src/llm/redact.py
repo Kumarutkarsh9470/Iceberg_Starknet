@@ -234,5 +234,10 @@ class RedactingChat:
 
     def __call__(self, system: str, prompt: str, schema: dict) -> str:
         masked, m = redact(prompt, self.local)
+        from security import outbound
+        try:   # the exact text about to leave: scanned again (a secret the redaction kept is not sent)
+            outbound.cloud_payload(masked)
+        except outbound.OutboundRefused as e:
+            raise PLLMUnavailable(str(e)) from None
         self.sent.append({"prompt": masked, "placeholders": sorted(m.map)})
         return restore_reply(self.remote(system, masked, schema), m)

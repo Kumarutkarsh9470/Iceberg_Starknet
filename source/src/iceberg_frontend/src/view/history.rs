@@ -49,13 +49,44 @@ pub fn visible(app: &App) -> Vec<&Value> {
         .collect()
 }
 
+/// The opt-in diagnostic traces (history.traces): off by default; on, each run's full record is kept for
+/// keep_days, and the switch itself turns off after opt_in_days.
+fn traces_switch(app: &App) -> El<'_> {
+    let p = app.ink();
+    let Some(t) = app.traces.as_ref() else {
+        return text("").size(SIZE_XS).into();
+    };
+    let keep = t["keep_days"].as_u64().unwrap_or(0);
+    let (note, label, on) = match t["until"].as_f64() {
+        Some(until) if t["on"] == Value::Bool(true) => {
+            let days = ((until - model::now_secs()) / 86_400.0).ceil().max(0.0);
+            (format!("Full traces on for {days} more day(s); each is deleted {keep} days after its run."), "Turn off and delete", false)
+        }
+        _ => (format!("Full traces off. On, every run's full record is kept for {keep} days, to diagnose a problem."), "Keep full traces", true),
+    };
+    row![
+        text(note).size(SIZE_XS + 0.5).color(p.faint).width(Length::Fill).wrapping(Wrapping::WordOrGlyph),
+        button(text(label).size(SIZE_XS + 0.5)).padding(Padding::from([3, 8])).style(theme::chip_btn(p)).on_press(Message::Traces(on)),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 pub fn view(app: &App) -> El<'_> {
     let p = app.ink();
     let runs = visible(app);
 
     let head = column![
         text("History").size(SIZE_HEAD).font(SANS).color(p.text),
-        text("Every run is saved with its inputs, prompts, plan and decisions.").size(SIZE_S + 0.5).color(p.muted),
+        text(if app.traces.as_ref().is_some_and(|t| t["on"] == Value::Bool(true)) {
+            "Runs are saved with their inputs, prompts, plan and decisions while full traces are on."
+        } else {
+            "Runs are saved as metadata: stages, decisions, amounts and addresses, not what was typed or read."
+        })
+        .size(SIZE_S + 0.5)
+        .color(p.muted),
+        traces_switch(app),
     ]
     .spacing(4)
     .padding(Padding { top: 16.0, bottom: 4.0, left: 16.0, right: 16.0 });

@@ -45,13 +45,14 @@ PUBLIC = frozenset({
     "auth.admin.cancel", "auth.logout", "auth.account.list", "auth.account.create.begin",
     "auth.account.create.wait", "auth.account.create.cancel", "auth.account.login", "auth.account.logout",
     "auth.account.integrity", "auth.account.integrity.accept",   # the logged-in PC account's own files (checked inside)
+    "vault.list", "vault.put", "vault.delete", "vault.reveal",   # its secret box (vault.py; checked inside)
     "pw.status", "pw.overview", "pw.login", "pw.logout",
     "pw.phone.begin", "pw.phone.wait", "pw.phone.cancel",   # unlock a phone wallet (before login, or to renew it)
     # Verified RPC demo (vrpc.py, a separate section like the cloud key page): status, its own handler, no-key checks
     "vrpc.status", "vrpc.start", "vrpc.stop", "vrpc.read", "vrpc.review",
 })
 SESSION = frozenset({
-    "run", "run.stop", "samples", "history.list", "history.get",
+    "run", "run.stop", "samples", "history.list", "history.get", "history.traces",
     "rules.list", "rules.preview", "rules.propose", "rules.confirm", "rules.reject",
     "pw.approve", "pw.retry", "pw.decline", "pw.dismiss", "pw.freeze", "pw.nft_preview", "pw.book.add", "pw.book.remove", "pw.chain.details",
     "pw.payments.chain", "pw.private.status", "pw.private.receive", "pw.cloud.wallets",
@@ -63,8 +64,8 @@ SESSION = frozenset({
         "vrpc.send.status")),
 })
 ADMIN = frozenset({
-    "history.list", "history.get", "rules.list", "rules.preview", "rules.propose", "rules.confirm", "rules.reject",
-    "admin.book.add", "admin.book.remove", "auth.admin.phone.begin", "auth.admin.phone.end",
+    "history.list", "history.get", "history.traces", "rules.list", "rules.preview", "rules.propose", "rules.confirm",
+    "rules.reject", "admin.book.add", "admin.book.remove", "auth.admin.phone.begin", "auth.admin.phone.end",
     *_VRPC_LOGGED_IN,
 })   # plus every "admin.*" op
 
