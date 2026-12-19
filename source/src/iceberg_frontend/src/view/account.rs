@@ -582,6 +582,14 @@ fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>) -
         let ph = &app.phone;
         let unlock = if ph.pairing(Kind::Unlock).is_some() && chosen {
             small(p, "Cancel", Some(Message::Phone(Ph::Cancel)))
+        } else if ph.warning_for(&label).is_some() {
+            let can = app.ready() && !ph.busy && ph.pairing.is_none();
+            row![
+                small(p, "Cancel", Some(Message::Phone(Ph::Cancel))),
+                small(p, "Continue Over Plain HTTP", can.then(|| Message::Phone(Ph::UnlockOverHttp(label.clone())))),
+            ]
+            .spacing(8)
+            .into()
         } else {
             let can = app.ready() && !ph.busy && ph.pairing.is_none();
             small(p, if ph.busy && chosen { "Preparing…" } else { "Unlock From Phone" }, can.then(|| Message::Phone(Ph::UnlockNamed(label.clone()))))
@@ -589,6 +597,9 @@ fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>) -
         sub = sub.push(unlock);
     }
     info = info.push(sub.height(SUB_LINE_H));
+    if let Some(w) = app.phone.warning_for(&label).filter(|_| locked) {
+        info = info.push(text(w.to_owned()).size(12).color(p.warn).line_height(text::LineHeight::Absolute(17.0.into())));
+    }
     if fig.is_none() {
         info = info.push(space::vertical().height(SPEND_LINE_H));
     }

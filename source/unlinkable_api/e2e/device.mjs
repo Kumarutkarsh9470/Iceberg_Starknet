@@ -40,8 +40,13 @@
 //   GAS_KEY          this device's funded key: deposits, and gas for its minter's attest/settle
 //                    (on device 0 it also deploys the pool)
 //   RELAY_KEY        the account that sends requests, withdrawals and reclaims (spec S5). It must not be linkable
-//                    to this member: the iceberg app passes the session key of a separate "gas wallet" (another
+//                    to this member: the iceberg app uses the session key of a separate "gas wallet" (another
 //                    Iceberg account, owned by another MetaMask account). Refused when it is GAS_KEY's account
+// Or, instead of the two keys, the iceberg engine signs (its wallet session keys never leave the engine):
+//   SIGNER_URL, SIGNER_TOKEN   the engine's loopback signer and this process's ticket (iceberg_engine/cloud_signer.py)
+//   GAS_ADDRESS, RELAY_ADDRESS the accounts it signs for. A raw GAS_KEY / RELAY_KEY, when set, is used instead.
+//   Every transaction of this script, the member CLI, the minter (gas for attest/settle) and the pool deploy is then
+//   signed by the engine, which checks what it signs. No child but the member CLI and the minter gets the token.
 // The OpenRouter management key is read from stdin by `found` and never written anywhere.
 
 // --- TUNABLE PARAMETERS ---
@@ -93,6 +98,14 @@ const DEPLOY_GAS_MULTIPLIER_PCT = 105;
 /// eth_gasPrice / eth_estimateGas, so a base-fee rise before inclusion does not strand the transaction.
 const SEND_GAS_PRICE_PCT = 125;
 const SEND_GAS_LIMIT_PCT = 120;
+/// Gas limit of a pool-deploy transaction the engine signs, over the node's eth_estimateGas (forge's own margin above),
+/// and the per-transaction gas cap of current chains (EIP-7825), which a deploy must stay under.
+const DEPLOY_SIGNED_GAS_PCT = DEPLOY_GAS_MULTIPLIER_PCT;
+const TX_GAS_CAP = 16_777_216;
+/// How long one signature from the engine may take.
+const SIGN_TIMEOUT_MS = 30_000;
+/// Environment variables only the member CLI and the minter get (cast, forge, the dealer and Tor do not).
+const SECRET_ENV = ['GAS_KEY', 'RELAY_KEY', 'SIGNER_TOKEN', 'DEVICE_PASSWORD'];
 /// Errors raised before a transaction is accepted: safe to retry a write.
 const PRESEND_RETRY_RE = /nonce too low|replacement transaction underpriced|already known|beyond current head|-32602|ECONNREFUSED|ENOTFOUND|UND_ERR_CONNECT_TIMEOUT/i;
 /// Any transient network error: safe to retry a read.
@@ -123,7 +136,7 @@ import { connect } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { SigningKey, Transaction, computeAddress, parseEther } from '../member/node_modules/ethers/lib.esm/index.js';
+import { Signature, SigningKey, Transaction, computeAddress, getAddress, parseEther } from '../member/node_modules/ethers/lib.esm/index.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const EXE = process.platform === 'win32' ? '.exe' : '';
@@ -211,10 +224,17 @@ ${error.stderr ?? ''}`;
   }
 }
 
+/// This process's environment without the secrets (SECRET_ENV): what a child gets unless they are passed to it.
+export function publicEnv(environment = process.env) {
+  const out = { ...environment };
+  for (const name of SECRET_ENV) delete out[name];
+  return out;
+}
+
 function runOnce(command, args, { extraEnv = {}, cwd = DIR, input, expectCode = 0 } = {}) {
   const result = spawnSync(command, args, {
     cwd,
-    env: { ...process.env, NO_COLOR: '1', ...extraEnv },
+    env: { ...publicEnv(), NO_COLOR: '1', ...extraEnv },
     input,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -294,10 +314,80 @@ const acct = (address) => `acct-${address.toLowerCase()}`;
 
 // Private keys never go on a command line: arguments are visible to every local process and to process-audit
 // logs, and cast/forge take a raw key only as `--private-key` (Foundry 1.5 has no environment variable for it).
-// So addresses are derived and transactions signed here; cast only publishes the signed transaction, and forge
-// gets the deployer key in its environment (DEPLOYER_KEY, read by Deploy.s.sol).
+// So addresses are derived and transactions signed here (or by the iceberg engine); cast only publishes the signed
+// transaction, and forge gets a raw deployer key in its environment (DEPLOYER_KEY, read by Deploy.s.sol) or, when
+// the engine signs, only plans the deploy (see deployViaSigner).
 const hexKey = (key) => (key.trim().startsWith('0x') ? key.trim() : '0x' + key.trim());
 export const addressOf = (key) => computeAddress(hexKey(key));
+
+/// The two spending accounts: `gas` (GAS_KEY) and `relay` (RELAY_KEY), each a raw key or, without one, an address
+/// the iceberg engine signs for (SIGNER_URL, SIGNER_TOKEN, GAS_ADDRESS / RELAY_ADDRESS).
+const ACCOUNT_ENV = { gas: ['GAS_KEY', 'GAS_ADDRESS'], relay: ['RELAY_KEY', 'RELAY_ADDRESS'] };
+
+/// {name, key (null when the engine signs), address}. Throws "<KEY> is not set" when neither is there.
+export function account(name, environment = process.env) {
+  const [keyVar, addressVar] = ACCOUNT_ENV[name];
+  const key = environment[keyVar]?.trim();
+  if (key) {
+    checkKey(keyVar, key);
+    return { name, key, address: addressOf(key) };
+  }
+  const address = environment[addressVar]?.trim();
+  if (address && environment.SIGNER_URL && environment.SIGNER_TOKEN) {
+    if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error(`${addressVar} is not an account address`);
+    return { name, key: null, address: getAddress(address) };
+  }
+  throw new Error(`${keyVar} is not set`);
+}
+
+const hasAccount = (name) => {
+  try {
+    account(name);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/// The environment that lets a child (the member CLI) sign as these accounts: their raw keys, or the engine ticket
+/// and their addresses. `names` maps each account to the child's own variable names for its key and its address.
+function signerEnv(names) {
+  const out = {};
+  for (const [name, [keyVar, addressVar]] of Object.entries(names)) {
+    if (!hasAccount(name)) continue;
+    const a = account(name);
+    if (a.key) out[keyVar] = a.key;
+    else Object.assign(out, { [addressVar]: a.address, SIGNER_URL: process.env.SIGNER_URL, SIGNER_TOKEN: process.env.SIGNER_TOKEN });
+  }
+  return out;
+}
+
+const SIGNER_CLIENT = fileURLToPath(new URL('./signer_client.mjs', import.meta.url));
+
+/// The engine's signature over `unsigned` (the serialized unsigned transaction) as account `name`. Synchronous: a
+/// short child process makes the request (signer_client.mjs), like the cast calls around it.
+function engineSignature(name, unsigned) {
+  const result = spawnSync(process.execPath, [SIGNER_CLIENT], {
+    env: { ...publicEnv(), SIGNER_TOKEN: process.env.SIGNER_TOKEN },
+    input: JSON.stringify({ account: name, tx: unsigned }),
+    encoding: 'utf8',
+    timeout: SIGN_TIMEOUT_MS,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error((result.stderr || 'the engine did not sign').trim().split('\n').at(-1));
+  return JSON.parse(result.stdout);
+}
+
+/// A signed legacy (EIP-155) transaction from `acct` (see account): signed here with its key, or by the engine.
+export function signFor(acct, fields, sign = engineSignature) {
+  if (acct.key) return signTx(acct.key, fields);
+  const { chainId, nonce, gasPrice, gasLimit, to, data = '0x', value = 0n } = fields;
+  const tx = Transaction.from({ type: 0, chainId, nonce, gasPrice, gasLimit, to, data, value });
+  const sig = sign(acct.name, tx.unsignedSerialized);
+  tx.signature = Signature.from({ r: sig.r, s: sig.s, yParity: sig.y_parity });
+  if (tx.from.toLowerCase() !== acct.address.toLowerCase()) throw new Error(`the engine signed as ${tx.from}, not ${acct.address}`);
+  return { raw: tx.serialized, hash: tx.hash };
+}
 
 /// A signed legacy (EIP-155) transaction: `raw` to publish and its hash.
 export function signTx(key, { chainId, nonce, gasPrice, gasLimit, to, data = '0x', value = 0n }) {
@@ -306,17 +396,17 @@ export function signTx(key, { chainId, nonce, gasPrice, gasLimit, to, data = '0x
   return { raw: tx.serialized, hash: tx.hash };
 }
 
-/// `cast send` without the key on the command line: signs here, publishes with cast and waits for the receipt.
-/// Write errors from before acceptance (PRESEND_RETRY_RE) are retried with a fresh nonce.
-function sendTx(rpcUrl, key, { to, sig = null, args = [], value = 0n }) {
-  const from = addressOf(key);
+/// `cast send` without the key on the command line: signs (here or in the engine), publishes with cast and waits
+/// for the receipt. Write errors from before acceptance (PRESEND_RETRY_RE) are retried with a fresh nonce.
+function sendTx(rpcUrl, from_, { to, sig = null, args = [], value = 0n }) {
+  const from = from_.address;
   const extraEnv = chainEnv(rpcUrl, acct(from));
   const read = ([cmd, ...rest]) => BigInt(run('cast', [cmd, '--rpc-url', rpcUrl, ...rest], { retry: READ_RETRY_RE, extraEnv }).trim());
   const chainId = read(['chain-id']);
   const call = sig ? [sig, ...args] : [];
   const data = sig ? run('cast', ['calldata', ...call]).trim() : '0x';
   for (let attempt = 1; ; attempt++) {
-    const { raw, hash } = signTx(key, {
+    const { raw, hash } = signFor(from_, {
       chainId,
       nonce: Number(read(['nonce', '--block', 'pending', from])),
       gasPrice: (read(['gas-price']) * BigInt(SEND_GAS_PRICE_PCT)) / 100n,
@@ -351,13 +441,12 @@ function memberArgs(cfg) {
 
 const WRITES = new Set(['deposit', 'request', 'withdraw', 'reclaim', 'init', 'ask']);
 
-/// Which env key signs each on-chain member write (the nonce guard below watches that account).
-const WRITE_SIGNER_ENV = { deposit: 'GAS_KEY', request: 'RELAY_KEY', withdraw: 'RELAY_KEY', reclaim: 'RELAY_KEY' };
+/// Which account signs each on-chain member write (the nonce guard below watches that account).
+const WRITE_SIGNER = { deposit: 'gas', request: 'relay', withdraw: 'relay', reclaim: 'relay' };
 
 function member(cfg, args, input) {
-  if (WRITE_SIGNER_ENV[args[0]] === 'RELAY_KEY') checkRelay();
-  const signerKey = process.env[WRITE_SIGNER_ENV[args[0]]];
-  const signer = signerKey ? addressOf(signerKey) : null;
+  if (WRITE_SIGNER[args[0]] === 'relay') checkRelay();
+  const signer = WRITE_SIGNER[args[0]] && hasAccount(WRITE_SIGNER[args[0]]) ? account(WRITE_SIGNER[args[0]]).address : null;
   const nonce = () => run('cast', ['nonce', '--block', 'pending', '--rpc-url', cfg.rpcUrl, signer], { retry: READ_RETRY_RE, extraEnv: chainEnv(cfg.rpcUrl, acct(signer)) }).trim();
   const before = signer ? nonce() : null;
   // Writes: retry known pre-send errors, or a timeout/network error when the signer's nonce shows nothing was sent.
@@ -366,18 +455,18 @@ function member(cfg, args, input) {
   return run(process.execPath, [...memberArgs(cfg), ...args], {
     input,
     retry: WRITES.has(args[0]) ? writeRetry : READ_RETRY_RE,
+    // The member CLI's names: DEPOSITOR_KEY / DEPOSITOR_ADDRESS (this device's gas account) and RELAY_KEY / RELAY_ADDRESS.
     extraEnv: {
       MEMBER_STORE_PASSWORD: env('DEVICE_PASSWORD'),
-      DEPOSITOR_KEY: process.env.GAS_KEY ?? '',
-      RELAY_KEY: process.env.RELAY_KEY ?? '',
+      ...signerEnv({ gas: ['DEPOSITOR_KEY', 'DEPOSITOR_ADDRESS'], relay: ['RELAY_KEY', 'RELAY_ADDRESS'] }),
     },
   });
 }
 
-/// The request sender is public: it must be set, and must not be this member's own depositor (GAS_KEY).
+/// The request sender is public: it must be set, and must not be this member's own depositor (the gas account).
 function checkRelay() {
-  const relay = env('RELAY_KEY');
-  if (process.env.GAS_KEY && addressOf(relay).toLowerCase() === addressOf(process.env.GAS_KEY).toLowerCase()) {
+  const relay = account('relay');
+  if (hasAccount('gas') && relay.address.toLowerCase() === account('gas').address.toLowerCase()) {
     throw new Error("RELAY_KEY is the gas key's account: requests sent from it are linked to this member");
   }
 }
@@ -486,7 +575,7 @@ async function init() {
   if (existsSync(at('store.json'))) throw new Error(`${DIR} already holds a device; use another --dir or delete it`);
   mkdirSync(DIR, { recursive: true });
   const password = env('DEVICE_PASSWORD');
-  const gasAddress = addressOf(env('GAS_KEY'));
+  const gasAddress = account('gas').address;
 
   stage('keys', `minter ${index}: signing key and share-receiving key`);
   run(binary('minter'), ['init', '--index', String(index), '--store', at('store.json'), '--out-publics', at('public.json')], {
@@ -527,7 +616,7 @@ async function found() {
   cards.forEach((card, i) => {
     if (card.kind !== 'iceberg-device-card' || card.index !== i) throw new Error(`need one card for each device 0, 1 and 2`);
   });
-  const deployerKey = env('GAS_KEY');
+  const deployerAcct = account('gas');
   const managementKey = readFileSync(0, 'utf8').trim();
   if (!managementKey) throw new Error('the OpenRouter management key is expected on stdin');
 
@@ -544,25 +633,12 @@ async function found() {
 
   stage('deploy', 'pool contract with the three minters, threshold 2 and the depositor allow-list');
   mkdirSync(join(ROOT, 'contracts', 'deployments'), { recursive: true });
-  const deployer = addressOf(deployerKey);
+  const deployer = deployerAcct.address;
   const deployEnv = chainEnv(cfg.rpcUrl, acct(deployer));
   const pendingNonce = () => run('cast', ['nonce', '--block', 'pending', '--rpc-url', cfg.rpcUrl, deployer], { retry: READ_RETRY_RE, extraEnv: deployEnv }).trim();
   const startNonce = pendingNonce();
   const local = chainId(cfg.rpcUrl) === LOCAL_CHAIN_ID;
-  run('forge', [
-    'script', 'script/Deploy.s.sol', '--rpc-url', cfg.rpcUrl, '--broadcast', '--slow',
-    '--timeout', '120', '--retries', '5',
-    ...(local ? [] : ['--skip-simulation', '--gas-estimate-multiplier', String(DEPLOY_GAS_MULTIPLIER_PCT)]),
-  ], {
-    cwd: join(ROOT, 'contracts'),
-    // Retry only while the deployer's nonce has not moved, i.e. nothing was broadcast (no duplicate deploys).
-    retry: () => {
-      sleepSync(DEPLOY_NONCE_SETTLE_MS);
-      return pendingNonce() === startNonce;
-    },
-    extraEnv: {
-      ...deployEnv,
-      DEPLOYER_KEY: hexKey(deployerKey),
+  const scriptEnv = {
       TREASURER: cfg.gasAddress,
       MINTER_0: cards[0].eth_address,
       MINTER_1: cards[1].eth_address,
@@ -575,15 +651,31 @@ async function found() {
       SESSION_LIFETIME_SECONDS: String(process.env.SESSION_LIFETIME_SECS || SESSION_LIFETIME_SECS),
       SETTLE_DELAY_SECONDS: String(SETTLE_DELAY_SECS),
       SETTLE_DEADLINE_SECONDS: String(SETTLE_DEADLINE_SECS),
-    },
-  });
+  };
+  if (deployerAcct.key) {
+    run('forge', [
+      'script', 'script/Deploy.s.sol', '--rpc-url', cfg.rpcUrl, '--broadcast', '--slow',
+      '--timeout', '120', '--retries', '5',
+      ...(local ? [] : ['--skip-simulation', '--gas-estimate-multiplier', String(DEPLOY_GAS_MULTIPLIER_PCT)]),
+    ], {
+      cwd: join(ROOT, 'contracts'),
+      // Retry only while the deployer's nonce has not moved, i.e. nothing was broadcast (no duplicate deploys).
+      retry: () => {
+        sleepSync(DEPLOY_NONCE_SETTLE_MS);
+        return pendingNonce() === startNonce;
+      },
+      extraEnv: { ...deployEnv, ...scriptEnv, DEPLOYER_KEY: hexKey(deployerAcct.key) },
+    });
+  } else {
+    deployViaSigner(cfg.rpcUrl, deployerAcct, { ...deployEnv, ...scriptEnv }, startNonce);
+  }
   const deployedOn = chainId(cfg.rpcUrl);
   const deployment = readJson(join(ROOT, 'contracts', 'deployments', `${deployedOn}.json`));
   emit('deploy', 'info', `pool ${deployment.pool} on chain ${deployedOn}`);
 
   stage('fund', `$${FUND_MICRO / 1e6} test tokens to each device's deposit address`);
   for (const card of cards) {
-    sendTx(cfg.rpcUrl, deployerKey, { to: deployment.token, sig: 'mint(address,uint256)', args: [card.depositor, String(FUND_MICRO)] });
+    sendTx(cfg.rpcUrl, deployerAcct, { to: deployment.token, sig: 'mint(address,uint256)', args: [card.depositor, String(FUND_MICRO)] });
   }
   await waitBlocks(cfg.rpcUrl, 1);
 
@@ -606,6 +698,63 @@ async function found() {
   rmSync(bundles, { recursive: true, force: true });
   emit('export', 'info', out);
   finish();
+}
+
+/// The pool deploy when the engine signs (no raw key here). forge only plans it: the script runs without a key as
+/// `--sender` and writes its transactions (broadcast/.../dry-run/run-latest.json) and the addresses they will create
+/// (deployments/<chain>.json). Each planned transaction is then signed by the engine with the planned nonce and gas
+/// from the node (as forge's --skip-simulation does), published, and its receipt checked: it must succeed and a
+/// creation must land at the planned address, so deployments/<chain>.json is right.
+function deployViaSigner(rpcUrl, deployer, extraEnv, startNonce) {
+  const contracts = join(ROOT, 'contracts');
+  const chain = chainId(rpcUrl);
+  const scope = chainEnv(rpcUrl, acct(deployer.address));
+  run('forge', ['script', 'script/Deploy.s.sol', '--rpc-url', rpcUrl, '--sender', deployer.address], {
+    cwd: contracts,
+    retry: READ_RETRY_RE,
+    extraEnv,
+  });
+  const plan = readJson(join(contracts, 'broadcast', 'Deploy.s.sol', String(chain), 'dry-run', 'run-latest.json'));
+  const txs = plan.transactions ?? [];
+  if (!txs.length) throw new Error('forge planned no deploy transactions');
+  // --rpc-url right after the subcommand: after `--create <code>` cast would take it as a constructor argument.
+  const read = ([cmd, ...rest]) => run('cast', [cmd, '--rpc-url', rpcUrl, ...rest], { retry: READ_RETRY_RE, extraEnv: scope }).trim();
+  txs.forEach((t, i) => {
+    const tx = t.transaction;
+    if (getAddress(tx.from) !== deployer.address) throw new Error(`forge planned a transaction from ${tx.from}`);
+    const nonce = Number(BigInt(tx.nonce));
+    if (nonce !== Number(startNonce) + i) throw new Error(`the deploy plan's nonces do not follow the account's (${nonce})`);
+    if (read(['nonce', '--block', 'pending', deployer.address]) !== String(nonce)) {
+      throw new Error('the gas account sent another transaction during the deploy; run found again');
+    }
+    const data = tx.input ?? tx.data ?? '0x';
+    const value = BigInt(tx.value ?? 0);
+    const estimate = tx.to
+      ? read(['estimate', '--from', deployer.address, '--value', String(value), tx.to, data])
+      : read(['estimate', '--from', deployer.address, '--value', String(value), '--create', data]);
+    let gasLimit = (BigInt(estimate) * BigInt(DEPLOY_SIGNED_GAS_PCT)) / 100n;
+    if (gasLimit >= BigInt(TX_GAS_CAP)) gasLimit = BigInt(TX_GAS_CAP) - 1n;
+    const { raw, hash } = signFor(deployer, {
+      chainId: chain,
+      nonce,
+      gasPrice: (BigInt(read(['gas-price'])) * BigInt(SEND_GAS_PRICE_PCT)) / 100n,
+      gasLimit,
+      to: tx.to ? getAddress(tx.to) : null,
+      data,
+      value,
+    });
+    try {
+      runOnce('cast', ['publish', '--rpc-url', rpcUrl, raw], { extraEnv: scope });
+    } catch (error) {
+      if (!/already known/i.test(`${error.message}\n${error.stderr ?? ''}`)) throw error;
+    }
+    const receipt = JSON.parse(run('cast', ['receipt', '--json', '--rpc-url', rpcUrl, hash], { retry: READ_RETRY_RE, extraEnv: scope }));
+    if (BigInt(receipt.status) !== 1n) throw new Error(`deploy transaction ${i + 1} of ${txs.length} reverted (${hash})`);
+    if (!tx.to && t.contractAddress && getAddress(receipt.contractAddress) !== getAddress(t.contractAddress)) {
+      throw new Error(`deploy transaction ${i + 1} created ${receipt.contractAddress}, not the planned ${t.contractAddress}`);
+    }
+    emit('deploy', 'info', `transaction ${i + 1} of ${txs.length} signed in Iceberg and mined`);
+  });
 }
 
 /// S6 prerequisite on every device: import this device's bundle and the group config, create the member wallet.
@@ -663,7 +812,8 @@ async function minter() {
   emit('minter', 'start', `minter ${cfg.index}`);
   const child = spawn(binary('minter'), args, {
     cwd: DIR,
-    env: { ...process.env, NO_COLOR: '1', MINTER_STORE_PASSWORD: env('DEVICE_PASSWORD'), SENDER_KEY: env('GAS_KEY') },
+    // Gas for attest/settle: the gas account, as SENDER_KEY or as the engine's ticket (SIGNER_ACCOUNT gas). No relay.
+    env: { ...publicEnv(), NO_COLOR: '1', MINTER_STORE_PASSWORD: env('DEVICE_PASSWORD'), ...minterSender() },
   });
   const killChild = () => child.kill();
   process.on('SIGTERM', killChild);
@@ -795,7 +945,14 @@ export function openKeys(sealed, password) {
   }
 }
 
-/// Gas keys of devices 0..2: device 0's from GAS_KEY, the others generated once and kept sealed.
+/// The minter's environment for the account that pays its gas: SENDER_KEY, or the engine ticket for the gas account.
+function minterSender() {
+  const gas = account('gas');
+  if (gas.key) return { SENDER_KEY: gas.key };
+  return { SIGNER_URL: process.env.SIGNER_URL, SIGNER_TOKEN: process.env.SIGNER_TOKEN, SIGNER_ACCOUNT: 'gas', SENDER_ADDRESS: gas.address };
+}
+
+/// Gas accounts of devices 0..2: device 0's (GAS_KEY or the engine's), the others generated keys kept sealed.
 function soloKeys() {
   const password = env('DEVICE_PASSWORD');
   const path = at(SOLO_KEYS_FILE);
@@ -806,17 +963,25 @@ function soloKeys() {
     peers = [1, 2].map(() => '0x' + randomBytes(32).toString('hex'));
     writeJson(path, sealKeys(peers, password));
   }
-  return [env('GAS_KEY'), ...peers];
+  return [account('gas'), ...peers.map((key) => ({ name: 'gas', key, address: addressOf(key) }))];
+}
+
+/// The environment of solo device `i`'s own run of this script: device 0 keeps this one's (its gas account may be
+/// the engine's), devices 1 and 2 get their generated key as GAS_KEY and not device 0's signer ticket.
+export function soloEnv(keys, i, environment = process.env) {
+  if (i === 0) return { ...environment };
+  const { SIGNER_URL, SIGNER_TOKEN, GAS_ADDRESS, RELAY_ADDRESS, RELAY_KEY, ...rest } = environment;
+  return { ...rest, GAS_KEY: keys[i].key };
 }
 
 /// Runs this script for one device folder of the solo group. Its progress lines go to the log (or on, with
 /// `forward`), and a failure comes back as an error carrying the child's own reason.
 /// Run this script as device `i` and pass its progress on line by line as it comes (a solo setup's deploy takes
 /// minutes; buffering it would leave the UI with no news until the end).
-function self(i, args, { gasKey, input, forward = false } = {}) {
+function self(i, args, { env: childEnv, input, forward = false } = {}) {
   return new Promise((resolveRun, reject) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args, '--dir', soloDir(i)], {
-      env: { ...process.env, GAS_KEY: gasKey },
+      env: childEnv,
     });
     let failed = null;
     let buffer = '';
@@ -861,13 +1026,13 @@ async function solo() {
   const balance = (addr) => BigInt(run('cast', ['balance', '--rpc-url', rpcUrl, addr], { retry: READ_RETRY_RE, extraEnv: chainEnv(rpcUrl, acct(addr)) }).trim());
   // One send at a time from one key, each waiting for its receipt, so the funder's nonces never collide.
   for (const i of [1, 2]) {
-    const addr = addressOf(keys[i]);
+    const addr = keys[i].address;
     if (balance(addr) >= SOLO_MIN_WEI) continue;
     sendTx(rpcUrl, keys[0], { to: addr, value: parseEther(SOLO_FUND_ETH) });
     emit('peers', 'info', `device ${i} ${addr.slice(0, 10)}… funded with ${SOLO_FUND_ETH} ETH`);
   }
   const end = Date.now() + SOLO_FUND_WAIT_MS;
-  while (![1, 2].every((i) => balance(addressOf(keys[i])) >= SOLO_MIN_WEI)) {
+  while (![1, 2].every((i) => balance(keys[i].address) >= SOLO_MIN_WEI)) {
     if (Date.now() > end) throw new Error('the funding of devices 1 and 2 did not show up in time');
     await sleep(BLOCK_POLL_MS);
   }
@@ -881,20 +1046,20 @@ async function solo() {
     if (existsSync(join(soloDir(i), 'config.json'))) continue;
     // Only device 0's member asks for keys, so only it uses Tor; the others never reach the network as members.
     const tor = i === 0 && !values['no-tor'] ? ['--tor-proxy', values['tor-proxy'] || DEFAULT_TOR_PROXY] : ['--no-tor'];
-    await self(i, ['init', '--index', String(i), '--addr', `${SOLO_HOST}:${SOLO_BASE_PORT + i}`, ...tor, ...shared], { gasKey: keys[i] });
+    await self(i, ['init', '--index', String(i), '--addr', `${SOLO_HOST}:${SOLO_BASE_PORT + i}`, ...tor, ...shared], { env: soloEnv(keys, i) });
   }
 
   if (!existsSync(join(DIR, 'join', 'join-2.json'))) {
     if (!managementKey) throw new Error('the OpenRouter management key is expected on stdin');
     finish();
     const cards = [0, 1, 2].map((i) => join(soloDir(i), `device-${i}.json`));
-    await self(0, ['found', '--cards', ...cards], { gasKey: keys[0], input: `${managementKey}\n`, forward: true });
+    await self(0, ['found', '--cards', ...cards], { env: soloEnv(keys, 0), input: `${managementKey}\n`, forward: true });
   }
 
   stage('join', 'each device imports its join file');
   for (const i of [0, 1, 2]) {
     if (existsSync(join(soloDir(i), 'group.json'))) continue;
-    await self(i, ['join', '--file', join(DIR, 'join', `join-${i}.json`)], { gasKey: keys[i] });
+    await self(i, ['join', '--file', join(DIR, 'join', `join-${i}.json`)], { env: soloEnv(keys, i) });
   }
   finish();
 }
@@ -906,7 +1071,7 @@ async function soloMinters() {
   const keys = soloKeys();
   const children = [0, 1, 2].map((i) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'minter', '--dir', soloDir(i)], {
-      env: { ...process.env, GAS_KEY: keys[i] },
+      env: soloEnv(keys, i),
     });
     let buffer = '';
     child.stdout.on('data', (chunk) => {

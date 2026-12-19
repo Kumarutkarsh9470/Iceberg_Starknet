@@ -41,6 +41,8 @@ pub enum Msg {
     Unlock,
     /// Choose this wallet in the login field, then unlock it (the account screen's per-wallet button).
     UnlockNamed(String),
+    /// The user read the plain-HTTP warning for this wallet and continues anyway (engine: allow_plain_http).
+    UnlockOverHttp(String),
     Cancel,
 }
 
@@ -63,11 +65,18 @@ pub struct Pairing {
 pub struct Phone {
     pub pairing: Option<Pairing>,
     pub busy: bool,
+    /// (wallet name, the engine's warning): the unlock was refused until the plain-HTTP risk is acknowledged.
+    pub warning: Option<(String, String)>,
 }
 
 impl Phone {
     pub fn new() -> Self {
-        Phone { pairing: None, busy: false }
+        Phone { pairing: None, busy: false, warning: None }
+    }
+
+    /// The plain-HTTP warning waiting for this wallet's acknowledgement, if any.
+    pub fn warning_for(&self, name: &str) -> Option<&str> {
+        self.warning.as_ref().filter(|(n, _)| n == name).map(|(_, w)| w.as_str())
     }
 
     pub fn pairing(&self, kind: Kind) -> Option<&Pairing> {
@@ -85,6 +94,7 @@ fn wait(app: &App) -> Task<Message> {
 /// Drop the open ticket (and tell the engine). Used when its form closes or the role changes.
 pub fn cancel(app: &mut App) -> Task<Message> {
     app.phone.busy = false;
+    app.phone.warning = None;
     match app.phone.pairing.take() {
         Some(p) if app.ready() => app.call(Op::Phone(PhOp::Quiet), p.kind.ops().2, json!({"token": p.token})),
         _ => Task::none(),
@@ -97,20 +107,28 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             app.pay.login_name = name;
             update(app, Msg::Unlock)
         }
-        Msg::Unlock => {
-            if !app.ready() || app.phone.busy || app.phone.pairing.is_some() {
-                return Task::none();
-            }
-            let name = app.pay.login_name.trim().to_owned();
-            if name.is_empty() {
-                return Task::none();
-            }
-            let kind = Kind::Unlock;
-            app.phone.busy = true;
-            app.call(Op::Phone(PhOp::Begin(kind)), kind.ops().0, json!({"name": name}))
+        Msg::Unlock => begin(app, false),
+        Msg::UnlockOverHttp(name) => {
+            app.pay.login_name = name;
+            begin(app, true)
         }
         Msg::Cancel => cancel(app),
     }
+}
+
+/// pw.phone.begin; `over_http`: the user acknowledged the plain-HTTP warning for this wallet just now.
+fn begin(app: &mut App, over_http: bool) -> Task<Message> {
+    if !app.ready() || app.phone.busy || app.phone.pairing.is_some() {
+        return Task::none();
+    }
+    let name = app.pay.login_name.trim().to_owned();
+    if name.is_empty() {
+        return Task::none();
+    }
+    let kind = Kind::Unlock;
+    app.phone.busy = true;
+    app.phone.warning = None;
+    app.call(Op::Phone(PhOp::Begin(kind)), kind.ops().0, json!({"name": name, "allow_plain_http": over_http}))
 }
 
 pub fn on_reply(app: &mut App, op: PhOp, r: Result<Value, Failure>) -> Task<Message> {
@@ -127,6 +145,11 @@ pub fn on_reply(app: &mut App, op: PhOp, r: Result<Value, Failure>) -> Task<Mess
             }
             app.phone.pairing = Some(Pairing { kind, token: token.to_owned(), qr, seen: v.get("version").and_then(Value::as_i64).unwrap_or(-1), opened: false });
             wait(app)
+        }
+        (PhOp::Begin(_), Err(e)) if e.code == "plain_http" => {
+            app.phone.busy = false;
+            app.phone.warning = Some((app.pay.login_name.trim().to_owned(), e.message));
+            Task::none()
         }
         (PhOp::Begin(_), Err(e)) => {
             app.phone.busy = false;

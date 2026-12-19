@@ -18,6 +18,10 @@
 //   circuits is too slow, docs/TOR_M6_LOG.md). Needs tor: TOR_BIN, else ~/.tor/tor/tor.exe, else `tor` on PATH.
 // `--hold`: set up the group, start only minter 2 and keep everything running, so device 1 can be driven
 //   from the iceberg UI (ICEBERG_DEVICE_DIR=<run folder>/device-1). Ctrl+C stops it.
+// `--engine-signer`: the devices get no raw key. Each gets a ticket of the iceberg engine's cloud key signer
+//   (e2e/engine_signer_host.py runs it with the same test keys), as the iceberg app's wallets do: device.mjs, the
+//   member CLI, the minters and the pool deploy then sign through it. Needs the iceberg Python (ICEBERG_PYTHON,
+//   else ../.venv). Binaries come from CARGO_TARGET_DIR when it is set.
 
 // --- TUNABLE PARAMETERS ---
 const ANVIL_PORT = 8555;
@@ -67,6 +71,7 @@ import { strict as assert } from 'node:assert';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const LIVE = process.argv.includes('--live');
 const HOLD = process.argv.includes('--hold');
+const ENGINE_SIGNER = process.argv.includes('--engine-signer');
 const TOR = process.argv.includes('--tor');
 if (TOR && !LIVE) throw new Error('--tor needs --live (Tor will not connect to the local anvil and mock)');
 const RUN = join(ROOT, 'e2e', 'runs', TOR ? 'sim-tor' : LIVE ? 'sim-live' : 'sim-devices');
@@ -79,12 +84,27 @@ const dir = (i) => join(RUN, `device-${i}`);
 /// Gas keys 0..2 and the relay key.
 let KEYS = ANVIL_KEYS;
 const SESSION_LIFETIME = LIVE_SESSION_LIFETIME_SECS;
+/// --engine-signer: one ticket per device ({url, token, addresses}), from startEngineSigner.
+let TICKETS = null;
 const deviceEnv = (i) => ({
   DEVICE_PASSWORD: `sim-device-${i}`,
-  GAS_KEY: KEYS[i],
-  RELAY_KEY: KEYS[3],
+  ...(TICKETS
+    ? { SIGNER_URL: TICKETS[i].url, SIGNER_TOKEN: TICKETS[i].token, GAS_ADDRESS: TICKETS[i].addresses.gas, RELAY_ADDRESS: TICKETS[i].addresses.relay }
+    : { GAS_KEY: KEYS[i], RELAY_KEY: KEYS[3] }),
   ...(LIVE ? { SESSION_LIFETIME_SECS: String(SESSION_LIFETIME) } : {}),
 });
+const TARGET = process.env.CARGO_TARGET_DIR || join(ROOT, 'target');
+
+/// Starts the engine's signer with the devices' test keys and waits for its tickets.
+async function startEngineSigner() {
+  const python = process.env.ICEBERG_PYTHON
+    || join(ROOT, '..', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const host = daemon('engine signer', python, [join(ROOT, 'e2e', 'engine_signer_host.py')]);
+  host.child.stdin.write(JSON.stringify([0, 1, 2].map((i) => ({ gas: KEYS[i], relay: KEYS[3] }))) + '\n');
+  await waitFor('engine signer', () => host.lines.some((l) => l.startsWith('[')), 30_000);
+  TICKETS = JSON.parse(host.lines.find((l) => l.startsWith('[')));
+  console.log(`engine signer: ${TICKETS.length} tickets at ${TICKETS[0].url}; the devices get no key`);
+}
 function torBin() {
   if (process.env.TOR_BIN) return process.env.TOR_BIN;
   const home = join(process.env.USERPROFILE || process.env.HOME || '', TOR_HOME_PATH);
@@ -210,7 +230,7 @@ async function main() {
     console.log('chain and mock OpenRouter');
     daemon('anvil', 'anvil', ['--port', String(ANVIL_PORT), '--silent']);
     await waitFor('anvil', () => cast('block-number', '--rpc-url', RPC).status === 0);
-    daemon('mock', join(ROOT, 'target', 'debug', 'mock-openrouter' + EXE), [
+    daemon('mock', join(TARGET, 'debug', 'mock-openrouter' + EXE), [
       '--listen', `127.0.0.1:${MOCK_PORT}`, '--cert-out', 'mock-cert.pem', '--cert-name', 'localhost',
     ], { MOCK_MANAGEMENT_KEY: MGMT });
     await waitFor('mock', () => {
@@ -218,6 +238,8 @@ async function main() {
     });
     common = ['--rpc-url', RPC, '--no-tor', '--openrouter-host', `localhost:${MOCK_PORT}`, '--extra-root-ca', join(RUN, 'mock-cert.pem')];
   }
+
+  if (ENGINE_SIGNER) await startEngineSigner();
 
   if (TOR) {
     console.log(`S1: each device starts its own Tor for member traffic (${torBin()})`);

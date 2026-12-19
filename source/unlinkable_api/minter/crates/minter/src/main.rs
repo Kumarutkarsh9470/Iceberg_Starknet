@@ -15,6 +15,7 @@ const LOG_QUERY_RETRIES: usize = 5;
 /// Delay between RPC lag retries (ms).
 const LOG_QUERY_RETRY_DELAY_MS: u64 = 1_500;
 
+mod engine_signer;
 mod keystore;
 mod peer;
 mod session;
@@ -24,9 +25,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use alloy::network::EthereumWallet;
 use alloy::primitives::Address;
 use alloy::signers::local::PrivateKeySigner;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chain::Pool;
 use clap::{Parser, Subcommand};
 use joint_tls::Role;
@@ -104,6 +106,16 @@ enum Command {
         /// Optional separate gas-payer key (defaults to this minter's keystore Ethereum key).
         #[arg(long, env = "SENDER_KEY", hide_env_values = true)]
         sender_key: Option<String>,
+        /// Gas payer whose key stays in the iceberg engine: its address (with SIGNER_URL, SIGNER_ACCOUNT and the
+        /// ticket in SIGNER_TOKEN, which is read from the environment only). Not with --sender-key.
+        #[arg(long, env = "SENDER_ADDRESS")]
+        sender_address: Option<Address>,
+        /// The engine's loopback signer, `http://127.0.0.1:<port>`.
+        #[arg(long, env = "SIGNER_URL")]
+        signer_url: Option<String>,
+        /// The engine's name for the account (gas or relay).
+        #[arg(long, env = "SIGNER_ACCOUNT", default_value = "gas")]
+        signer_account: String,
         #[arg(long, default_value_t = DEFAULT_POLL_MS)]
         poll_ms: u64,
         /// Run OpenRouter key-list monitoring audit (spec 10.2) every N passes (0 = disabled).
@@ -249,6 +261,9 @@ async fn main() -> Result<()> {
             listen,
             peer_tor_proxy,
             sender_key,
+            sender_address,
+            signer_url,
+            signer_account,
             poll_ms,
             monitor_ticks,
             monitor_once,
@@ -263,12 +278,20 @@ async fn main() -> Result<()> {
                 "keystore has no imported shares; run `minter import-shares` first"
             );
 
-            let sender: PrivateKeySigner = match sender_key {
-                Some(raw) => raw
-                    .trim()
-                    .parse()
-                    .map_err(|_| anyhow!("invalid --sender-key / SENDER_KEY"))?,
-                None => unlocked.eth_signer.clone(),
+            let sender: EthereumWallet = match (sender_key, sender_address) {
+                (Some(_), Some(_)) => bail!("give either SENDER_KEY or SENDER_ADDRESS, not both"),
+                (Some(raw), None) => EthereumWallet::from(
+                    raw.trim()
+                        .parse::<PrivateKeySigner>()
+                        .map_err(|_| anyhow!("invalid --sender-key / SENDER_KEY"))?,
+                ),
+                (None, Some(address)) => {
+                    let url = signer_url.ok_or_else(|| anyhow!("SENDER_ADDRESS needs SIGNER_URL"))?;
+                    let token = std::env::var("SIGNER_TOKEN").map_err(|_| anyhow!("SENDER_ADDRESS needs SIGNER_TOKEN"))?;
+                    info!(%address, "gas for attest/settle signed by the iceberg engine");
+                    EthereumWallet::from(engine_signer::EngineSigner::new(&url, token, &signer_account, address)?)
+                }
+                (None, None) => EthereumWallet::from(unlocked.eth_signer.clone()),
             };
 
             let extra_root_ca_pem = match extra_root_ca {
@@ -279,7 +302,7 @@ async fn main() -> Result<()> {
             };
 
             let peers = load_peers(&peers_path)?;
-            let pool = Arc::new(Pool::connect(&rpc_url, pool_addr, sender)?);
+            let pool = Arc::new(Pool::connect_wallet(&rpc_url, pool_addr, sender)?);
             let params = pool.params().await.context("reading IcebergPool params")?;
             let mut state = State::load(&state_path, deploy_block)?;
             info!(

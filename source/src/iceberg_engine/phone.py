@@ -1,9 +1,16 @@
 # TUNABLE PARAMETERS
 MAX_TOKEN_CHARS = 16
 LOCK_LOOKUP_TTL_S = 5             # the "log out on PC" endpoint reads the wallet list from disk at most this often
+PLAIN_HTTP_DEFAULT = False        # False: pairing and unlock (the phone's secret crosses the plain-HTTP page) need
+                                  # {"allow_plain_http": true} on each begin, after the UI shows PLAIN_HTTP_WARNING
+PLAIN_HTTP_WARNING = ("The phone page is served over plain HTTP on your local network. Someone who can change traffic "
+                      "on this network could replace the page and take the phone's secret for this wallet. Continue "
+                      "only on a network you control (your home Wi-Fi, a phone hotspot), never on public Wi-Fi.")
 
 """Phone wallets: pairing a phone when a wallet is created (Admin) and unlocking a wallet from it at login.
 
+    (both begin ops refuse with code "plain_http" and PLAIN_HTTP_WARNING unless {"allow_plain_http": true}: the
+    phone's secret crosses a page served over plain HTTP, so the user acknowledges that each time; P0-4)
     admin.phone.begin  {label, chain_id}  enroll ticket: {token, url}. The UI shows `url` as a QR code. The phone
                                           creates its secret and guardian key and answers through phone_bridge.
     admin.phone.wait   {token, seen}      blocks until the ticket changes. state "done": pass `token` to
@@ -40,6 +47,14 @@ def _seen(params: dict) -> int:
     return seen
 
 
+def _plain_http_allowed(params: dict) -> None:
+    allow = params.get("allow_plain_http", False)
+    if not isinstance(allow, bool):
+        raise EngineError("bad_request", "allow_plain_http must be true or false")
+    if not (allow or PLAIN_HTTP_DEFAULT):
+        raise EngineError("plain_http", PLAIN_HTTP_WARNING)
+
+
 def _begin(purpose: str, info: dict, check: str | None = None) -> dict:
     try:
         t = BRIDGE.begin(purpose, info, check)
@@ -72,6 +87,7 @@ def op_enroll_begin(params: dict, event) -> dict:
     if not isinstance(chain, int) or isinstance(chain, bool) or chain not in config.ALLOWED_CHAIN_IDS:
         raise EngineError("bad_request", "chain_id must be a supported network")
     label = _str(params, "label", max_len=80).strip()
+    _plain_http_allowed(params)
     return _begin("enroll", {"label": label, "eid": secrets.token_hex(8), "chainId": chain, "wallet": None})
 
 
@@ -108,6 +124,7 @@ def op_unlock_begin(params: dict, event) -> dict:
     check = info["phone"].get("check")
     if not isinstance(check, str):
         raise EngineError("refused", "This wallet's phone record is damaged (no verifier).")
+    _plain_http_allowed(params)
     out = _begin("unlock", {"label": info["label"], "eid": info["phone"]["eid"], "chainId": info.get("chain_id"),
                             "wallet": info.get("wallet"), "hours": phone_unlock.PHONE_SESSION_HOURS}, check)
     return {**out, "id": info["id"]}

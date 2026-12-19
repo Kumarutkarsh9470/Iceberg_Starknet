@@ -9,6 +9,7 @@
 pub const MINTER_COUNT: usize = 3;
 
 use alloy::eips::BlockNumberOrTag;
+use alloy::network::EthereumWallet;
 use alloy::primitives::{Address, Bytes, B256, U256};
 use alloy::providers::{DynProvider, Provider, ProviderBuilder};
 use alloy::signers::local::PrivateKeySigner;
@@ -142,6 +143,11 @@ impl Pool {
     /// Connects over HTTP. `sender` pays for `attestMint` and `settle`; it
     /// needs no role in the contract.
     pub fn connect(rpc_url: &str, pool: Address, sender: PrivateKeySigner) -> Result<Self, ChainError> {
+        Self::connect_wallet(rpc_url, pool, EthereumWallet::from(sender))
+    }
+
+    /// As `connect`, with any signer for the sender (e.g. one whose key stays in another process).
+    pub fn connect_wallet(rpc_url: &str, pool: Address, sender: EthereumWallet) -> Result<Self, ChainError> {
         let url = rpc_url.parse().map_err(|_| ChainError::InvalidUrl)?;
         let provider = ProviderBuilder::new().wallet(sender).connect_http(url).erased();
         Ok(Pool { contract: IcebergPool::new(pool, provider) })

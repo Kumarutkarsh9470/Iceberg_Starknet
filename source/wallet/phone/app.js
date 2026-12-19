@@ -6,7 +6,7 @@ const DEFAULT_RPC = {                       // used by the phone ONLY for its ow
 const STORE_KEY = "iceberg.phone.v1";
 const RECEIPT_TIMEOUT_MS = 120_000;
 const FREEZE_GAS = 100_000n;                // same cap as the PC signer's MAX_GAS_PAUSE
-const ADMIN_KEY = "iceberg.phone.admin";    // localStorage: the admin ticket's key, so the admin panel is on every tab of this browser (also the one a pairing QR code opens)
+const ADMIN_KEY = "iceberg.phone.admin";    // sessionStorage (P0-4: never localStorage): the admin ticket's key, so the admin panel survives a reload or a QR code opened in this tab; it is gone when the tab closes
 const ADMIN_POLL_MS = 2000;                 // how often the open page asks the PC what waits for MetaMask
 const PROVIDER_WAIT_MS = 3000;              // MetaMask's browser injects window.ethereum shortly after the page loads
 const SENT_REPORT_TRIES = 3;                // a sent transaction's hash is reported this many times before giving up
@@ -538,7 +538,7 @@ function adminPanel(tokenBytes, box) {
       if (!e?.gone) pcLink(false);
       if (e?.gone) {   // logged out on the PC, or the PC restarted: forget the ticket (MetaMask stays connected;
         ended = true; flash = null;   // the next login opens the account picker anyway, see connect())
-        try { if (localStorage.getItem(ADMIN_KEY) === bytesToHex(tokenBytes)) localStorage.removeItem(ADMIN_KEY); } catch {}
+        try { if (sessionStorage.getItem(ADMIN_KEY) === bytesToHex(tokenBytes)) sessionStorage.removeItem(ADMIN_KEY); } catch {}
       }
       else flash = [`The PC did not answer: ${short(e)}`, "bad"];
     }
@@ -802,11 +802,13 @@ async function main() {
     } catch (e) { say(`Not encrypted: ${short(e)}`, "bad"); }
   }
   try {
-    // The admin panel of a login made earlier in this browser. It must survive a pairing or unlock QR code opened
-    // afterwards (this tab reloaded with another ticket, or a new tab): the PC keeps sending owner transactions here.
+    // The admin panel of a login made earlier in this tab. It must survive a pairing or unlock QR code opened
+    // afterwards in this tab (reloaded with another ticket): the PC keeps sending owner transactions here. A new tab
+    // does not get it: the admin token is kept in sessionStorage only, never in localStorage (P0-4).
     const resume = () => {
       let kept = null;
-      try { kept = localStorage.getItem(ADMIN_KEY); } catch {}
+      try { localStorage.removeItem(ADMIN_KEY); } catch {}   // a token an older page left in localStorage
+      try { kept = sessionStorage.getItem(ADMIN_KEY); } catch {}
       if (kept && /^[0-9a-f]{64}$/.test(kept)) adminPanel(hexToBytes(kept), adminBox);
     };
     const token = tokenFromFragment();
@@ -824,7 +826,7 @@ async function main() {
     try { out = await runTicket(token, store, save, open); } catch (e) { pcLink(false); resume(); throw e; }
     pcLink(true);
     if (out.admin) {
-      try { localStorage.setItem(ADMIN_KEY, bytesToHex(token)); } catch {}
+      try { sessionStorage.setItem(ADMIN_KEY, bytesToHex(token)); } catch {}
       banner.replaceChildren();
       adminPanel(token, adminBox);
       return;

@@ -244,7 +244,9 @@ def test_phone_wallet_end_to_end(app, monkeypatch, tmp_path):  # noqa: F811
     store, other_phone = tmp_path / "phone.json", tmp_path / "other_phone.json"
     try:
         # ---- pair the phone, then create the wallet with that pairing
-        t = e2e.call(engine, "admin.phone.begin", label="Phone", chain_id=31337)
+        # P0-4: the phone's secret crosses a plain-HTTP page, so each pairing / unlock is acknowledged
+        assert _error(engine, "admin.phone.begin", label="Phone", chain_id=31337)["code"] == "plain_http"
+        t = e2e.call(engine, "admin.phone.begin", label="Phone", chain_id=31337, allow_plain_http=True)
         assert _error(engine, "admin.create", label="Phone", password=PASSWORD, chain_id=31337, phone_token=t["token"])["code"] == "refused"
         paired = _phone("ticket", t["url"], store)
         assert paired["ok"], paired
@@ -266,7 +268,8 @@ def test_phone_wallet_end_to_end(app, monkeypatch, tmp_path):  # noqa: F811
 
         # ---- login needs the phone first; a phone that was never paired cannot unlock
         assert _error(engine, "pw.login", name="Phone", password=PASSWORD)["code"] == "phone_required"
-        u = e2e.call(engine, "pw.phone.begin", name="Phone")
+        assert _error(engine, "pw.phone.begin", name="Phone")["code"] == "plain_http"
+        u = e2e.call(engine, "pw.phone.begin", name="Phone", allow_plain_http=True)
         stranger = _phone("ticket", u["url"], other_phone)
         assert not stranger["ok"] and "not paired" in stranger["error"]
         unlocked = _phone("ticket", u["url"], store)
@@ -300,7 +303,7 @@ def test_phone_wallet_end_to_end(app, monkeypatch, tmp_path):  # noqa: F811
         assert decode(["bool"], bytes.fromhex(e2e._view(rpc, wallet, "paused()")[2:]))[0] is True
 
         # ---- "Log out on PC" from the phone: unlock again, then the phone ends the session by itself
-        u = e2e.call(engine, "pw.phone.begin", name="Phone")
+        u = e2e.call(engine, "pw.phone.begin", name="Phone", allow_plain_http=True)
         assert _phone("ticket", u["url"], store)["ok"]
         assert e2e.call(engine, "pw.phone.wait", token=u["token"], seen=-1)["unlocked"]
         assert e2e.call(engine, "pw.status")["use"] and phone_unlock.seconds_left(p["session_address"]) > 0

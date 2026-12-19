@@ -51,8 +51,10 @@ const PROGRESS_PREFIX: &str = "@@";
 //   GAS_KEY    this member's public depositor (deposits, setup, its minter): a wallet of the logged-in account
 //   RELAY_KEY  sends this member's requests, withdrawals and reclaims, which must not lead to the member: a wallet
 //              of another account ("gas account", another MetaMask owner), unlocked with that account's password
-// The engine decrypts each with its wallet's password (`pw.cloud.keys`) right before the process that needs it;
-// it is handed to that one child in its environment and dropped. "paste key" / "own key" take typed keys instead.
+// The engine decrypts each with its wallet's password (`pw.cloud.signer`) right before the process that needs it,
+// and keeps it: the child gets a signer ticket (SIGNER_URL, SIGNER_TOKEN and the accounts' addresses) and the engine
+// signs its transactions (iceberg_engine/cloud_signer.py). The ticket is closed when the child exits. No wallet key
+// reaches this process. "paste key" / "own key" take typed keys instead, which go to the child as before.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -233,8 +235,18 @@ pub enum COp {
     Unlock,
     Lock,
     Status(Slot),
-    /// The session keys for one process; then `Msg` runs again with them in memory.
+    /// A signer ticket for one process; then `Msg` runs again with it in memory.
     Keys(Box<Msg>),
+}
+
+/// An engine signer ticket for one device process (`pw.cloud.signer`): not a key, it lets that process ask the
+/// engine for signatures until it is closed.
+#[derive(Clone, Default)]
+pub struct Ticket {
+    url: String,
+    token: String,
+    gas: Option<String>,
+    relay: Option<String>,
 }
 
 #[derive(Clone)]
@@ -383,9 +395,8 @@ pub struct Live {
     /// The last engine refusal for the key rows.
     pub key_error: Option<String>,
     pub key_busy: bool,
-    /// Session keys from `pw.cloud.keys`, until the next process is spawned with them.
-    fetched_gas: String,
-    fetched_relay: String,
+    /// The signer ticket from `pw.cloud.signer`, until the next process is spawned with it.
+    ticket: Option<Ticket>,
     pub mgmt_key: String,
     pub rpc_url: String,
     pub lan_addr: String,
@@ -436,8 +447,7 @@ impl Live {
             gas_status: None,
             key_error: None,
             key_busy: false,
-            fetched_gas: String::new(),
-            fetched_relay: String::new(),
+            ticket: None,
             mgmt_key: String::new(),
             rpc_url: DEFAULT_RPC_URL.into(),
             lan_addr: String::new(),
@@ -495,9 +505,10 @@ impl Live {
 
     /// Everything typed or fetched that unlocks something: passwords, keys, the chosen wallets and accounts (the
     /// engine locks the gas account itself on logout). Called on logout and on any account or wallet change.
-    pub fn forget_secrets(&mut self) {
+    /// Returns the unused signer ticket, for the caller to close in the engine (close_ticket).
+    pub fn forget_secrets(&mut self) -> Option<Ticket> {
         for s in [&mut self.password, &mut self.gas_key, &mut self.relay_key, &mut self.mgmt_key, &mut self.own_pass,
-                  &mut self.gas_acct_pass, &mut self.gas_wallet_pass, &mut self.fetched_gas, &mut self.fetched_relay] {
+                  &mut self.gas_acct_pass, &mut self.gas_wallet_pass] {
             s.clear();
         }
         self.own_wallet = None;
@@ -507,6 +518,7 @@ impl Live {
         self.own_status = None;
         self.gas_status = None;
         self.key_error = None;
+        self.ticket.take()
     }
 
     /// The gas account is unlocked in the engine (for this page).
@@ -534,6 +546,15 @@ struct Job {
     id: u64,
     kind: Kind,
     child: Arc<Mutex<Child>>,
+    /// The signer ticket this process signs with, closed when it exits.
+    ticket: Option<String>,
+}
+
+/// Ends a signer ticket in the engine. Fire and forget: the request goes out now and its answer is not needed.
+pub fn close_ticket(app: &App, ticket: Option<Ticket>) {
+    if let (Some(t), Some(engine)) = (ticket, app.engine.as_ref()) {
+        drop(engine.request("pw.cloud.signer_close", serde_json::json!({"token": t.token})));
+    }
 }
 
 pub struct CloudKey {
@@ -724,7 +745,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::GasSource(s) => {
             if !ck.running() {
                 ck.live.gas_source = s;
-                ck.live.fetched_gas.clear();
+                let t = ck.live.ticket.take();
+                close_ticket(app, t);
             }
             Task::none()
         }
@@ -732,7 +754,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if !ck.running() {
                 ck.live.own_wallet = Some(id);
                 ck.live.own_status = None;
-                ck.live.fetched_gas.clear();
+                let t = ck.live.ticket.take();
+                close_ticket(app, t);
                 return check_wallet(app, Slot::Own);
             }
             Task::none()
@@ -740,7 +763,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         Msg::Relay(m) => {
             if !ck.running() {
                 ck.live.relay_mode = m;
-                ck.live.fetched_relay.clear();
+                let t = ck.live.ticket.take();
+                close_ticket(app, t);
             }
             Task::none()
         }
@@ -766,14 +790,16 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             l.gas_wallet = None;
             l.gas_wallet_pass.clear();
             l.gas_status = None;
-            l.fetched_relay.clear();
+            let t = l.ticket.take();
+            close_ticket(app, t);
             app.call(crate::app::Op::CloudKey(COp::Lock), "pw.gas_account.lock", serde_json::json!({}))
         }
         Msg::GasWallet(id) => {
             if !ck.running() {
                 ck.live.gas_wallet = Some(id);
                 ck.live.gas_status = None;
-                ck.live.fetched_relay.clear();
+                let t = ck.live.ticket.take();
+                close_ticket(app, t);
                 return check_wallet(app, Slot::Gas);
             }
             Task::none()
@@ -829,7 +855,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
 
 /// Starts `node <script> <args>` in the project folder with `env`, writes `input` to its stdin and closes it,
 /// and streams its lines back as `Msg::Event(id, ..)`.
-fn spawn(app: &mut App, kind: Kind, script: &str, args: &[String], env: &[(&str, String)], input: String) -> Result<Task<Message>, String> {
+fn spawn(app: &mut App, kind: Kind, script: &str, args: &[String], env: &[(&str, String)], input: String, ticket: Option<String>) -> Result<Task<Message>, String> {
     let ck = &mut app.cloud;
     let root = ck.root.clone().ok_or("the unlinkable_api folder was not found")?;
     let mut cmd = Command::new(node_bin());
@@ -878,7 +904,7 @@ fn spawn(app: &mut App, kind: Kind, script: &str, args: &[String], env: &[(&str,
     }
     ck.next_id += 1;
     let id = ck.next_id;
-    ck.jobs.push(Job { id, kind, child });
+    ck.jobs.push(Job { id, kind, child, ticket });
     Ok(Task::run(rx, move |ev| Message::CloudKey(Msg::Event(id, ev))))
 }
 
@@ -891,7 +917,7 @@ fn start_mock(app: &mut App) -> Task<Message> {
     ck.started = Some(std::time::Instant::now());
     ck.finished = None;
     let prompt = ck.prompt.trim().to_owned();
-    spawn(app, Kind::Mock, MOCK_SCRIPT, &["--demo".into()], &[], prompt).unwrap_or_else(|e| {
+    spawn(app, Kind::Mock, MOCK_SCRIPT, &["--demo".into()], &[], prompt, None).unwrap_or_else(|e| {
         app.cloud.error = Some(e);
         Task::none()
     })
@@ -899,34 +925,45 @@ fn start_mock(app: &mut App) -> Task<Message> {
 
 /// A device.mjs command against this laptop's device folder, with the device secrets in the environment.
 fn device(app: &mut App, kind: Kind, command: &str, mut args: Vec<String>, input: String) -> Task<Message> {
-    // Keys fetched from wallets go to this one child only, then they are gone from memory here. A read-only run
-    // (views) gets no key at all.
-    let (gas, relay) = if kind == Kind::Views {
-        (String::new(), String::new())
-    } else {
-        let fetched_gas = std::mem::take(&mut app.cloud.live.fetched_gas);
-        let fetched_relay = std::mem::take(&mut app.cloud.live.fetched_relay);
+    // The signer ticket for wallet keys goes to this one child only and is closed when it exits; typed keys go to it
+    // as before. A read-only run (views) gets neither.
+    let mut env: Vec<(&str, String)> = Vec::new();
+    let ticket = if kind == Kind::Views { None } else { app.cloud.live.ticket.take() };
+    if kind != Kind::Views {
         let l = &app.cloud.live;
-        let gas = match l.gas_source {
-            KeySource::Wallet => fetched_gas,
-            KeySource::Paste => l.gas_key.trim().to_owned(),
-        };
-        let relay = match l.relay_mode {
-            RelayMode::GasAccount => fetched_relay,
-            RelayMode::OwnKey => l.relay_key.trim().to_owned(),
-        };
-        (gas, relay)
-    };
+        match l.gas_source {
+            KeySource::Wallet => {
+                if let Some(a) = ticket.as_ref().and_then(|t| t.gas.clone()) {
+                    env.push(("GAS_ADDRESS", a));
+                }
+            }
+            KeySource::Paste => env.push(("GAS_KEY", l.gas_key.trim().to_owned())),
+        }
+        match l.relay_mode {
+            RelayMode::GasAccount => {
+                if let Some(a) = ticket.as_ref().and_then(|t| t.relay.clone()) {
+                    env.push(("RELAY_ADDRESS", a));
+                }
+            }
+            RelayMode::OwnKey => env.push(("RELAY_KEY", l.relay_key.trim().to_owned())),
+        }
+        if let Some(t) = &ticket {
+            env.push(("SIGNER_URL", t.url.clone()));
+            env.push(("SIGNER_TOKEN", t.token.clone()));
+        }
+    }
     let l = &app.cloud.live;
     let mut all = vec![command.to_owned(), "--dir".into(), l.info.dir.display().to_string()];
     all.append(&mut args);
-    let mut env = vec![("DEVICE_PASSWORD", l.password.clone()), ("GAS_KEY", gas), ("RELAY_KEY", relay)];
+    env.push(("DEVICE_PASSWORD", l.password.clone()));
     if let Some(tor) = tor_bin() {
         env.push(("TOR_BIN", tor.display().to_string()));
     }
-    match spawn(app, kind, DEVICE_SCRIPT, &all, &env, input) {
+    let token = ticket.as_ref().map(|t| t.token.clone());
+    match spawn(app, kind, DEVICE_SCRIPT, &all, &env, input, token) {
         Ok(t) => t,
         Err(e) => {
+            close_ticket(app, ticket);
             app.cloud.live.error = Some(e);
             Task::none()
         }
@@ -1119,7 +1156,9 @@ fn on_event(app: &mut App, id: u64, kind: Kind, ev: Ev) -> Task<Message> {
         },
         Ev::Err(line) => push_log(ck, line),
         Ev::Exit(code) => {
+            let token = ck.jobs.iter_mut().find(|j| j.id == id).and_then(|j| j.ticket.take());
             ck.jobs.retain(|j| j.id != id);
+            close_ticket(app, token.map(|token| Ticket { token, ..Ticket::default() }));
             return exited(app, kind, code);
         }
     }
@@ -1211,13 +1250,15 @@ fn check_wallet(app: &mut App, slot: Slot) -> Task<Message> {
     app.call(crate::app::Op::CloudKey(COp::Status(slot)), "pw.cloud.status", serde_json::json!({"kind": slot.kind(), "id": id, "chain_id": chain}))
 }
 
-/// The wallet session keys `gas` / `relay` that the next process needs, when they come from wallets and are not in
-/// memory yet: asks the engine for them and runs `then` again once they arrive. None: nothing to fetch.
+/// The signer ticket for the wallet session keys `gas` / `relay` that the next process needs, when they come from
+/// wallets and the ticket in memory does not sign for them yet: asks the engine for one (the keys stay there) and
+/// runs `then` again once it arrives. None: nothing to fetch.
 fn ensure_keys(app: &mut App, gas: bool, relay: bool, then: Msg) -> Option<Task<Message>> {
     let l = &mut app.cloud.live;
-    let want_gas = gas && l.gas_source == KeySource::Wallet && l.fetched_gas.is_empty();
-    let want_relay = relay && l.relay_mode == RelayMode::GasAccount && l.fetched_relay.is_empty();
-    if !want_gas && !want_relay {
+    let want_gas = gas && l.gas_source == KeySource::Wallet;
+    let want_relay = relay && l.relay_mode == RelayMode::GasAccount;
+    let held = l.ticket.as_ref().map_or((false, false), |t| (t.gas.is_some(), t.relay.is_some()));
+    if (!want_gas || held.0) && (!want_relay || held.1) {
         return None;
     }
     if l.key_busy {
@@ -1225,14 +1266,20 @@ fn ensure_keys(app: &mut App, gas: bool, relay: bool, then: Msg) -> Option<Task<
     }
     l.key_busy = true;
     l.error = None;
+    let old = l.ticket.take();
+    close_ticket(app, old);
+    let l = &mut app.cloud.live;
     let mut params = serde_json::json!({});
+    if l.info.chain_id != 0 {
+        params["chain_id"] = serde_json::json!(l.info.chain_id);
+    }
     if want_gas {
         params["gas"] = serde_json::json!({"id": l.own_wallet.clone().unwrap_or_default(), "password": l.own_pass.clone()});
     }
     if want_relay {
         params["relay"] = serde_json::json!({"id": l.gas_wallet.clone().unwrap_or_default(), "password": l.gas_wallet_pass.clone()});
     }
-    Some(app.call(crate::app::Op::CloudKey(COp::Keys(Box::new(then))), "pw.cloud.keys", params))
+    Some(app.call(crate::app::Op::CloudKey(COp::Keys(Box::new(then))), "pw.cloud.signer", params))
 }
 
 pub fn on_reply(app: &mut App, op: COp, r: Result<Value, crate::engine::Failure>) -> Task<Message> {
@@ -1281,13 +1328,18 @@ pub fn on_reply(app: &mut App, op: COp, r: Result<Value, crate::engine::Failure>
         }
         (COp::Keys(then), Ok(v)) => {
             l.key_busy = false;
-            if let Some(k) = v.get("gas_key").and_then(Value::as_str) {
-                l.fetched_gas = k.to_owned();
+            let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+            match (text("url"), text("token")) {
+                (Some(url), Some(token)) => {
+                    l.ticket = Some(Ticket { url, token, gas: text("gas_address"), relay: text("relay_address") });
+                    update(app, *then)
+                }
+                _ => {
+                    l.pending_use = false;
+                    l.error = Some("The engine gave no signer ticket.".into());
+                    Task::none()
+                }
             }
-            if let Some(k) = v.get("relay_key").and_then(Value::as_str) {
-                l.fetched_relay = k.to_owned();
-            }
-            update(app, *then)
         }
         (COp::Keys(_), Err(e)) => {
             l.key_busy = false;
@@ -1641,7 +1693,10 @@ mod gas_wallet_tests {
         l.relay_key = "0x2".into();
         l.mgmt_key = "0x3".into();
         l.own_wallet = Some("w".into());
-        l.forget_secrets();
+        l.ticket = Some(Ticket { url: "http://127.0.0.1:1".into(), token: "t".into(), gas: Some("0xa".into()), relay: None });
+        let unused = l.forget_secrets();
+        assert_eq!(unused.map(|t| t.token), Some("t".to_owned()), "the unused ticket comes back, to be closed in the engine");
+        assert!(l.ticket.is_none());
         assert!(!l.has_secrets(false, false));
         assert!([&l.own_pass, &l.gas_acct_pass, &l.gas_wallet_pass, &l.gas_key, &l.relay_key, &l.mgmt_key].iter().all(|s| s.is_empty()));
         assert!(l.own_wallet.is_none());

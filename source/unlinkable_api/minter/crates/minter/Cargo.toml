@@ -9,6 +9,7 @@ description = "Real two-party Iceberg minter daemon and CLI (milestone M5, spec 
 [dependencies]
 alloy = { workspace = true }
 anyhow = { workspace = true }
+async-trait = "0.1"
 attestation = { path = "../attestation" }
 chain = { path = "../chain" }
 clap = { workspace = true }

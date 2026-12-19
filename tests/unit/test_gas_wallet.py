@@ -76,31 +76,44 @@ def test_unlock_refuses_wrong_password_and_own_account(eng, setup):  # noqa: F81
 
 
 def test_keys_need_the_unlock(eng, setup):  # noqa: F811
-    out = call(eng, "pw.cloud.keys", relay={"id": setup["gas1"], "password": PASSWORD})
+    out = call(eng, "pw.cloud.signer", relay={"id": setup["gas1"], "password": PASSWORD})
     assert "Unlock the gas account" in out["error"]["message"]
     call(eng, "pw.gas_account.unlock", address=setup["gas"], password=ACCOUNT_PASSWORD)
     call(eng, "pw.gas_account.lock")
-    out = call(eng, "pw.cloud.keys", relay={"id": setup["gas1"], "password": PASSWORD})
+    out = call(eng, "pw.cloud.signer", relay={"id": setup["gas1"], "password": PASSWORD})
     assert "Unlock the gas account" in out["error"]["message"]
 
 
 def test_status_and_both_keys(eng, setup):  # noqa: F811
-    from eth_account import Account
     w = call(eng, "pw.gas_account.unlock", address=setup["gas"], password=ACCOUNT_PASSWORD)
     st = call(eng, "pw.cloud.status", kind="gas", id=setup["gas1"], chain_id=11155111)
     assert st["low"] is True and st["balance_eth"] and st["session_address"] == w["gas_wallets"][0]["session_address"]
     assert "chain 11155111" in call(eng, "pw.cloud.status", kind="own", id=setup["mine"], chain_id=1)["note"]
-    out = call(eng, "pw.cloud.keys", gas={"id": setup["mine"], "password": PASSWORD},
+    out = call(eng, "pw.cloud.signer", gas={"id": setup["mine"], "password": PASSWORD},
                relay={"id": setup["gas1"], "password": PASSWORD})
-    assert Account.from_key(out["relay_key"]).address == st["session_address"]
-    assert Account.from_key(out["gas_key"]).address == w["own"][0]["session_address"]
+    assert "gas_key" not in out and "relay_key" not in out                    # no key leaves the engine
+    assert not any(isinstance(v, str) and len(v) >= 64 and all(c in "0123456789abcdefx" for c in v.lower())
+                   for v in out.values())
+    assert out["relay_address"] == st["session_address"]
+    assert out["gas_address"] == w["own"][0]["session_address"]
+    assert out["url"].startswith("http://127.0.0.1:") and len(out["token"]) == 43
+    # the ticket signs as both wallets, then ends
+    tx = {"chainId": CHAIN, "nonce": 0, "gasPrice": 10**9, "gas": 21000, "to": setup["me"], "value": 1, "data": b""}
+    from tests.unit.test_cloud_signer import post, unsigned_legacy, recover
+    for slot in ("gas", "relay"):
+        code, body = post(out["url"], out["token"], {"account": slot, "tx": unsigned_legacy(tx)})
+        assert code == 200 and recover(tx, body) == out[f"{slot}_address"]
+    closed = call(eng, "pw.cloud.signer_close", token=out["token"])
+    assert closed["closed"] is True and closed["signed"] == 2
+    assert post(out["url"], out["token"], {"account": "gas", "tx": unsigned_legacy(tx)})[0] == 401
+    assert call(eng, "pw.cloud.signer_close", token=out["token"])["closed"] is False
 
 
 def test_wallets_cross_slots_are_refused(eng, setup):  # noqa: F811
     call(eng, "pw.gas_account.unlock", address=setup["gas"], password=ACCOUNT_PASSWORD)
-    out = call(eng, "pw.cloud.keys", relay={"id": setup["mine"], "password": PASSWORD})
+    out = call(eng, "pw.cloud.signer", relay={"id": setup["mine"], "password": PASSWORD})
     assert "Gas's wallets" in out["error"]["message"]                         # my wallet cannot send requests
-    out = call(eng, "pw.cloud.keys", gas={"id": setup["gas1"], "password": PASSWORD})
+    out = call(eng, "pw.cloud.signer", gas={"id": setup["gas1"], "password": PASSWORD})
     assert "your own wallets" in out["error"]["message"]                      # nor can the gas account deposit
 
 
@@ -120,7 +133,7 @@ def test_gas_wallet_owned_by_me_is_refused(eng, setup):  # noqa: F811
 def test_wrong_wallet_password_and_idle_lock(eng, setup, monkeypatch):  # noqa: F811
     from iceberg_engine import payments
     call(eng, "pw.gas_account.unlock", address=setup["gas"], password=ACCOUNT_PASSWORD)
-    out = call(eng, "pw.cloud.keys", relay={"id": setup["gas1"], "password": "wrong password!"})
+    out = call(eng, "pw.cloud.signer", relay={"id": setup["gas1"], "password": "wrong password!"})
     assert out["error"]["code"] == "bad_password"
     monkeypatch.setattr(payments, "GAS_ACCOUNT_IDLE_S", -1)
     assert call(eng, "pw.cloud.wallets")["gas_account"] is None

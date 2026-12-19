@@ -50,13 +50,14 @@ PUBLIC = frozenset({
     "pw.phone.begin", "pw.phone.wait", "pw.phone.cancel",   # unlock a phone wallet (before login, or to renew it)
     # Verified RPC demo (vrpc.py, a separate section like the cloud key page): status, its own handler, no-key checks
     "vrpc.status", "vrpc.start", "vrpc.stop", "vrpc.read", "vrpc.review",
+    "pw.cloud.signer_close",   # ends a device process's signer ticket (needs its token; also after logout)
 })
 SESSION = frozenset({
     "run", "run.stop", "samples", "history.list", "history.get", "history.traces",
     "rules.list", "rules.preview", "rules.propose", "rules.confirm", "rules.reject",
     "pw.approve", "pw.retry", "pw.decline", "pw.dismiss", "pw.freeze", "pw.nft_preview", "pw.book.add", "pw.book.remove", "pw.chain.details",
     "pw.payments.chain", "pw.private.status", "pw.private.receive", "pw.cloud.wallets",
-    "pw.cloud.status", "pw.cloud.keys", "pw.gas_account.unlock", "pw.gas_account.lock",
+    "pw.cloud.status", "pw.cloud.signer", "pw.gas_account.unlock", "pw.gas_account.lock",
     "gmail.status", "gmail.mock", "gmail.connect", "gmail.disconnect", "gmail.import_credentials",
     *(_VRPC_LOGGED_IN := (   # Verified RPC demo: its anchor, renewal task and own demo key (not a wallet)
         "vrpc.anchor.endpoints", "vrpc.anchor.authorize", "vrpc.renewal.status", "vrpc.renewal.install",

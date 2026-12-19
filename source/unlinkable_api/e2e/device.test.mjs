@@ -14,10 +14,10 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { Transaction } from '../member/node_modules/ethers/lib.esm/index.js';
+import { SigningKey, Transaction, keccak256 } from '../member/node_modules/ethers/lib.esm/index.js';
 
 process.env.DEVICE_MJS_IMPORT = '1';
-const { sealKeys, openKeys, listenHost, decodePoolLog, addressOf, signTx, chainEnv, isLocalHost, reachableProxy } = await import('./device.mjs');
+const { sealKeys, openKeys, listenHost, decodePoolLog, addressOf, signTx, chainEnv, isLocalHost, reachableProxy, account, signFor, publicEnv, soloEnv } = await import('./device.mjs');
 
 test('solo keys are sealed: no key in the file, the password opens them', () => {
   const sealed = sealKeys(KEYS, PASSWORD);
@@ -108,4 +108,39 @@ test('every cast or forge call that names an RPC carries the circuit environment
     assert.match(line, /extraEnv/, line.trim());
   }
   assert.match(source, /extraEnv: \{\s*\.\.\.deployEnv,/, 'the pool deploy (forge) goes through the deployer circuit');
+});
+
+test('without a raw key, the account is the engine\'s: its address, and the engine signs', () => {
+  const env = { SIGNER_URL: 'http://127.0.0.1:1', SIGNER_TOKEN: 't', GAS_ADDRESS: ANVIL_ADDRESS.toLowerCase() };
+  const gas = account('gas', env);
+  assert.deepEqual(gas, { name: 'gas', key: null, address: ANVIL_ADDRESS });
+  assert.equal(account('gas', { ...env, GAS_KEY: KEYS[0] }).key, KEYS[0], 'a raw key, when set, is used instead');
+  assert.throws(() => account('relay', env), /RELAY_KEY is not set/);
+  assert.throws(() => account('gas', { GAS_ADDRESS: ANVIL_ADDRESS }), /GAS_KEY is not set/, 'no ticket: no engine account');
+  // The engine is sent the unsigned transaction and answers with a signature; the result must recover to the account.
+  const sent = [];
+  const engine = (name, unsigned) => {
+    sent.push([name, unsigned]);
+    const sig = new SigningKey(ANVIL_KEY).sign(keccak256(unsigned));
+    return { r: sig.r, s: sig.s, y_parity: sig.yParity };
+  };
+  const fields = { chainId: 31337n, nonce: 1, gasPrice: 2n, gasLimit: 21_000n, to: ANVIL_ADDRESS, value: 5n };
+  const remote = signFor(gas, fields, engine);
+  assert.deepEqual(remote, signTx(ANVIL_KEY, fields));
+  assert.equal(sent[0][0], 'gas');
+  assert.equal(sent[0][1], Transaction.from({ type: 0, ...fields, data: '0x' }).unsignedSerialized);
+  const other = { name: 'gas', key: null, address: '0x' + '11'.repeat(20) };
+  assert.throws(() => signFor(other, fields, engine), /the engine signed as/);
+});
+
+test('cast, forge, the dealer and Tor get no secret from the environment', () => {
+  const env = publicEnv({ PATH: 'p', GAS_KEY: 'k', RELAY_KEY: 'r', SIGNER_TOKEN: 't', DEVICE_PASSWORD: 'd', SIGNER_URL: 'u', GAS_ADDRESS: 'a' });
+  assert.deepEqual(env, { PATH: 'p', SIGNER_URL: 'u', GAS_ADDRESS: 'a' });
+});
+
+test('solo devices 1 and 2 sign with their own key, without device 0\'s ticket or relay', () => {
+  const env = { PATH: 'p', DEVICE_PASSWORD: 'd', SIGNER_URL: 'u', SIGNER_TOKEN: 't', GAS_ADDRESS: 'a', RELAY_ADDRESS: 'r' };
+  const keys = [{ key: null }, { key: KEYS[0] }, { key: KEYS[1] }];
+  assert.deepEqual(soloEnv(keys, 0, env), env);
+  assert.deepEqual(soloEnv(keys, 2, env), { PATH: 'p', DEVICE_PASSWORD: 'd', GAS_KEY: KEYS[1] });
 });

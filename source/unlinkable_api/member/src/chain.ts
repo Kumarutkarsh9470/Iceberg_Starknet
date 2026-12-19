@@ -69,7 +69,7 @@ import {
   isError,
   keccak256,
 } from 'ethers';
-import type { Result, TransactionReceipt, TransactionRequest, Wallet } from 'ethers';
+import type { AbstractSigner, Result, TransactionReceipt, TransactionRequest } from 'ethers';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { FIELD_MODULUS } from '@iceberg/circuits';
 
@@ -195,7 +195,7 @@ function isNonceClash(error: unknown): boolean {
 /// relay wallet is shared, so a nonce clash is retried with backoff. A revert
 /// fails at once.
 export async function sendWithRetry(
-  signer: Wallet,
+  signer: AbstractSigner,
   transaction: TransactionRequest,
 ): Promise<TransactionReceipt> {
   let lastError: unknown;

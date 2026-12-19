@@ -17,8 +17,9 @@ the one open *flow*, outside the run lock, so other ops keep working while the h
     pw.book.add {name, address} / pw.book.remove {name}: edit the active wallet's own address book
                 (<profile folder>/contacts.json; local file, no RPC, no login needed: like the file itself)
     pw.cloud.wallets / pw.gas_account.unlock {address, password} / pw.gas_account.lock / pw.cloud.status
-                {kind, id, chain_id?} / pw.cloud.keys {gas?, relay?}: the cloud key page's two keys, session keys of
-                a wallet of this account (gas key) and of another, unlocked account (request sender). See below.
+                {kind, id, chain_id?} / pw.cloud.signer {gas?, relay?, chain_id?} / pw.cloud.signer_close {token}:
+                the cloud key page's two keys, session keys of a wallet of this account (gas key) and of another,
+                unlocked account (request sender), which sign in the engine for one device process. See below.
 
 The password is never stored, logged, put in graph state, the resume value, the run record or an event. The
 request log the frontend keeps shows `"password": "<hidden>"` (see view::trace)."""
@@ -960,7 +961,8 @@ def on_profile_change() -> None:
 # The gas account's files are sealed for it (at_rest). Its password unlocks them for this page only: its data key is
 # held here (not at_rest.unlock, so the rest of the app still sees only the logged-in account) until it is locked,
 # the user logs out or switches wallets, or GAS_ACCOUNT_IDLE_S passes. Each key is decrypted with its wallet's
-# password right before the device process that needs it starts, and handed to the UI for that process only.
+# password right before the device process that needs it starts, and stays in the engine: the process gets a signer
+# ticket (cloud_signer.py) that ends when it exits. No key is handed to the UI.
 
 
 class _GasAccount:
@@ -1108,10 +1110,15 @@ def op_cloud_status(params: dict, event) -> dict:
     return out
 
 
-def op_cloud_keys(params: dict, event) -> dict:
-    """{gas?: {id, password}, relay?: {id, password}} -> {gas_key?, relay_key?}: the session keys (hex) for one
-    device process. The gas key from this account's wallet, the relay key from the unlocked gas account's."""
-    out = {}
+def op_cloud_signer(params: dict, event) -> dict:
+    """{gas?: {id, password}, relay?: {id, password}, chain_id?} -> {url, token, gas_address?, relay_address?,
+    expires_in}: a signer ticket for one device process (cloud_signer.py). The gas key from this account's wallet,
+    the relay key from the unlocked gas account's. The keys stay in the engine; the process gets the token."""
+    from . import cloud_signer
+    chain = params.get("chain_id")
+    if chain is not None and (not isinstance(chain, int) or isinstance(chain, bool) or chain <= 0):
+        raise EngineError("bad_request", "chain_id must be a positive integer")
+    keys = {}
     picked = {}
     for slot, kind in (("gas", "own"), ("relay", "gas")):
         req = params.get(slot)
@@ -1122,13 +1129,34 @@ def op_cloud_keys(params: dict, event) -> dict:
         picked[slot] = _pick(kind, _str(req, "id", max_len=MAX_NAME_CHARS))
     if "gas" in picked and "relay" in picked and picked["gas"]["session_address"].lower() == picked["relay"]["session_address"].lower():
         raise EngineError("refused", "The gas key and the request sender must be different wallets.")
+    if not picked:
+        raise EngineError("bad_request", "name the gas and/or relay wallet")
+    try:
+        for slot, w in picked.items():
+            password = _password(params[slot])
+            keys[slot] = _decrypt_session(w["id"], password)
+            password = None  # noqa: F841
+        try:
+            ticket = cloud_signer.SIGNER.open(keys, chain)
+        except cloud_signer.Refused as e:
+            raise EngineError("refused", str(e)) from None
+    finally:
+        keys.clear()
     for slot, w in picked.items():
-        password = _password(params[slot])
-        key = _decrypt_session(w["id"], password)
-        password = None  # noqa: F841
-        out[f"{slot}_key"] = "0x" + bytes(key).hex()
-        del key
+        if ticket["addresses"][slot].lower() != w["session_address"].lower():   # the keystore and wallet.json disagree
+            cloud_signer.SIGNER.close(ticket["token"])
+            raise EngineError("refused", f"The {slot} wallet's session key does not match its address.")
+    out = {"url": ticket["url"], "token": ticket["token"], "expires_in": ticket["expires_in"]}
+    for slot, address in ticket["addresses"].items():
+        out[f"{slot}_address"] = address
     return out
+
+
+def op_cloud_signer_close(params: dict, event) -> dict:
+    """{token} -> {closed, signed?, sent_wei?}: ends a signer ticket (its device process exited)."""
+    from . import cloud_signer
+    done = cloud_signer.SIGNER.close(_str(params, "token", max_len=64))
+    return {"closed": done is not None, **(done or {})}
 
 
 # ---- account home: each wallet at a glance -------------------------------------------------------------------------
@@ -1259,7 +1287,8 @@ OPS = {
     "pw.book.remove": op_book_remove,
     "pw.cloud.wallets": op_cloud_wallets,
     "pw.cloud.status": op_cloud_status,
-    "pw.cloud.keys": op_cloud_keys,
+    "pw.cloud.signer": op_cloud_signer,
+    "pw.cloud.signer_close": op_cloud_signer_close,
     "pw.gas_account.unlock": op_gas_account_unlock,
     "pw.gas_account.lock": op_gas_account_lock,
 }

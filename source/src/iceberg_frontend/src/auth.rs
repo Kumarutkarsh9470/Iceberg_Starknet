@@ -697,7 +697,8 @@ pub fn apply(app: &mut App, v: Value) -> Task<Message> {
     }
     if old_acct != new_acct || app.auth.role() != before || id(&app.auth) != old_id {
         // Logout, another account or another wallet: the cloud key page's typed passwords and keys are dropped.
-        app.cloud.live.forget_secrets();
+        let unused = app.cloud.live.forget_secrets();
+        crate::cloudkey::close_ticket(app, unused);
     }
     if app.auth.role() == before && id(&app.auth) == old_id {
         if old_acct != new_acct {

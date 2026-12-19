@@ -27,6 +27,9 @@ const STATE_MINTED = 2n;
 const ENV_PASSWORD = 'MEMBER_STORE_PASSWORD';
 const ENV_RELAY_KEY = 'RELAY_KEY';
 const ENV_DEPOSITOR_KEY = 'DEPOSITOR_KEY';
+/// Without a raw key: the account's address, and the iceberg engine signs for it (SIGNER_URL, SIGNER_TOKEN).
+const ENV_RELAY_ADDRESS = 'RELAY_ADDRESS';
+const ENV_DEPOSITOR_ADDRESS = 'DEPOSITOR_ADDRESS';
 /// Model `ask` uses when --model is not given (OpenRouter model id).
 const DEFAULT_ASK_MODEL = 'openai/gpt-4o-mini';
 /// Longest prompt `ask` reads from stdin. `ask --json` carries a whole planner call (system prompt, input
@@ -54,12 +57,12 @@ options
   --openrouter-host <host>  default ${DEFAULT_OPENROUTER_HOST}
   --extra-root-ca <pem>     one more trusted root, for a local mock
 
-The wallet password comes from ${ENV_PASSWORD} or a prompt.`;
+The wallet password comes from ${ENV_PASSWORD} or a prompt. Instead of ${ENV_DEPOSITOR_KEY} / ${ENV_RELAY_KEY}, the
+iceberg engine can sign: ${ENV_DEPOSITOR_ADDRESS} / ${ENV_RELAY_ADDRESS} with SIGNER_URL and SIGNER_TOKEN.`;
 
 import { parseArgs } from 'node:util';
 import {
   Contract,
-  Wallet as Signer,
   formatUnits,
   getAddress,
   getBytes,
@@ -93,6 +96,7 @@ import { SHARE_INDICES, combineShares, newDeliveryKeypair, openShare } from './d
 import { extractApiKey, parseHttpResponse } from './http.ts';
 import { ask } from './ask.ts';
 import { checkKey } from './keycheck.ts';
+import { accountSigner } from './signer.ts';
 import { loadWallet, saveWallet, walletExists } from './store.ts';
 import type { SessionRecord, Wallet } from './store.ts';
 import { applyClosures, collectDeliveries, noteStates, syncChain } from './sync.ts';
@@ -131,11 +135,8 @@ function required(name: keyof typeof values): string {
   return value;
 }
 
-function requiredEnv(name: string): string {
-  const value = process.env[name];
-  if (!value) throw new Error(`environment variable ${name} is not set`);
-  return value;
-}
+const depositorSigner = () => accountSigner(ENV_DEPOSITOR_KEY, ENV_DEPOSITOR_ADDRESS, 'gas');
+const relaySigner = () => accountSigner(ENV_RELAY_KEY, ENV_RELAY_ADDRESS, 'relay');
 
 function parseUsd(text: string): bigint {
   const amount = parseUnits(text, USD_DECIMALS);
@@ -349,7 +350,7 @@ async function deposit(): Promise<void> {
   const { wallet } = opened;
   // The deposit is public by design (spec 10.1): it connects directly.
   const provider = makeProvider(wallet.config.rpcUrl, null);
-  const signer = new Signer(requiredEnv(ENV_DEPOSITOR_KEY), provider);
+  const signer = depositorSigner().connect(provider);
   const pool = new Contract(wallet.config.pool, POOL_ABI, provider);
   const token = new Contract(await pool.token(), TOKEN_ABI, provider);
 
@@ -359,7 +360,7 @@ async function deposit(): Promise<void> {
   wallet.notes.push(note);
   save(opened);
   try {
-    if ((await token.allowance(signer.address, wallet.config.pool)) < amount) {
+    if ((await token.allowance(await signer.getAddress(), wallet.config.pool)) < amount) {
       await sendWithRetry(signer, await token.approve.populateTransaction(wallet.config.pool, amount));
     }
     const keyHash = await noteKeyHash(secret);
@@ -385,7 +386,7 @@ async function deposit(): Promise<void> {
 
 async function request(): Promise<void> {
   const cap = parseUsd(required('cap'));
-  const relayKey = requiredEnv(ENV_RELAY_KEY);
+  const relay = relaySigner();
   const opened = await openWallet();
   const { wallet } = opened;
   const provider = makeProvider(wallet.config.rpcUrl, await torAgent('rpc'));
@@ -435,7 +436,7 @@ async function request(): Promise<void> {
   const pool = new Contract(wallet.config.pool, POOL_ABI, provider);
   try {
     const receipt = await sendWithRetry(
-      new Signer(relayKey, provider),
+      relay.connect(provider),
       await pool.requestSession.populateTransaction(
         proof,
         publicSignals.root,
@@ -493,7 +494,7 @@ async function notes(): Promise<void> {
 async function withdraw(): Promise<void> {
   required('note');
   const recipient = getAddress(required('to'));
-  const relayKey = requiredEnv(ENV_RELAY_KEY);
+  const relay = relaySigner();
   const opened = await openWallet();
   const { wallet } = opened;
   const provider = makeProvider(wallet.config.rpcUrl, await torAgent('rpc'));
@@ -526,7 +527,7 @@ async function withdraw(): Promise<void> {
   const pool = new Contract(wallet.config.pool, POOL_ABI, provider);
   try {
     await sendWithRetry(
-      new Signer(relayKey, provider),
+      relay.connect(provider),
       await pool.withdraw.populateTransaction(
         proof,
         publicSignals.root,
@@ -548,7 +549,7 @@ async function withdraw(): Promise<void> {
 
 async function reclaim(): Promise<void> {
   const sessionId = required('session').toLowerCase();
-  const relayKey = requiredEnv(ENV_RELAY_KEY);
+  const relay = relaySigner();
   const opened = await openWallet();
   const { wallet } = opened;
   if (!wallet.sessions.some((session) => session.sessionId === sessionId)) {
@@ -562,7 +563,7 @@ async function reclaim(): Promise<void> {
   if (state === STATE_REQUESTED) transaction = await pool.cancel.populateTransaction(sessionId);
   else if (state === STATE_MINTED) transaction = await pool.settleTimeout.populateTransaction(sessionId);
   else throw new Error('the session is already closed');
-  await sendWithRetry(new Signer(relayKey, provider), transaction);
+  await sendWithRetry(relay.connect(provider), transaction);
   await refresh(opened, provider);
   log(`session ${sessionId} closed; run notes to see the refund`);
 }
