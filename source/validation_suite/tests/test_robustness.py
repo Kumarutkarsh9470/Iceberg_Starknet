@@ -70,8 +70,11 @@ def test_entry_point_fails_closed_on_a_broken_envelope():
 
 
 def test_evaluation_is_deterministic():
+    from access_layer.clarification_handling import thread
     for case in CASES[::7]:
+        thread.CONSUMED.clear()
         a = evaluate(envelope(case), state_for(case))
+        thread.CONSUMED.clear()   # the same conversation again, not its answers replayed (P0-5 answered-question store)
         b = evaluate(envelope(case), state_for(case))
         assert (a["verdict"], a["reason_codes"], a["digest"]) == (b["verdict"], b["reason_codes"], b["digest"])
 

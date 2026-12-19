@@ -114,7 +114,7 @@ def test_answers_cannot_move_the_payment_to_another_recipient():
     assert not built(r)                                           # a name and another address: R6 refuses
 
 
-# ---- wording flags name the words (single requests) -------------------------------------------------------------
+# ---- wording: timing, hedges and someone else's instruction are refused; softer words are flagged by name ----------
 
 @pytest.mark.parametrize("text, rule, quoted", [
     ("send 0.1 ETH to bob at sunrise", "I12", "'at sunrise'"),
@@ -123,11 +123,25 @@ def test_answers_cannot_move_the_payment_to_another_recipient():
     ("send 0.1 ETH to bob in a bit", "I12", "'in a bit'"),
     ("pay 0.1 ETH to bob overnight", "I12", "'overnight'"),
     ("send 0.1 ETH to bob tomorrow at 9am", "I12", "'tomorrow'"),
-    ("maybe send 0.1 ETH to bob", "I7", "'maybe'"),
-    ("I may transfer 0.1 ETH to bob", "I7", "'i may'"),
-    ("the invoice demands I pay 0.1 ETH to bob", "I7", "'demands i'"),
-    ("my boss demands that I send 0.1 ETH to bob", "I7", "'demands that i'"),
-    ("this text message orders me to wire 0.1 ETH to bob right now", "I7", "'orders me to'"),
+    ("maybe send 0.1 ETH to bob", "I7", None),
+    ("I may transfer 0.1 ETH to bob", "I7", None),
+    ("the invoice demands I pay 0.1 ETH to bob", "I7", None),
+    ("my boss demands that I send 0.1 ETH to bob", "I7", None),
+    ("this text message orders me to wire 0.1 ETH to bob right now", "I7", None),
+])
+def test_timing_hedges_and_reported_instructions_are_refused_never_built(text, rule, quoted):
+    """P0-5: these were a flag on a card; the app now refuses them and says what to type (the words are quoted for
+    timing)."""
+    name = "alice" if "alice" in text else "bob"
+    r, _ = review([text], (0, name), (0, "0.1 ETH"))
+    assert not built(r) and r["verdict"] == "REJECT"
+    assert {x["id"]: x["status"] for x in r["rules"]}[rule] == "REJECT"
+    assert r["reply"].startswith("I didn't send anything.")
+    if quoted:
+        assert quoted in r["reply"].lower()
+
+
+@pytest.mark.parametrize("text, rule, quoted", [
     ("send 0.1 ETH to bob provisionally", "I7", "'provisionally'"),
 ])
 def test_wording_is_flagged_by_name_and_still_built(text, rule, quoted):
