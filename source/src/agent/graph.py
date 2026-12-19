@@ -57,16 +57,24 @@ class State(TypedDict, total=False):
     pw_result: dict | None
     # per-node milliseconds (core.stage_timing.timed), persisted by agent.runlog
     stage_timings: dict
+    # request-scoped tool capabilities, issued from the typed words before planning (security.capabilities)
+    capabilities: Any
 
 
 # Modules whose dataclasses/enums may appear in checkpointed state (PolicyWallet mode). LangGraph's msgpack
 # serializer only restores allow-listed classes. Checkpoints stay in process memory.
 _STATE_MODULES = (
     "core.labels", "core.types", "core.segments", "executor.models", "executor.check",
-    "security.models", "security.guard", "security.prompt_guard", "llm.planner", "approval.models",
+    "security.models", "security.guard", "security.capabilities", "security.prompt_guard", "llm.planner", "approval.models",
     "bridge.connector", "bridge.node", "agent.wallet_stub",
     "verify.checks", "verify.effects", "verify.issues", "verify.trace",
 )
+
+
+def _grant_node(state: State) -> dict:
+    """Issue this request's tool capabilities from the typed words, before the planner runs (roadmap 2.3)."""
+    from security import capabilities
+    return {"capabilities": capabilities.issue(state["sanitized"].segments)}
 
 
 def _stub(name: str):
@@ -122,7 +130,9 @@ def build_graph(
     g.add_edge(START, "sanitize")
     g.add_conditional_edges("sanitize", route_after_sanitize, ["injection_guard", "respond"])
     g.add_edge("injection_guard", "prompt_guard")
-    g.add_edge("prompt_guard", "pllm_plan")
+    g.add_node("capabilities", timed("capabilities", _grant_node))
+    g.add_edge("prompt_guard", "capabilities")
+    g.add_edge("capabilities", "pllm_plan")
     g.add_conditional_edges("pllm_plan", route_after_pllm, ["verify_plan", "policy", "respond"])
     g.add_conditional_edges("verify_plan", route_after_verify, ["interpret", "respond"])
     checkpointer = None

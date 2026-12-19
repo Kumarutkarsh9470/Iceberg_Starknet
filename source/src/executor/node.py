@@ -63,6 +63,22 @@ def with_spend_rules(rules: "CedarConnector", base: PolicyCheck = _check_fn) -> 
     return check_fn
 
 
+def with_capabilities(base: PolicyCheck, grant, segments) -> PolicyCheck:
+    """Every call must be covered by the request's grant (security.capabilities), issued from the typed words before
+    planning. A state without one (a caller that skipped the graph's grant node) gets the same grant here: it is a
+    function of the typed words alone, so the planner cannot change it either way."""
+    from security import capabilities
+    if grant is None:
+        grant = capabilities.issue(segments)
+
+    def check_fn(fn: str, args: Mapping[str, Labeled], guard: frozenset[Label]) -> Decision:
+        refused = capabilities.refusal(grant, fn, segments)
+        if refused:
+            return Denied_(*refused)
+        return base(fn, args, guard)
+    return check_fn
+
+
 def via_signer(rules: "CedarConnector", wallet) -> Callable[[Address, Wei], str]:
     """Mandatory gateway: send_transaction always goes through TransactionSecurityModule."""
     def send(to: Address, amount: Wei) -> str:
@@ -184,6 +200,7 @@ def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn
         policy_mode = getattr(wallet, "policy_wallet", False)
         check_fn = with_spend_rules(rules, partial(_check_fn, approval=True) if policy_mode else _check_fn)
         segments = state["sanitized"].segments
+        check_fn = with_capabilities(check_fn, state.get("capabilities"), segments)
         plan = state["pllm"].plan
         fee = getattr(state.get("verify"), "fee_guard", None) if policy_mode else None
         if fee is not None:
