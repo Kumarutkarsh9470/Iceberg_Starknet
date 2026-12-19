@@ -36,6 +36,12 @@ class Wire:
         return replies if isinstance(message, list) else replies[0]
 
 
+@pytest.fixture(autouse=True)
+def _no_remembered_endpoints(monkeypatch):
+    """Which endpoints have no leases is remembered per process; each test starts without that memory."""
+    monkeypatch.setattr(rpc, "_NO_LEASES", set())
+
+
 @pytest.fixture
 def wire(monkeypatch):
     w = Wire()
@@ -87,6 +93,23 @@ def test_without_a_usable_lease_reads_go_as_before(monkeypatch, lease):
         assert got is None
         r.balance(WALLET)
     assert w.sent[1:] == [("eth_getBalance", [WALLET, "latest"])]
+
+
+def test_a_local_node_without_leases_is_asked_once(monkeypatch):
+    """A plain local node (anvil) answers "method not found": it is not probed again on every operation."""
+    w = Wire(lease=None)
+    monkeypatch.setattr(rpc.Rpc, "_post", lambda self, message: w.post(self, message))
+    for _ in range(3):
+        with rpc.Rpc(LOCAL).pinned() as got:
+            assert got is None
+    assert [m for m, _ in w.sent] == ["crawler_leaseSnapshot"]
+    # a malformed lease is not remembered: the handler may answer properly next time
+    w2 = Wire(lease={"lease": "short", "blockNumber": "0x10", "blockHash": BLOCK_HASH})
+    monkeypatch.setattr(rpc.Rpc, "_post", lambda self, message: w2.post(self, message))
+    for _ in range(2):
+        with rpc.Rpc(LOCAL + "/other").pinned():
+            pass
+    assert [m for m, _ in w2.sent] == ["crawler_leaseSnapshot"] * 2
 
 
 def test_a_remote_rpc_is_never_asked_for_a_lease(wire):

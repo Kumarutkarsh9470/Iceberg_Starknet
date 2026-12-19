@@ -167,7 +167,11 @@ def test_prepare_signs_nothing_then_password_sends(setup):
 
 def test_one_payment_uses_six_http_requests(setup, monkeypatch):
     """Public RPCs rate-limit per HTTP request: status 1, prepare 2 (checks, tx inputs), approve 3 (paused, send,
-    receipt: one read when the block is already there, else one every RECEIPT_WAIT_POLL_S up to RECEIPT_WAIT_S)."""
+    receipt: one read when the block is already there, else one every RECEIPT_WAIT_POLL_S up to RECEIPT_WAIT_S).
+    This anvil is a loopback endpoint, so the first operation also asks once for a snapshot lease (RPC spec 3.1):
+    anvil has none, and the client does not ask that endpoint again."""
+    from policy_wallet import rpc as rpc_mod
+    monkeypatch.setattr(rpc_mod, "_NO_LEASES", set())
     rpc = setup["rpc"]
     signer = make_signer(rpc)
     posts = []
@@ -176,11 +180,13 @@ def test_one_payment_uses_six_http_requests(setup, monkeypatch):
     signer.status()
     assert len(posts) == 1
     prepared = signer.prepare_send(BOB, 10 ** 15)
-    assert len(posts) == 3
+    assert len(posts) == 4 and posts[1]["method"] == "crawler_leaseSnapshot"      # the one probe
     assert approve(signer, prepared).status == "sent"
-    assert len(posts) == 6 and posts[5]["method"] == "eth_getTransactionReceipt"
-    assert [m["method"] for m in posts[2]] == ["eth_estimateGas", "eth_getBlockByNumber",
+    assert len(posts) == 7 and posts[6]["method"] == "eth_getTransactionReceipt"
+    assert [m["method"] for m in posts[3]] == ["eth_estimateGas", "eth_getBlockByNumber",
                                                "eth_maxPriorityFeePerGas", "eth_getTransactionCount"]
+    signer.prepare_send(BOB, 10 ** 15)
+    assert len(posts) == 9 and "crawler_leaseSnapshot" not in str(posts[7:])     # not probed again
 
 
 def test_empty_password_declines_and_nothing_moves(setup):
@@ -491,8 +497,9 @@ def test_account_prepares_graph_pauses_and_password_signs(setup):
     ledger = []
     connector = SimpleNamespace(security_module=SimpleNamespace(
         ledger=SimpleNamespace(record=lambda ts, amount: ledger.append(amount)),
-        # sign-time Cedar re-check (S67-V02): an empty rulebook allows the send
-        engine=SimpleNamespace(chain_id=31337),
+        # sign-time Cedar re-check (S67-V02): an empty rulebook allows the send. The policy version (P0-3) reads
+        # the committed rules, their version and the address book, as the real security engine has them.
+        engine=SimpleNamespace(chain_id=31337, version=1, rules=[], contacts={}),
         check_send=lambda to, amount, chain_id=None: (SimpleNamespace(allowed=True), "")))
     g = StateGraph(State)
     g.add_node("sanitize", lambda s: {})

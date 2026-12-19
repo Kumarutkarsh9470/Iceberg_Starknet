@@ -79,6 +79,9 @@ def record_requests(sink: list):
 
 # One operation's reads at one block (RPC spec 3.1): (handler URL, block number, block hash) while Rpc.pinned() is
 # active, else None. A context variable for the same reason as _recorder.
+# Loopback endpoints that answered crawler_leaseSnapshot with "method not found" (a plain node such as anvil, not
+# the RPC Handler): not asked again, so each operation does not spend a request on the probe.
+_NO_LEASES: set[str] = set()
 _pin: contextvars.ContextVar[tuple[str, int, str] | None] = contextvars.ContextVar("iceberg_rpc_pin", default=None)
 # Where each state method's block selector goes. EIP-1898 methods are pinned by hash (with requireCanonical, so a
 # block that left the chain is refused, never answered); eth_estimateGas and eth_createAccessList by number, the
@@ -87,6 +90,7 @@ _PIN_BY_HASH = {"eth_getBalance": 1, "eth_getTransactionCount": 1, "eth_getCode"
                 "eth_getStorageAt": 2}
 _PIN_BY_NUMBER = {"eth_estimateGas": 1, "eth_createAccessList": 1}
 SNAPSHOT_LEASE_S = 30
+METHOD_NOT_FOUND = -32601           # JSON-RPC "method not found": the endpoint has no such method
 
 
 def _pinned_params(url: str, method: str, params):
@@ -191,9 +195,11 @@ def _notify(host: str, wait: float, attempt: int) -> None:
 
 
 class RpcError(Exception):
-    def __init__(self, message: str, data: str | None = None, transport: bool = False, unreached: bool = False):
+    def __init__(self, message: str, data: str | None = None, transport: bool = False, unreached: bool = False,
+                 code: int | None = None):
         super().__init__(message)
         self.data = data
+        self.code = code             # the JSON-RPC error code, when the node sent one
         # True: the request may have reached the node but no usable answer came back (HTTP error, timeout,
         # connection drop, malformed reply). For eth_sendRawTransaction that means "maybe broadcast".
         self.transport = transport
@@ -400,7 +406,7 @@ class Rpc:
         so the checks of one operation cannot mix two blocks (RPC spec 3.1). Yields the lease, or None when there
         is nothing to pin: not a local handler, a handler without leases, no fresh block, or already pinned (the
         outer pin holds). Then reads go as before. The lease is released on the way out, or expires on its own."""
-        if not is_loopback(self._host()) or _pin.get() is not None:
+        if not is_loopback(self._host()) or _pin.get() is not None or self.url in _NO_LEASES:
             yield None
             return
         try:
@@ -408,7 +414,11 @@ class Rpc:
             number, block_hash, lease_id = int(lease["blockNumber"], 16), lease["blockHash"], lease["lease"]
             if not (isinstance(block_hash, str) and len(block_hash) == 66 and _is_token(lease_id)):
                 raise ValueError("malformed lease")
-        except (RpcError, ValueError, TypeError, KeyError):
+        except RpcError as e:
+            if e.code == METHOD_NOT_FOUND:
+                _NO_LEASES.add(self.url)
+            lease = None
+        except (ValueError, TypeError, KeyError):
             lease = None
         if lease is None:
             yield None
@@ -464,7 +474,9 @@ class Rpc:
             data = err.get("data")
             if isinstance(data, dict):
                 data = data.get("data")
-            raise RpcError(str(err.get("message", "RPC error")), data if isinstance(data, str) else None)
+            code = err.get("code")
+            raise RpcError(str(err.get("message", "RPC error")), data if isinstance(data, str) else None,
+                           code=code if isinstance(code, int) and not isinstance(code, bool) else None)
         return payload.get("result")
 
     def _post(self, message):
