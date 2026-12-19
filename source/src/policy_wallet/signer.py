@@ -628,6 +628,8 @@ class SessionSigner:
         else:
             where = f"Chain {tx['chainId']} · nonce {tx['nonce']} · tx hash {h}"
         summary = [*summary, f"Max fee {wei_to_eth(max_fee)} ETH (paid by the session key {self.address})", where]
+        if (line := self._strict_readiness(tx)):
+            summary.append(line)
         prepared = PreparedAction("tx", action, payload, tuple(summary), expires_at=now + PENDING_TTL_S)
         self._pending[pid] = _Pending(kind, tx, h, expect, prepared, digest(prepared), now + PENDING_TTL_S,
                                       value_wei, to, target=target, more=more, fee_condition=fee_condition,
@@ -635,6 +637,23 @@ class SessionSigner:
         self.audit("prepared", pendingId=pid, kind=kind, txHash=h, **({"to": to, "valueWei": str(value_wei)}
                                                                       if kind == "send" else {}), **(audit or {}))
         return prepared
+
+    def _strict_readiness(self, tx: dict) -> str | None:
+        """P0-6: with a local RPC Handler in the strict profile, whether it could review this exact transaction now
+        (it relays only reviewed transactions; the review itself runs at broadcast, in Rpc.send_raw). A line for the
+        preview, or None when the handler does not review. Never refuses here."""
+        try:
+            from .rpc import strict_draft
+            ready = self.rpc.strict_readiness(self.address, strict_draft(tx))
+        except Exception:  # noqa: BLE001 - informational: the review at broadcast decides
+            return None
+        if ready is None:
+            return None
+        if ready.get("state") == "ready":
+            return "Strict review (local RPC Handler): ready against verified state"
+        why = str(ready.get("reason") or ready.get("message") or "")[:160]
+        return (f"Strict review (local RPC Handler): not ready ({ready.get('state')}{': ' + why if why else ''}). "
+                "The handler relays only reviewed transactions, so approval is refused unless it is ready then")
 
     def estimate_transfer_fee(self, to: str, value_wei: int) -> int:
         """Read-only maximum fee estimate for the same contract call a native send prepares."""

@@ -82,6 +82,9 @@ def record_requests(sink: list):
 # Loopback endpoints that answered crawler_leaseSnapshot with "method not found" (a plain node such as anvil, not
 # the RPC Handler): not asked again, so each operation does not spend a request on the probe.
 _NO_LEASES: set[str] = set()
+# Loopback endpoints that answered a strict review with "method not found" / "strict review is disabled" (-32601):
+# a handler not in the strict profile, or a plain node. Not asked again (P0-6).
+_NOT_STRICT: set[str] = set()
 _pin: contextvars.ContextVar[tuple[str, int, str] | None] = contextvars.ContextVar("iceberg_rpc_pin", default=None)
 # Where each state method's block selector goes. EIP-1898 methods are pinned by hash (with requireCanonical, so a
 # block that left the chain is refused, never answered); eth_estimateGas and eth_createAccessList by number, the
@@ -192,6 +195,19 @@ def _notify(host: str, wait: float, attempt: int) -> None:
         fn(host, wait, attempt)
     except Exception:   # noqa: BLE001 - a display hook must not break signing or reads
         pass
+
+
+def strict_draft(tx: dict) -> dict:
+    """An EIP-1559 transaction (ints, hex or bytes) as the strict review's draft: every field, quantities in hex,
+    the calldata as `input`."""
+    hexs = lambda v: v if isinstance(v, str) else "0x" + bytes(v).hex()  # noqa: E731
+    slot = lambda k: "0x" + (format(k, "064x") if isinstance(k, int) else hexs(k).removeprefix("0x").rjust(64, "0"))  # noqa: E731
+    return {"chainId": hex(tx["chainId"]), "nonce": hex(tx["nonce"]), "gas": hex(tx["gas"]),
+            "maxFeePerGas": hex(tx["maxFeePerGas"]), "maxPriorityFeePerGas": hex(tx["maxPriorityFeePerGas"]),
+            "to": hexs(tx["to"]), "value": hex(tx["value"]),
+            "accessList": [{"address": hexs(a["address"]), "storageKeys": [slot(k) for k in a.get("storageKeys") or ()]}
+                           for a in tx.get("accessList") or ()],
+            "input": hexs(tx["data"])}
 
 
 class RpcError(Exception):
@@ -630,7 +646,61 @@ class Rpc:
         return (gas if isinstance(gas, RpcError) else int(gas, 16)), max_fee, tip, int(nonce, 16)
 
     def send_raw(self, raw_hex: str) -> str:
+        self.strict_review(raw_hex)
         return self.call("eth_sendRawTransaction", [raw_hex])
+
+    def strict_review(self, raw_hex: str) -> dict | None:
+        """Roadmap P0-6 (safe subset). A local RPC Handler in the strict profile relays a signed transaction only
+        with a live review of exactly that transaction, executed against its verified state. Every broadcast asks
+        for that review first (crawler_prepareOperation) and requires that it names the same transaction (its
+        signing hash). Returns the review; None when the endpoint does not review (not local, not the strict
+        profile, or not a type-2 transaction, which the strict profile refuses on its own). Every failure here is
+        raised as `unreached`: nothing was broadcast. A refusal carries the handler's reason (unsupported, stale,
+        missing coverage, would fail). Admission policy is unchanged: provider-trusted answers are not refused."""
+        if not is_loopback(self._host()) or self.url in _NOT_STRICT:
+            return None
+        try:
+            from eth_account import Account
+            from eth_account.typed_transactions import TypedTransaction
+            from hexbytes import HexBytes
+            raw = bytes.fromhex(raw_hex.removeprefix("0x"))
+            if not raw or raw[0] != 2:
+                return None
+            tx = TypedTransaction.from_bytes(HexBytes(raw))
+            fields = tx.as_dict()
+            unsigned_hash = "0x" + tx.hash().hex().removeprefix("0x")
+            sender = Account.recover_transaction(raw)
+        except Exception as e:  # noqa: BLE001 - the bytes this client signed; the node would refuse them as well
+            raise RpcError(f"the signed transaction could not be read for review ({type(e).__name__})", unreached=True) from None
+        if not fields.get("to"):
+            return None          # a contract creation: the strict profile reviews registered operations only and refuses it itself
+        draft = strict_draft(fields)
+        try:
+            review = self.call("crawler_prepareOperation", [sender, draft])
+        except RpcError as e:
+            if e.code == METHOD_NOT_FOUND:
+                _NOT_STRICT.add(self.url)
+                return None
+            why = "the handler could not be reached" if (e.transport or e.unreached) else str(e)
+            raise RpcError(f"the local RPC Handler's strict review did not pass ({why})",
+                           data=e.data, unreached=True, code=e.code) from None
+        if not (isinstance(review, dict) and str(review.get("signingHash", "")).lower() == unsigned_hash.lower()):
+            raise RpcError("the local RPC Handler reviewed a different transaction", unreached=True)
+        return review
+
+    def strict_readiness(self, sender: str, draft: dict) -> dict | None:
+        """Whether a strict handler could review this draft now (crawler_operationReadiness): {"state": ready |
+        unsupported | stale | missing_coverage | would_fail, ...}. None when the endpoint does not review. Never
+        raises: a preview shows the answer, the review at broadcast decides."""
+        if not is_loopback(self._host()) or self.url in _NOT_STRICT:
+            return None
+        try:
+            reply = self.call("crawler_operationReadiness", [sender, draft])
+        except RpcError as e:
+            if e.code == METHOD_NOT_FOUND:
+                _NOT_STRICT.add(self.url)
+            return None          # not a strict handler, or no answer now: the review at broadcast decides
+        return reply if isinstance(reply, dict) and isinstance(reply.get("state"), str) else None
 
     def receipts(self, tx_hashes: list[str]) -> list:
         """The receipt of each transaction, in ONE HTTP request: a dict, None (not mined, or not known to this
