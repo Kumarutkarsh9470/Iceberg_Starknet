@@ -11,6 +11,7 @@ the analysis of those failures (causes, comparison of fixes, remaining weaknesse
 | `benchmarks/` | the attack framework (`run.py`, `framework/`, `cases/` S1–S7, `onchain/` C1–C7) and the earlier pillar, ablation, fuzz and OWASP runners, with their committed results |
 | `benchmarks/results/` | raw rows and summaries of the 2026-12-04/05 run (D1, D2, D3, D3H) |
 | [`results.md`](results.md) | the results of that run, every failure listed case by case |
+| [`results_2026-12-19.md`](results_2026-12-19.md) | the D1 and test-suite rerun after the change plan's Phase 1 and 2, next to the original code rerun the same day |
 
 Setup (virtualenv, models, anvil): [`../docs/README.md`](../docs/README.md).
 
