@@ -604,6 +604,11 @@ impl Snap {
         }).collect()
     }
 
+    /// Peers with a live SNAP session.
+    pub fn connected_peers(&self) -> Vec<PeerId> {
+        self.transport.peers().into_iter().map(|(peer, _)| peer).collect()
+    }
+
     pub fn status(&self) -> Value {
         let responsive = self.responsive();
         let connected = self.transport.peers();
@@ -929,6 +934,14 @@ impl Snap {
         cache.insert((block.hash, key), account);
     }
 
+    /// Whether the proof verified for `key` at block `block` was an inclusion or an exclusion, while it
+    /// is still cached. Callers that only kept the account's values use it to record presence (plan 5.2).
+    pub fn proven_presence(&self, key: B256, block: B256) -> Option<crate::lifecycle::Presence> {
+        use crate::lifecycle::Presence;
+        self.accounts.lock().unwrap().get(&(block, key))
+            .map(|account| if account.is_some() { Presence::Present } else { Presence::Absent })
+    }
+
     /// The account at hashed key `key` and `block`; `None` is proven absence.
     pub async fn account_by_key(self: &Arc<Self>, key: B256, block: StateBlock) -> Result<Option<TrieAccount>, Failure> {
         if let Some(found) = self.accounts.lock().unwrap().get(&(block.hash, key)).copied() {
@@ -1094,6 +1107,43 @@ impl Snap {
         }).await?)
     }
 
+    /// An evidence group (plan C-1) for `address` at `block`: form P for the
+    /// account, then form W for its whole storage (`whole`: the slot budget)
+    /// or form P for each of `slots`. Returned only if the unified verifier
+    /// accepts it offline (SN8); an absent account carries no storage.
+    pub async fn evidence_group(self: &Arc<Self>, address: Address, slots: &[U256], whole: Option<usize>, block: StateBlock)
+        -> anyhow::Result<crate::evidence::EvidenceGroup> {
+        use crate::evidence::{Anchor, EvidenceGroup, HashedKey, PointProof, SCHEMA_VERSION, StorageEvidence, Verdict, verify::verify_group};
+        let key = keccak256(address);
+        let (account, path) = self.account_proof(address, block).await?;
+        let mut storage = StorageEvidence::None;
+        if let Some(account) = account {
+            if let Some(budget) = whole {
+                let all = self.complete_storage_at(key, account.storage_root, block, budget).await?;
+                storage = StorageEvidence::Whole(all.into_iter().map(|(slot, value)| (HashedKey(slot), value)).collect());
+            } else if !slots.is_empty() {
+                let mut points = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    let slot_key = keccak256(B256::from(*slot));
+                    let (_, nodes) = self.storage_proof(key, account.storage_root, slot_key, block).await?;
+                    points.push(PointProof { key: HashedKey(slot_key), nodes });
+                }
+                storage = StorageEvidence::Points(points);
+            }
+        }
+        let group = EvidenceGroup {
+            version: SCHEMA_VERSION,
+            anchor: Anchor { block_hash: block.hash, block_number: block.number, state_root: block.state_root },
+            account: PointProof { key: HashedKey(key), nodes: path },
+            storage,
+            code: None,
+        };
+        match verify_group(&group, |hash| (hash == block.hash).then_some(block.state_root)) {
+            Verdict::Accept(_) => Ok(group),
+            Verdict::Reject(reason) | Verdict::Unverifiable(reason) => anyhow::bail!("acquired evidence does not verify: {reason}"),
+        }
+    }
+
     // --- Bytecode ---------------------------------------------------------
 
     /// Bytecode by its authenticated hash.
@@ -1195,6 +1245,91 @@ impl Snap {
         let per_peer = futures_util::future::join_all(probes).await;
         json!({"peers": per_peer, "depths": self.probe_depths.lock().unwrap().iter()
             .map(|(d, o)| (d.to_string(), o.json())).collect::<serde_json::Map<_, _>>()})
+    }
+
+    /// The state-acquisition probe (B-4a): every connected SNAP peer, every
+    /// block and target, answers taken raw, normalized into classes A to E and
+    /// assembled into evidence groups (see [`crate::evidence::probe`]).
+    /// Nothing is cached or published.
+    pub async fn evidence_probe(self: &Arc<Self>, targets: Vec<(Address, Vec<U256>)>,
+        blocks: Vec<crate::evidence::probe::Block>) -> crate::evidence::probe::Recorder {
+        use crate::evidence::{normalize::{Answer, Class}, probe::{Peer, Recorder}, snap_answer, verify::decode_account};
+        let peers: Vec<(PeerId, u8)> = self.transport.peers().into_iter().take(PROBE_PEERS).collect();
+        let runs = peers.into_iter().map(|(peer, version)| {
+            let targets = targets.clone();
+            let blocks = blocks.clone();
+            async move {
+                let info = Peer { id: peer.to_string(), client: self.transport.client(peer), version };
+                let mut recorder = Recorder::default();
+                for block in &blocks {
+                    let depth = block.depth.unwrap_or(u64::MAX);
+                    let state_block = StateBlock { number: block.number, hash: block.hash, state_root: block.state_root };
+                    for (address, slots) in &targets {
+                        let key = keccak256(address);
+                        let (reply, elapsed) = self.probe_once(peer, depth, Self::account_request(key, &state_block), |answer| match answer {
+                            SnapProtocolMessage::AccountRange(reply) => Ok(snap_answer::account_answer(reply)),
+                            _ => Err(invalid("SNAP response type mismatch")),
+                        }).await;
+                        let class = recorder.answer(&info, block, "account", block.state_root, key,
+                            reply.as_ref().map_err(ToString::to_string), elapsed);
+                        let (account_proof, storage_root) = match class {
+                            // An account that does not decode is rejected by the group check below.
+                            Some(Class::A { proof, value }) => {
+                                let root = decode_account(&value).map(|account| account.storage_root).ok();
+                                (proof, root)
+                            }
+                            // Absent: every slot is zero, the empty storage root (LC2).
+                            Some(Class::B { proof }) => (proof, Some(EMPTY_ROOT_HASH)),
+                            _ => continue,
+                        };
+                        let mut slot_proofs = Vec::new();
+                        // No storage root (undecodable account): the group check rejects it.
+                        let Some(storage_root) = storage_root else {
+                            recorder.group(&info, block, account_proof, slot_proofs);
+                            continue;
+                        };
+                        for slot in slots {
+                            let slot_key = keccak256(B256::from(*slot));
+                            if storage_root == EMPTY_ROOT_HASH {
+                                // Class D: every slot is absent, nothing to request.
+                                recorder.answer(&info, block, "storage", storage_root, slot_key, Ok(&Answer::default()), Duration::ZERO);
+                                continue;
+                            }
+                            let request = SnapProtocolMessage::GetStorageRanges(GetStorageRangesMessage {
+                                request_id: 0, root_hash: block.state_root, account_hashes: vec![key],
+                                starting_hash: slot_key.into(), limit_hash: slot_key.into(), response_bytes: REQUEST_BYTES,
+                            });
+                            let (reply, elapsed) = self.probe_once(peer, depth, request, |answer| match answer {
+                                SnapProtocolMessage::StorageRanges(reply) => Ok(snap_answer::storage_answer(reply)),
+                                _ => Err(invalid("SNAP response type mismatch")),
+                            }).await;
+                            let answer = match reply {
+                                Ok(Ok(answer)) => answer,
+                                Ok(Err(rejected)) => {
+                                    recorder.rejected(&info, block, "storage", slot_key, rejected.0, elapsed);
+                                    continue;
+                                }
+                                Err(failure) => {
+                                    recorder.answer(&info, block, "storage", storage_root, slot_key, Err(failure.to_string()), elapsed);
+                                    continue;
+                                }
+                            };
+                            match recorder.answer(&info, block, "storage", storage_root, slot_key, Ok(&answer), elapsed) {
+                                Some(Class::A { proof, .. } | Class::B { proof }) => slot_proofs.push(proof),
+                                _ => {}
+                            }
+                        }
+                        recorder.group(&info, block, account_proof, slot_proofs);
+                    }
+                }
+                recorder
+            }
+        });
+        let mut all = Recorder::default();
+        for recorder in futures_util::future::join_all(runs).await {
+            all.merge(recorder);
+        }
+        all
     }
 }
 
@@ -1425,6 +1560,8 @@ pub mod tests {
         accounts: Vec<(B256, TrieAccount)>,
         storage: Vec<(B256, Vec<u8>)>,
         code: Bytes,
+        /// Further contracts: hashed address, sorted slots, code.
+        others: Vec<(B256, Vec<(B256, U256)>, Bytes)>,
     }
 
     /// Proof nodes for `targets`, without duplicates (as peers send them).
@@ -1447,6 +1584,17 @@ pub mod tests {
             self
         }
 
+        /// Another contract with its own storage trie and code.
+        pub fn with_other_contract(mut self, address: Address, slots: Vec<(B256, U256)>, balance: U256, code: Bytes) -> Self {
+            let mut slots = slots;
+            slots.sort();
+            let leaves: Vec<(B256, Vec<u8>)> = slots.iter().map(|(k, v)| (*k, alloy_rlp::encode(v))).collect();
+            let storage_root = if leaves.is_empty() { EMPTY_ROOT_HASH } else { trie(leaves, &[]).0 };
+            let account = TrieAccount { nonce: 1, balance, storage_root, code_hash: keccak256(&code) };
+            self.others.push((keccak256(address), slots, code));
+            self.with_accounts([(keccak256(address), account)])
+        }
+
         pub fn with_accounts(mut self, accounts: impl IntoIterator<Item = (B256, TrieAccount)>) -> Self {
             self.accounts.extend(accounts);
             self.accounts.sort_by_key(|(key, _)| *key);
@@ -1464,7 +1612,7 @@ pub mod tests {
             let mut accounts = vec![(hashed, account), (B256::repeat_byte(0x01), TrieAccount::default())];
             accounts.sort_by_key(|(k, _)| *k);
             let state_root = trie(Self::encoded(&accounts), &[]).0;
-            Self { block: StateBlock { number, hash: B256::with_last_byte(number as u8), state_root }, account, key: hashed, slots, accounts, storage, code: Bytes::new() }
+            Self { block: StateBlock { number, hash: B256::with_last_byte(number as u8), state_root }, account, key: hashed, slots, accounts, storage, code: Bytes::new(), others: Vec::new() }
         }
 
         fn encoded(accounts: &[(B256, TrieAccount)]) -> Vec<(B256, Vec<u8>)> {
@@ -1487,28 +1635,34 @@ pub mod tests {
                     if r.root_hash != self.block.state_root { return Ok(SnapProtocolMessage::StorageRanges(StorageRangesMessage { request_id: 0, slots: vec![], proof: vec![] })); }
                     let origin = r.starting_hash.clone().unwrap_or(B256::ZERO);
                     let limit = r.limit_hash.clone().unwrap_or(B256::repeat_byte(0xff));
+                    let other = r.account_hashes.first().and_then(|asked| self.others.iter().find(|(key, ..)| key == asked));
+                    let (slots, storage) = match other {
+                        Some((_, slots, _)) => (slots, slots.iter().map(|(k, v)| (*k, alloy_rlp::encode(v))).collect()),
+                        None => (&self.slots, self.storage.clone()),
+                    };
                     let mut returned = Vec::new();
-                    for (k, v) in &self.slots {
+                    for (k, v) in slots {
                         if *k < origin { continue; }
                         returned.push((*k, *v));
                         if *k >= limit || returned.len() >= page { break; }
                     }
-                    let whole = origin == B256::ZERO && returned.len() == self.slots.len();
+                    let whole = origin == B256::ZERO && returned.len() == slots.len();
                     let proof = if whole { vec![] } else {
                         let mut targets = vec![origin];
                         targets.extend(returned.last().map(|(k, _)| *k));
-                        proof_for(self.storage.clone(), &targets)
+                        proof_for(storage, &targets)
                     };
                     Ok(SnapProtocolMessage::StorageRanges(StorageRangesMessage { request_id: 0,
                         slots: vec![returned.into_iter().map(|(k, v)| StorageData::from_value(k, v)).collect()], proof }))
                 }
                 SnapProtocolMessage::GetByteCodes(r) => Ok(SnapProtocolMessage::ByteCodes(ByteCodesMessage {
                     request_id: 0,
-                    codes: if !self.code.is_empty() && r.hashes.contains(&self.account.code_hash) {
-                        vec![self.code.clone()]
-                    } else {
-                        vec![]
-                    },
+                    codes: r.hashes.iter().filter_map(|hash| {
+                        if !self.code.is_empty() && *hash == self.account.code_hash {
+                            return Some(self.code.clone());
+                        }
+                        self.others.iter().find(|(.., code)| keccak256(code) == *hash).map(|(.., code)| code.clone())
+                    }).collect(),
                 })),
                 _ => Err(Failure::Transport("unexpected".into())),
             }

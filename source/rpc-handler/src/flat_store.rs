@@ -12,6 +12,7 @@
 //!   eviction from scanning whole tables.
 use crate::{
     layers::{AccountFields, DiskState, StateDiff},
+    lifecycle::Presence,
     state_store::Head,
 };
 use alloy_primitives::{B256, Bytes, U256, keccak256};
@@ -37,7 +38,7 @@ const CODE_CACHE_BYTES: usize = 64 << 20;
 pub const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS flat_regions (account BLOB PRIMARY KEY, anchor BLOB NOT NULL, complete INTEGER NOT NULL, epoch INTEGER NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS flat_meta (id INTEGER PRIMARY KEY CHECK (id = 1), chain INTEGER NOT NULL, epoch INTEGER NOT NULL, number INTEGER, hash BLOB, parent BLOB)",
-    "CREATE TABLE IF NOT EXISTS flat_accounts (account BLOB PRIMARY KEY, balance BLOB, nonce INTEGER, code_hash BLOB, epoch INTEGER NOT NULL, pinned INTEGER NOT NULL, last_used INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS flat_accounts (account BLOB PRIMARY KEY, balance BLOB, nonce INTEGER, code_hash BLOB, epoch INTEGER NOT NULL, pinned INTEGER NOT NULL, last_used INTEGER NOT NULL, presence INTEGER) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS flat_storage (account BLOB NOT NULL, slot BLOB NOT NULL, value BLOB NOT NULL, epoch INTEGER NOT NULL, pinned INTEGER NOT NULL, last_used INTEGER NOT NULL, PRIMARY KEY (account, slot)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS flat_code (hash BLOB PRIMARY KEY, code BLOB NOT NULL, last_used INTEGER NOT NULL) WITHOUT ROWID",
     "CREATE INDEX IF NOT EXISTS flat_accounts_epoch ON flat_accounts(epoch)",
@@ -46,6 +47,37 @@ pub const SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS flat_storage_lru ON flat_storage(pinned, last_used)",
     "CREATE INDEX IF NOT EXISTS flat_code_lru ON flat_code(last_used)",
 ];
+
+/// The stored form of a presence marker (plan 5.2, layers rule 7). NULL: not recorded.
+fn presence_code(presence: Presence) -> i64 {
+    match presence {
+        Presence::Absent => 0,
+        Presence::Present => 1,
+        Presence::Indeterminate => 2,
+    }
+}
+
+fn read_presence(code: Option<i64>) -> Option<Presence> {
+    match code {
+        Some(0) => Some(Presence::Absent),
+        Some(1) => Some(Presence::Present),
+        Some(2) => Some(Presence::Indeterminate),
+        _ => None,
+    }
+}
+
+/// How many held accounts are in each lifecycle state (plan I-4).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct LifecycleStates {
+    pub absent: i64,
+    pub present_empty: i64,
+    pub present_nonempty: i64,
+    pub indeterminate: i64,
+    /// Empty values with no record of presence: treated as indeterminate when a block lists them.
+    pub empty_unrecorded: i64,
+    /// Some field is not held.
+    pub partial: i64,
+}
 
 fn now() -> i64 {
     SystemTime::now()
@@ -96,7 +128,7 @@ impl Cache {
         for key in &diff.wiped {
             self.storage.remove(key);
         }
-        for key in diff.accounts.keys() {
+        for key in diff.accounts.keys().chain(&diff.unknown_accounts) {
             self.accounts.remove(key);
         }
         for (key, slots) in &diff.storage {
@@ -163,6 +195,13 @@ impl FlatStore {
     ) -> anyhow::Result<Self> {
         for statement in SCHEMA {
             sqlx::query(statement).execute(&pool).await?;
+        }
+        // Databases written before the presence marker existed: every older row reads as "not recorded".
+        let has_presence: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('flat_accounts') WHERE name = 'presence'")
+            .fetch_one(&pool)
+            .await?;
+        if has_presence == 0 {
+            sqlx::query("ALTER TABLE flat_accounts ADD COLUMN presence INTEGER").execute(&pool).await?;
         }
         let row = sqlx::query("SELECT chain, epoch, number, hash, parent FROM flat_meta WHERE id = 1")
             .fetch_optional(&pool)
@@ -275,6 +314,43 @@ impl FlatStore {
         Ok(((pages - free).max(0) * size) as u64)
     }
 
+    /// Startup integrity of stored bytecode (plan C-6): every row hashes to
+    /// its key. Returns the keys that do not, and how many rows were checked.
+    pub async fn check_codes(&self) -> anyhow::Result<(Vec<B256>, usize)> {
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = sqlx::query_as("SELECT hash, code FROM flat_code").fetch_all(&self.pool).await?;
+        let bad = rows.iter()
+            .filter(|(hash, code)| alloy_primitives::keccak256(code).as_slice() != hash.as_slice())
+            .map(|(hash, _)| B256::from_slice(hash))
+            .collect();
+        Ok((bad, rows.len()))
+    }
+
+    /// Held accounts of the current epoch by lifecycle state.
+    pub async fn lifecycle_states(&self) -> anyhow::Result<LifecycleStates> {
+        let rows: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
+            "SELECT CASE WHEN balance IS NULL OR nonce IS NULL OR code_hash IS NULL THEN 2
+                         WHEN balance = ?1 AND nonce = 0 AND code_hash = ?2 THEN 0 ELSE 1 END AS kind,
+                    presence, COUNT(*)
+             FROM flat_accounts WHERE epoch = ?3 GROUP BY kind, presence")
+            .bind(word(U256::ZERO))
+            .bind(alloy_primitives::KECCAK256_EMPTY.as_slice())
+            .bind(self.epoch())
+            .fetch_all(&self.pool)
+            .await?;
+        let mut states = LifecycleStates::default();
+        for (kind, presence, count) in rows {
+            match (kind, read_presence(presence)) {
+                (_, Some(Presence::Indeterminate)) => states.indeterminate += count,
+                (1, _) => states.present_nonempty += count,
+                (0, Some(Presence::Absent)) => states.absent += count,
+                (0, Some(Presence::Present)) => states.present_empty += count,
+                (0, None) => states.empty_unrecorded += count,
+                _ => states.partial += count,
+            }
+        }
+        Ok(states)
+    }
+
     /// Rows of the current epoch: accounts, slots, and codes.
     pub async fn row_counts(&self) -> anyhow::Result<(i64, i64, i64)> {
         let epoch = self.epoch();
@@ -324,8 +400,18 @@ impl FlatStore {
                 .bind(key.as_slice()).bind(serde_json::to_vec(anchor)?)
                 .bind(diff.complete.contains(key) as i64).bind(epoch).execute(&mut **tx).await?;
         }
+        // Rule 6: a hidden account's row is dropped unless a fact
+        // established it at this block (then it is in `accounts` below).
         let pinned = self.pinned.lock().unwrap().clone();
         let stamp = now();
+        // Its values are forgotten; the row stays as the record that its presence is indeterminate (rule 7).
+        for key in diff.unknown_accounts.iter().filter(|key| !diff.accounts.contains_key(*key)) {
+            sqlx::query("DELETE FROM flat_accounts WHERE account = ?")
+                .bind(key.as_slice()).execute(&mut **tx).await?;
+            sqlx::query("INSERT INTO flat_accounts(account, epoch, pinned, last_used, presence) VALUES (?, ?, ?, ?, ?)")
+                .bind(key.as_slice()).bind(epoch).bind(pinned.contains(key) as i64).bind(stamp)
+                .bind(presence_code(Presence::Indeterminate)).execute(&mut **tx).await?;
+        }
         let wiped: Vec<&B256> = diff.wiped.iter().collect();
         for chunk in wiped.chunks(ROWS_PER_STATEMENT) {
             let mut query = QueryBuilder::<Sqlite>::new("DELETE FROM flat_storage WHERE account IN (");
@@ -336,7 +422,7 @@ impl FlatStore {
             list.push_unseparated(")");
             query.build().execute(&mut **tx).await?;
         }
-        type AccountRow<'a> = (&'a B256, Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>, i64);
+        type AccountRow<'a> = (&'a B256, Option<Vec<u8>>, Option<i64>, Option<Vec<u8>>, i64, Option<i64>);
         let accounts = diff
             .accounts
             .iter()
@@ -347,21 +433,23 @@ impl FlatStore {
                     fields.nonce.map(i64::try_from).transpose()?,
                     fields.code_hash.map(|hash| hash.to_vec()),
                     pinned.contains(key) as i64,
+                    diff.presence.get(key).map(|presence| presence_code(*presence)),
                 ))
             })
             .collect::<anyhow::Result<Vec<AccountRow>>>()?;
         for chunk in accounts.chunks(ROWS_PER_STATEMENT) {
             let mut query = QueryBuilder::<Sqlite>::new(
-                "INSERT INTO flat_accounts(account, balance, nonce, code_hash, epoch, pinned, last_used) ",
+                "INSERT INTO flat_accounts(account, balance, nonce, code_hash, epoch, pinned, last_used, presence) ",
             );
-            query.push_values(chunk, |mut row, (key, balance, nonce, code_hash, pinned)| {
+            query.push_values(chunk, |mut row, (key, balance, nonce, code_hash, pinned, presence)| {
                 row.push_bind(key.as_slice())
                     .push_bind(balance.clone())
                     .push_bind(*nonce)
                     .push_bind(code_hash.clone())
                     .push_bind(epoch)
                     .push_bind(*pinned)
-                    .push_bind(stamp);
+                    .push_bind(stamp)
+                    .push_bind(*presence);
             });
             // Fields the diff does not set keep the stored value, but only if
             // that value is from the current epoch.
@@ -370,9 +458,33 @@ impl FlatStore {
                    balance = COALESCE(excluded.balance, CASE WHEN flat_accounts.epoch = excluded.epoch THEN flat_accounts.balance END),
                    nonce = COALESCE(excluded.nonce, CASE WHEN flat_accounts.epoch = excluded.epoch THEN flat_accounts.nonce END),
                    code_hash = COALESCE(excluded.code_hash, CASE WHEN flat_accounts.epoch = excluded.epoch THEN flat_accounts.code_hash END),
+                   presence = COALESCE(excluded.presence, CASE WHEN flat_accounts.epoch = excluded.epoch AND flat_accounts.presence <> 2 THEN flat_accounts.presence END),
                    epoch = excluded.epoch, pinned = excluded.pinned, last_used = excluded.last_used",
             );
             query.build().execute(&mut **tx).await?;
+        }
+        // An account evidence established where the block had hidden it, with no marker of its own: the
+        // stored marker no longer describes it.
+        let cleared: Vec<&B256> = diff.unknown_accounts.iter()
+            .filter(|key| diff.accounts.contains_key(*key) && !diff.presence.contains_key(*key))
+            .collect();
+        // Markers of accounts the diff decides without changing a field (a verified-absent account that a
+        // block lists and leaves alone, for one). Only held rows take one.
+        let mut marked: HashMap<i64, Vec<&B256>> = HashMap::new();
+        for (key, presence) in diff.presence.iter().filter(|(key, _)| !diff.accounts.contains_key(*key) && !diff.unknown_accounts.contains(*key)) {
+            marked.entry(presence_code(*presence)).or_default().push(key);
+        }
+        for (code, keys) in std::iter::once((None, cleared)).chain(marked.into_iter().map(|(code, keys)| (Some(code), keys))) {
+            for chunk in keys.chunks(ROWS_PER_STATEMENT) {
+                let mut query = QueryBuilder::<Sqlite>::new("UPDATE flat_accounts SET presence = ");
+                query.push_bind(code).push(" WHERE epoch = ").push_bind(epoch).push(" AND account IN (");
+                let mut list = query.separated(", ");
+                for key in chunk {
+                    list.push_bind(key.as_slice());
+                }
+                list.push_unseparated(")");
+                query.build().execute(&mut **tx).await?;
+            }
         }
         let slots: Vec<(&B256, &B256, &U256)> = diff
             .storage
@@ -570,7 +682,9 @@ impl DiskState for FlatStore {
                 balance: row.get::<Option<Vec<u8>>, _>("balance").map(|b| read_word(&b)).transpose()?,
                 nonce: row.get::<Option<i64>, _>("nonce").map(u64::try_from).transpose()?,
                 code_hash: row.get::<Option<Vec<u8>>, _>("code_hash").map(|h| read_hash(&h)).transpose()?,
-            }),
+            })
+            // A row holding only a presence marker holds no value.
+            .filter(|fields| !fields.is_empty()),
         };
         if fields.is_some() {
             self.touch(|t| {
@@ -584,6 +698,16 @@ impl DiskState for FlatStore {
             cache.entries += 1;
         }
         Ok(fields)
+    }
+
+    async fn presence(&self, key: B256) -> anyhow::Result<Option<Presence>> {
+        let code: Option<Option<i64>> = sqlx::query_scalar("SELECT presence FROM flat_accounts WHERE account = ? AND epoch = ?")
+            .bind(key.as_slice())
+            .bind(self.epoch())
+            .fetch_optional(&self.pool)
+            .await?;
+        self.stats.disk_reads.fetch_add(1, Ordering::Relaxed);
+        Ok(read_presence(code.flatten()))
     }
 
     async fn storage(&self, account: B256, slot: B256) -> anyhow::Result<Option<U256>> {
@@ -1069,6 +1193,86 @@ mod tests {
         assert!(store.learn(head(12).hash, &slots(account, &[(1, 9)])).await.unwrap());
         assert_eq!(store.storage(account, slot).await.unwrap(), Some(U256::from(9)));
         assert!(!store.learn(head(11).hash, &slots(account, &[(1, 1)])).await.unwrap());
+        store.pool.close().await;
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn presence_markers_persist_are_replaced_and_survive_a_reopen() {
+        let path = temp_path();
+        let key = |n: u8| account_key(alloy_primitives::Address::repeat_byte(n));
+        let (absent, empty, unrecorded, funded) = (key(1), key(2), key(3), key(4));
+        let store = store(&path, u64::MAX).await;
+        store.reset(head(10)).await.unwrap();
+        let mut facts = StateDiff::default();
+        for account in [absent, empty, unrecorded] {
+            facts.accounts.insert(account, Account::ABSENT.into());
+        }
+        facts.accounts.insert(funded, Account { balance: U256::from(1), ..Account::ABSENT }.into());
+        facts.presence.extend([(absent, Presence::Absent), (empty, Presence::Present), (funded, Presence::Present)]);
+        assert!(store.learn(head(10).hash, &facts).await.unwrap());
+        assert_eq!(store.presence(absent).await.unwrap(), Some(Presence::Absent));
+        assert_eq!(store.presence(empty).await.unwrap(), Some(Presence::Present));
+        assert_eq!(store.presence(unrecorded).await.unwrap(), None);
+        assert_eq!(store.lifecycle_states().await.unwrap(), LifecycleStates {
+            absent: 1, present_empty: 1, present_nonempty: 1, empty_unrecorded: 1, ..Default::default() });
+
+        // A block hides the present-and-empty account (LC9), decides the absent one again without
+        // changing a field, and funds the unrecorded one.
+        let mut block = StateDiff::default();
+        block.unknown_accounts.insert(empty);
+        block.wiped.insert(empty);
+        block.presence.extend([(empty, Presence::Indeterminate), (absent, Presence::Absent), (unrecorded, Presence::Present)]);
+        block.accounts.insert(unrecorded, AccountFields { balance: Some(U256::from(7)), ..Default::default() });
+        store.flatten(head(11), &block).await.unwrap();
+        assert_eq!(store.account(empty).await.unwrap(), None, "a hidden account holds no value");
+        assert_eq!(store.presence(empty).await.unwrap(), Some(Presence::Indeterminate));
+        assert_eq!(store.presence(absent).await.unwrap(), Some(Presence::Absent));
+        assert_eq!(store.presence(unrecorded).await.unwrap(), Some(Presence::Present));
+        assert_eq!(store.lifecycle_states().await.unwrap(), LifecycleStates {
+            absent: 1, present_nonempty: 2, indeterminate: 1, ..Default::default() });
+
+        // Evidence at the stored block establishes the hidden account as absent.
+        let mut proven = StateDiff::default();
+        proven.accounts.insert(empty, Account::ABSENT.into());
+        proven.presence.insert(empty, Presence::Absent);
+        assert!(store.learn(head(11).hash, &proven).await.unwrap());
+        assert_eq!(store.account(empty).await.unwrap().and_then(|fields| fields.complete()), Some(Account::ABSENT));
+        assert_eq!(store.presence(empty).await.unwrap(), Some(Presence::Absent));
+        // Values learned without a marker leave "indeterminate" behind, not a stale answer.
+        let mut hidden = StateDiff::default();
+        hidden.unknown_accounts.insert(funded);
+        hidden.presence.insert(funded, Presence::Indeterminate);
+        store.flatten(head(12), &hidden).await.unwrap();
+        let mut bare = StateDiff::default();
+        bare.accounts.insert(funded, Account::ABSENT.into());
+        assert!(store.learn(head(12).hash, &bare).await.unwrap());
+        assert_eq!(store.presence(funded).await.unwrap(), None);
+
+        // Markers are stored with the rows.
+        store.pool.close().await;
+        let reopened = self::store(&path, u64::MAX).await;
+        assert_eq!(reopened.presence(absent).await.unwrap(), Some(Presence::Absent));
+        assert_eq!(reopened.presence(empty).await.unwrap(), Some(Presence::Absent));
+        reopened.pool.close().await;
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn a_database_from_before_presence_markers_is_migrated_and_reads_as_unrecorded() {
+        let path = temp_path();
+        let pool = pool(&path).await;
+        // The table as older builds created it.
+        sqlx::query("CREATE TABLE flat_accounts (account BLOB PRIMARY KEY, balance BLOB, nonce INTEGER, code_hash BLOB, epoch INTEGER NOT NULL, pinned INTEGER NOT NULL, last_used INTEGER NOT NULL) WITHOUT ROWID")
+            .execute(&pool).await.unwrap();
+        let account = account_key(alloy_primitives::Address::repeat_byte(9));
+        sqlx::query("INSERT INTO flat_accounts VALUES (?, ?, 0, ?, 0, 0, 0)")
+            .bind(account.as_slice()).bind(word(U256::ZERO)).bind(alloy_primitives::KECCAK256_EMPTY.as_slice())
+            .execute(&pool).await.unwrap();
+        let store = FlatStore::open(pool, Default::default(), 11155111, u64::MAX, HashSet::new()).await.unwrap();
+        assert_eq!(store.account(account).await.unwrap().and_then(|fields| fields.complete()), Some(Account::ABSENT));
+        assert_eq!(store.presence(account).await.unwrap(), None);
+        assert_eq!(store.lifecycle_states().await.unwrap().empty_unrecorded, 1);
         store.pool.close().await;
         cleanup(&path);
     }

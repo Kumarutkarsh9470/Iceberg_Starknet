@@ -49,6 +49,17 @@ const SHARED_PRUNE: usize = 512;
 const SLOW_MARGIN_MS: u64 = 500;
 /// Answers needed before an endpoint's speed counts.
 const SLOW_AFTER_ANSWERS: u64 = 5;
+/// Provider-free lookups (SNAP peers, no proof endpoint): a failed attempt is
+/// made again after this pause while the session's deadline allows. Peers that
+/// just connected, or have not imported the newest block yet, fail a lookup that
+/// succeeds a moment later (live, 3 December: a read after start-up failed with
+/// most of its 4 s budget unused).
+const PEER_RETRY_PAUSE: Duration = Duration::from_millis(250);
+/// A retry starts only while at least this much of the deadline is left after
+/// the pause (most peer answers take well under a second).
+const PEER_RETRY_MIN_LEFT: Duration = Duration::from_millis(750);
+/// Retries per lookup at most.
+const PEER_RETRIES: u32 = 3;
 
 /// The block every lookup is pinned to and verified against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +111,9 @@ struct Counters {
     lookup_ms: AtomicU64,
     /// Time requests waited before their deadline cut a lookup short.
     budget_cut_ms: AtomicU64,
+    /// Peer lookups made again after a failure, and those that then succeeded.
+    peer_retries: AtomicU64,
+    peer_retries_recovered: AtomicU64,
     /// Wallet lookups answered over Tor SNAP, and those passed on.
     tor_snap_answers: AtomicU64,
     tor_snap_misses: AtomicU64,
@@ -287,11 +301,20 @@ impl ProofRpc {
         self.session_with(Some(deadline))
     }
 
+    /// The same, but each lookup is tried once: for callers that move on to
+    /// another block themselves when a lookup fails (healing at older anchors).
+    pub fn session_until_once(self: &Arc<Self>, deadline: Instant) -> Session {
+        let mut session = self.session_with(Some(deadline));
+        session.retry = false;
+        session
+    }
+
     fn session_with(self: &Arc<Self>, deadline: Option<Instant>) -> Session {
         Session {
             deadline,
             fresh: false,
             endpoints: false,
+            retry: true,
             rpc: self.clone(),
         }
     }
@@ -320,6 +343,8 @@ impl ProofRpc {
             "timing": {"lookup_ms_total": count(&self.counters.lookup_ms),
                 "jitter_ms_total": count(&self.counters.jitter_ms),
                 "cut_by_budget_ms": count(&self.counters.budget_cut_ms)},
+            "peer_retries": {"attempted": count(&self.counters.peer_retries),
+                "recovered": count(&self.counters.peer_retries_recovered)},
             "tor_snap": {"enabled": self.tor_snap.get().is_some(),
                 // Not leased by the caller: the peers are reported as none.
                 "peers": self.tor_snap.get().map(|(snap, _)| crate::net::without_leases(|| snap.status())),
@@ -635,17 +660,36 @@ pub struct Session {
     deadline: Option<Instant>,
     fresh: bool,
     endpoints: bool,
+    /// Whether a failed peer lookup is made again while the deadline allows.
+    retry: bool,
     rpc: Arc<ProofRpc>,
 }
 
+/// Whether a failed lookup can succeed if it is made again: not when the
+/// budget is spent, the block left the verified state, or the request itself
+/// cannot be served by peers.
+fn worth_retrying(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    !text.contains(BUDGET_EXHAUSTED) && !text.contains("left the verified state")
+        && !text.contains("requires an authenticated hash")
+}
+
 impl Session {
+    /// Provider-free sessions retry: with no proof endpoint behind the peers, a
+    /// lookup they failed has no other source, and the request's own deadline
+    /// still bounds the wait. With endpoints configured the failure goes to
+    /// them instead, as before.
+    fn retries_peers(&self) -> bool {
+        self.retry && self.deadline.is_some() && self.rpc.snap.is_some() && !self.endpoints && !self.rpc.has_endpoints()
+    }
+
     /// One verified lookup, noted in the current request's provenance: a
     /// proof endpoint learns which key is wanted (noted before it is asked,
     /// whatever the outcome), SNAP peers do not single out the request.
     async fn get(&self, address: Address, kind: Kind, block: &StateBlock) -> anyhow::Result<Proven> {
         use crate::provenance::{Disclosure, Source, note};
         let mut via_tor = false;
-        let result = self.get_inner(address, kind, block, &mut via_tor).await;
+        let result = self.get_retrying(address, kind, block, &mut via_tor).await;
         // Without SNAP peers (or in an endpoint session) a lookup goes to the
         // proof endpoints, unless Tor SNAP answered it first.
         let endpoints = !via_tor && (self.endpoints || self.rpc.snap.is_none());
@@ -661,7 +705,32 @@ impl Session {
         result
     }
 
-    async fn get_inner(&self, address: Address, kind: Kind, block: &StateBlock, via_tor: &mut bool) -> anyhow::Result<Proven> {
+    async fn get_retrying(&self, address: Address, kind: Kind, block: &StateBlock, via_tor: &mut bool) -> anyhow::Result<Proven> {
+        let mut retries = 0;
+        loop {
+            let result = self.attempt(address, kind, block, via_tor).await;
+            let error = match &result {
+                Ok(_) => {
+                    if retries > 0 {
+                        self.rpc.counters.peer_retries_recovered.fetch_add(1, Ordering::Relaxed);
+                    }
+                    return result;
+                }
+                Err(error) => error,
+            };
+            let left = self.deadline.map_or(Duration::ZERO, |deadline| deadline.saturating_duration_since(Instant::now()));
+            if !self.retries_peers() || retries >= PEER_RETRIES || !worth_retrying(error)
+                || left < PEER_RETRY_PAUSE + PEER_RETRY_MIN_LEFT {
+                return result;
+            }
+            retries += 1;
+            self.rpc.counters.peer_retries.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(%address, %error, retries, "Peer lookup failed; asking again within the request's budget");
+            tokio::time::sleep(PEER_RETRY_PAUSE).await;
+        }
+    }
+
+    async fn attempt(&self, address: Address, kind: Kind, block: &StateBlock, via_tor: &mut bool) -> anyhow::Result<Proven> {
         let left = self
             .deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()));
@@ -677,8 +746,8 @@ impl Session {
                     let wait = left.map_or(TOR_SNAP_FIRST, |left| left.min(TOR_SNAP_FIRST));
                     match tokio::time::timeout(wait, tor_lookup(tor, address, kind, *block)).await {
                         Ok(Ok(proven)) => {
-                            counters.tor_snap_answers.fetch_add(1, Ordering::Relaxed);
                             *via_tor = true;
+                            counters.tor_snap_answers.fetch_add(1, Ordering::Relaxed);
                             return Ok(proven);
                         }
                         Ok(Err(error)) => {
@@ -689,6 +758,9 @@ impl Session {
                     }
                 } else {
                     counters.tor_snap_unavailable.fetch_add(1, Ordering::Relaxed);
+                }
+                if crate::net::strict_privacy() {
+                    anyhow::bail!("Tor SNAP peers did not answer; {}", crate::net::STRICT_PRIVACY_REFUSED);
                 }
                 if self.rpc.skip_direct_for_wallets.load(Ordering::Relaxed) && self.rpc.has_endpoints() {
                     anyhow::bail!("Tor SNAP peers did not answer; direct SNAP is skipped for wallet reads");
@@ -1266,6 +1338,7 @@ pub mod tests {
         assert!(status["endpoints"].as_array().unwrap().iter().all(|e| e["demoted"] == false));
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn wrong_answers_are_rejected_and_retried_on_another_provider() {
         let world = world();
@@ -1292,6 +1365,7 @@ pub mod tests {
         }
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn a_session_deadline_bounds_retries_and_jitter() {
         let world = world();
@@ -1313,6 +1387,7 @@ pub mod tests {
         assert!(rpc.status()["endpoints"].as_array().unwrap().iter().all(|e| e["demoted"] == false));
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn every_provider_lying_fails_the_lookup() {
         let world = world();
@@ -1326,6 +1401,7 @@ pub mod tests {
         assert_eq!(rpc.status()["rejected_proofs"], 2);
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn each_lookup_is_one_request_and_lookups_rotate_providers() {
         let world = world();
@@ -1356,6 +1432,7 @@ pub mod tests {
         assert_eq!(first.log.lock().unwrap().len() + second.log.lock().unwrap().len(), 6);
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn identical_lookups_share_one_request_and_others_run_at_once() {
         let world = world();
@@ -1385,6 +1462,7 @@ pub mod tests {
         assert_eq!((account.nonce, code), (1, Bytes::from_static(&[0x60, 0x00, 0x54])));
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn an_endpoint_that_refuses_a_block_is_skipped_for_it_but_not_demoted() {
         let world = world();
@@ -1420,6 +1498,7 @@ pub mod tests {
         assert!(session.account(GHOST, &newest).await.unwrap_err().to_string().contains("no usable proof RPC endpoint"));
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test]
     async fn probing_disables_endpoints_on_another_chain() {
         let world = world();
@@ -1442,5 +1521,132 @@ pub mod tests {
         }
         // Only the chain ID probe ever reached the wrong-chain endpoint.
         assert_eq!(rpc.status()["endpoints"][0]["calls"], 1);
+    }
+
+    /// Provider-free lookups (SNAP peers only) are made again within the
+    /// request's deadline. The case seen live on 3 December, right after
+    /// start-up: one of two peers fails in transport and the other does not
+    /// serve the newest root yet; a moment later both can answer.
+    #[tokio::test]
+    async fn provider_free_lookups_are_retried_within_their_deadline() {
+        use crate::snap::{Failure, tests::{Server, TOKEN, peer, snap_with}};
+        let server = Arc::new(Server::new(TOKEN, vec![], 9));
+        // Peers whose first `failing` requests fail, one way or the other.
+        let peers = |failing: usize, always: bool| {
+            let left = Arc::new(AtomicUsize::new(failing));
+            let honest = server.clone();
+            let (snap, transport) = snap_with(vec![(peer(1), 2), (peer(2), 2)], Arc::new(move |asked, request| {
+                if always || left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                    let failure = if asked == peer(1) { Failure::Transport("session closed".into()) }
+                        else { Failure::Unavailable("root not served yet".into()) };
+                    return (Duration::from_millis(20), Err(failure));
+                }
+                (Duration::from_millis(20), honest.answer(request, 64))
+            }));
+            (Arc::new(ProofRpc::new(vec![], test_client(), 11155111, (0, 0)).unwrap().with_snap(snap)), transport)
+        };
+        let budget = || Instant::now() + Duration::from_secs(4);
+
+        // Both peers fail the first attempt; the retry gets the verified account.
+        let (rpc, transport) = peers(2, false);
+        let account = rpc.session_until(budget()).account(TOKEN, &server.block).await.unwrap();
+        assert_eq!(account, server.account);
+        assert_eq!(rpc.status()["peer_retries"], json!({"attempted": 1, "recovered": 1}));
+        assert_eq!(transport.log.lock().unwrap().len(), 3, "two failed requests, then one answered");
+
+        // A caller that moves on by itself (healing) gets the failure at once.
+        let (rpc, _) = peers(2, false);
+        assert!(rpc.session_until_once(budget()).account(TOKEN, &server.block).await.is_err());
+        assert_eq!(rpc.status()["peer_retries"]["attempted"], 0);
+
+        // Not when too little of the deadline is left.
+        let (rpc, _) = peers(2, false);
+        let short = Instant::now() + PEER_RETRY_PAUSE + PEER_RETRY_MIN_LEFT / 2;
+        assert!(rpc.session_until(short).account(TOKEN, &server.block).await.is_err());
+        assert_eq!(rpc.status()["peer_retries"]["attempted"], 0);
+
+        // Peers that never answer: bounded by PEER_RETRIES and by the deadline.
+        let (rpc, _) = peers(0, true);
+        let started = Instant::now();
+        assert!(rpc.session_until(budget()).account(TOKEN, &server.block).await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert_eq!(rpc.status()["peer_retries"], json!({"attempted": PEER_RETRIES, "recovered": 0}));
+
+        // With proof endpoints configured the peers are not asked again: the
+        // failure goes to the endpoints, as before.
+        let (snap, _) = snap_with(vec![(peer(1), 2)], Arc::new(|_, _| (Duration::ZERO, Err(Failure::Unavailable("no".into())))));
+        let rpc = Arc::new(ProofRpc::new(vec![EndpointConfig { url: "http://127.0.0.1:9".into() }], test_client(), 11155111, (0, 0))
+            .unwrap().with_snap(snap));
+        assert!(rpc.session_until(budget()).account(TOKEN, &server.block).await.is_err());
+        assert_eq!(rpc.status()["peer_retries"]["attempted"], 0);
+    }
+
+    /// Failure injection for the retry. A peer that lies is excluded, and the
+    /// retry gets the verified answer from another one; the lie is never
+    /// returned. A peer that never answers costs at most the request's own
+    /// deadline. Requests for the same state during retries share lookups.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retries_survive_injected_lies_silence_and_concurrency() {
+        use crate::snap::{Failure, tests::{Server, TOKEN, peer, snap_with}};
+        use reth_eth_wire::snap::{AccountData, SnapProtocolMessage};
+        let server = Arc::new(Server::new(TOKEN, vec![], 9));
+        let budget = || Instant::now() + Duration::from_secs(4);
+        let provider_free = |snap| Arc::new(ProofRpc::new(vec![], test_client(), 11155111, (0, 0)).unwrap().with_snap(snap));
+
+        // Peer 1 lies (a changed balance, so its proof fails); peer 2 has not
+        // imported the block on the first request.
+        let first = Arc::new(AtomicBool::new(true));
+        let (honest, unseen) = (server.clone(), first.clone());
+        let (snap, transport) = snap_with(vec![(peer(1), 2), (peer(2), 2)], Arc::new(move |asked, request| {
+            let mut answer = honest.answer(request, 64);
+            if asked == peer(1) {
+                if let Ok(SnapProtocolMessage::AccountRange(reply)) = answer.as_mut() {
+                    let mut forged = honest.account;
+                    forged.balance += U256::from(1);
+                    reply.accounts[0] = AccountData::from_trie_account(reply.accounts[0].hash, &forged);
+                }
+            } else if unseen.swap(false, Ordering::SeqCst) {
+                answer = Err(Failure::Unavailable("root not served yet".into()));
+            }
+            (Duration::from_millis(10), answer)
+        }));
+        let rpc = provider_free(snap);
+        let account = rpc.session_until(budget()).account(TOKEN, &server.block).await.unwrap();
+        assert_eq!(account, server.account, "only the verified answer is returned");
+        let asked_liar = transport.log.lock().unwrap().iter().filter(|(p, _)| *p == peer(1)).count();
+        assert!(asked_liar <= 1, "the lying peer is excluded once caught");
+
+        // A silent peer and one that never serves the root: the request ends
+        // by its deadline (plus one SNAP timeout at most), never later.
+        let (snap, _) = snap_with(vec![(peer(1), 2), (peer(2), 2)], Arc::new(|asked, _| {
+            if asked == peer(1) { (Duration::from_secs(30), Err(Failure::Timeout)) }
+            else { (Duration::from_millis(10), Err(Failure::Unavailable("never".into()))) }
+        }));
+        let rpc = provider_free(snap);
+        let started = Instant::now();
+        assert!(rpc.session_until(budget()).account(TOKEN, &server.block).await.is_err());
+        assert!(started.elapsed() < Duration::from_millis(4_500), "{:?}", started.elapsed());
+        assert!(rpc.status()["peer_retries"]["attempted"].as_u64().unwrap() <= PEER_RETRIES as u64);
+
+        // Eight requests for the same account while the first two peer
+        // requests fail: all get the verified account, through shared lookups.
+        let failing = Arc::new(AtomicUsize::new(2));
+        let (honest, left) = (server.clone(), failing.clone());
+        let (snap, transport) = snap_with(vec![(peer(1), 2), (peer(2), 2)], Arc::new(move |_, request| {
+            if left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+                return (Duration::from_millis(50), Err(Failure::Transport("session closed".into())));
+            }
+            (Duration::from_millis(50), honest.answer(request, 64))
+        }));
+        let rpc = provider_free(snap);
+        let lookups = (0..8).map(|_| {
+            let rpc = rpc.clone();
+            let block = server.block;
+            async move { rpc.session_until(budget()).account(TOKEN, &block).await }
+        });
+        for found in futures_util::future::join_all(lookups).await {
+            assert_eq!(found.unwrap(), server.account);
+        }
+        assert!(transport.log.lock().unwrap().len() <= 4, "{} peer requests", transport.log.lock().unwrap().len());
     }
 }

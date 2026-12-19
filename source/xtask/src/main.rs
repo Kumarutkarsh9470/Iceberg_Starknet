@@ -18,9 +18,11 @@ const FETCH_MARKER: &str = ".iceberg-fetched";
 /// Repository paths the installed app reads (tracked files only, via `git ls-files`: an untracked or ignored file,
 /// such as a local key or token, is never shipped).
 const APP_PATHS: &[&str] = &["src", "fixtures", "wallet", "contracts/artifacts", "rpc-handler/config.iceberg.sepolia.toml", "packaging/tor/torrc", "LICENSE",
-    // The Verified RPC demo (verified_rpc/): its profile, its own torrc and the background-renewal scripts; its binary is bin/VERIFIED_RPC_BIN.
-    "verified_rpc/config.verified.sepolia.toml", "verified_rpc/packaging/tor/torrc", "verified_rpc/packaging/checkpoint-renewal"];
-/// The Verified RPC demo's handler in bin/: its own build of verified_rpc/, renamed (rpc-handler's is eth-p2p-crawler).
+    // The Verified RPC page runs the strict build (bin/VERIFIED_RPC_BIN) with its own profile, torrc and renewal scripts.
+    "rpc-handler/config.iceberg.sepolia.strict.toml",
+    "rpc-handler/config.verified.sepolia.toml", "rpc-handler/packaging/tor/torrc", "rpc-handler/packaging/checkpoint-renewal"];
+/// The strict build of the unified RPC core (roadmap 3.1: no execution provider), renamed in bin/. The app's own handler,
+/// eth-p2p-crawler, is the compatibility build (`--features legacy-provider`) because its profile names a provider.
 const VERIFIED_RPC_BIN: &str = "verified-rpc-handler";
 /// Set to 1 (CI's Linux runners, short of disk): delete each handler's build tree once its binary is copied (~3 GB each).
 const FREE_BUILDS_ENV: &str = "ICEBERG_XTASK_FREE_BUILDS";
@@ -776,21 +778,21 @@ fn bundle(m: &Manifest, target: &str, flavour: &str) -> R<PathBuf> {
     let ui_dest = if target.starts_with("macos") { stage.join(format!("{APP_NAME}.app")).join("Contents").join("MacOS").join("iceberg") } else { bin.join(exe(target, "iceberg")) };
     copy_file(&out.join(exe(target, "iceberg")), &ui_dest)?;
     copy_file(&out.join(exe(target, "iceberg-engine")), &bin.join(exe(target, "iceberg-engine")))?;
-    let mut crawler = Command::new("cargo");
-    crawler.args(["build", "--release", "--locked", "--manifest-path", "rpc-handler/Cargo.toml", "--target", &t.rust]);
-    repro.apply(&mut crawler, target, &[]);
-    sh(&mut crawler)?;
-    copy_file(&Path::new("rpc-handler").join("target").join(&t.rust).join("release").join(exe(target, "eth-p2p-crawler")), &bin.join(exe(target, "eth-p2p-crawler")))?;
-    // The Verified RPC demo's own handler (a separate crate and lock file), with the same reproducibility flags.
-    let mut verified = Command::new("cargo");
-    verified.args(["build", "--release", "--locked", "--manifest-path", "verified_rpc/Cargo.toml", "--target", &t.rust]);
-    repro.apply(&mut verified, target, &[]);
-    sh(&mut verified)?;
-    copy_file(&Path::new("verified_rpc").join("target").join(&t.rust).join("release").join(exe(target, "eth-p2p-crawler")), &bin.join(exe(target, VERIFIED_RPC_BIN)))?;
-    if std::env::var(FREE_BUILDS_ENV).as_deref() == Ok("1") {
-        for dir in ["rpc-handler", "verified_rpc"] {
-            let _ = fs::remove_dir_all(Path::new(dir).join("target").join(&t.rust));
+    // One crate, two builds (roadmap 3.1), with the same reproducibility flags: strict first (no provider), copied
+    // before the compatibility build replaces the binary in the shared target directory.
+    let handler_out = Path::new("rpc-handler").join("target").join(&t.rust).join("release").join(exe(target, "eth-p2p-crawler"));
+    for (features, name) in [(None, VERIFIED_RPC_BIN), (Some("legacy-provider"), "eth-p2p-crawler")] {
+        let mut crawler = Command::new("cargo");
+        crawler.args(["build", "--release", "--locked", "--manifest-path", "rpc-handler/Cargo.toml", "--target", &t.rust]);
+        if let Some(features) = features {
+            crawler.args(["--features", features]);
         }
+        repro.apply(&mut crawler, target, &[]);
+        sh(&mut crawler)?;
+        copy_file(&handler_out, &bin.join(exe(target, name)))?;
+    }
+    if std::env::var(FREE_BUILDS_ENV).as_deref() == Ok("1") {
+        let _ = fs::remove_dir_all(Path::new("rpc-handler").join("target").join(&t.rust));
     }
     if target.starts_with("macos") {
         mac_fix_libpython(&bin.join("iceberg-engine"), &py_home)?;

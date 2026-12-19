@@ -170,13 +170,39 @@ pub fn carry_wallet<R>(work: impl FnOnce() -> R) -> impl FnOnce() -> R {
     }
 }
 
+// ------------------------------------------------------------ privacy mode
+
+static STRICT_PRIVACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+pub const STRICT_PRIVACY_REFUSED: &str =
+    "strict privacy: Tor could not carry this, and it is never sent directly (privacy_mode = strict)";
+
+/// Set once at startup from `privacy_mode` (roadmap 5.1).
+pub fn set_strict_privacy(strict: bool) {
+    let _ = STRICT_PRIVACY.set(strict);
+}
+
+/// Strict privacy: nothing wallet-specific leaves this computer except over
+/// Tor. Egress already refuses direct fallback (`fallback_direct = false`);
+/// the wallet-read and broadcast paths check this before any direct route.
+pub fn strict_privacy() -> bool {
+    STRICT_PRIVACY.get().copied().unwrap_or(false)
+}
+
 // ------------------------------------------------------------------ egress
+
+/// Whether this build may contact an execution provider at all (plan R5,
+/// AB7). Only the separately built legacy artifact (`--features
+/// legacy-provider`) can; the Iceberg build refuses every such request.
+pub const PROVIDER_ENABLED: bool = cfg!(feature = "legacy-provider");
+pub const PROVIDER_REFUSED: &str =
+    "this build has no execution provider (plan R5, AB7); only the legacy build (--features legacy-provider) can use one";
 
 /// What an outbound request is for. It selects the isolation key and whether
 /// the request is routed over Tor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Purpose {
-    /// Execution endpoints: requests that can name a wallet.
+    /// Execution endpoints: requests that can name a wallet. Refused in the
+    /// Iceberg build ([`PROVIDER_ENABLED`]).
     Provider,
     Beacon,
     Discovery,
@@ -345,6 +371,11 @@ impl SendError {
     /// The server answered with an error status.
     pub fn is_status(&self) -> bool {
         matches!(self, Self::Http(error) if error.is_status())
+    }
+
+    /// The server refused the request for now: 429, or 503 (overloaded).
+    pub fn is_rate_limit(&self) -> bool {
+        matches!(self, Self::Http(error) if error.status().is_some_and(|status| matches!(status.as_u16(), 429 | 503)))
     }
 }
 
@@ -720,6 +751,11 @@ impl Egress {
     where
         F: Future<Output = Result<T, Failed>>,
     {
+        // Plan R5 and AB7: every outbound HTTP request passes here, so an
+        // execution-provider request is refused before any connection opens.
+        if purpose == Purpose::Provider && !PROVIDER_ENABLED {
+            return Err(SendError::Refused(PROVIDER_REFUSED.into()));
+        }
         let url = reqwest::Url::parse(url).map_err(|error| SendError::Refused(format!("invalid URL: {error}")))?;
         let left = || how.deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
         let bounded = || match (how.timeout, left()) {

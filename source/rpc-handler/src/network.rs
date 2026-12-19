@@ -1,24 +1,28 @@
-use crate::types::UiUpdate;
+use crate::types::{PeerInfo, PeerUpdateData, UiUpdate};
 use alloy_consensus::Transaction;
 use alloy_eips::eip2718::Encodable2718;
 use alloy_primitives::B256;
+use alloy_primitives::Sealable;
 use anyhow::Result;
 use dashmap::DashMap;
 use reth_chainspec::ChainSpec;
 use reth_chainspec::Head;
 use reth_eth_wire::{
-    GetPooledTransactions, NewPooledTransactionHashes,
+    GetBlockBodies, GetBlockHeaders, GetPooledTransactions, NewPooledTransactionHashes,
     PooledTransactions, UnifiedStatus,
 };
 use reth_network::p2p::error::RequestError;
+use reth_network::p2p::headers::client::HeadersDirection;
 use reth_network::transactions::NetworkTransactionEvent;
+use reth_network::types::BlockHashOrNumber;
 use reth_network::{NetworkHandle, PeerRequest};
 use reth_network_api::{
     NetworkEvent, PeerId, Peers,
     events::{PeerEvent, SessionInfo},
 };
-use reth_primitives::TransactionSigned;
+use reth_primitives::{Block, TransactionSigned};
 use reth_primitives_traits::SignerRecoverable;
+use reth_tasks::Runtime as TaskExecutor;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::spawn;
@@ -91,7 +95,20 @@ impl EthP2PHandler {
         };
         self.peers.insert(peer_id, peer_info_struct);
 
-        let _ = self.ui_tx.send(UiUpdate::PeerUpdate(self.peers.len()));
+        let connected_peers_info: Vec<PeerInfo> = self
+            .peers
+            .iter()
+            .map(|entry| PeerInfo {
+                id: *entry.key(),
+                client_version: entry.value().session_info.client_version.to_string(),
+            })
+            .collect();
+
+        let update_data = PeerUpdateData {
+            connected_peers: connected_peers_info,
+            timestamp: Instant::now(),
+        };
+        let _ = self.ui_tx.send(UiUpdate::PeerUpdate(update_data));
     }
 
     pub async fn handle_network_event_wrapper(&self, event: NetworkEvent) -> Result<()> {
@@ -254,4 +271,74 @@ fn describe_transaction(tx: &TransactionSigned) -> serde_json::Value {
         "nonce":tx.nonce(),"gas":tx.gas_limit(),"input_bytes":tx.input().len(),
         "raw":if tx.input().len() <= 2048 { Some(format!("0x{}",hex::encode(tx.encoded_2718()))) } else { None },
         "raw_omitted":tx.input().len() > 2048})
+}
+
+pub fn spawn_block_poller(
+    executor: &TaskExecutor,
+    network_handle: NetworkHandle,
+    peers: Arc<DashMap<PeerId, PeerSessionInfo>>,
+    block_sender: UnboundedSender<Block>,
+) {
+    let poller_task = async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(6));
+        let mut target_block: u64 = 0;
+
+        loop {
+            interval.tick().await;
+
+            if let Some(peer_entry) = peers.iter().next() {
+                let peer_id = *peer_entry.key();
+                let peer_best_hash = peer_entry.value().status.blockhash;
+
+                // On first run, query the peer's advertised best blockhash to sync our target_block height
+                let start_block = if target_block == 0 {
+                    BlockHashOrNumber::Hash(peer_best_hash)
+                } else {
+                    BlockHashOrNumber::Number(target_block)
+                };
+
+                let (header_tx, header_rx) = oneshot::channel();
+                let get_headers_req = PeerRequest::GetBlockHeaders {
+                    request: GetBlockHeaders {
+                        start_block,
+                        limit: 1,
+                        skip: 0,
+                        direction: HeadersDirection::Rising,
+                    },
+                    response: header_tx,
+                };
+                network_handle.send_request(peer_id, get_headers_req);
+
+                if let Ok(Ok(Ok(headers_res))) =
+                    tokio::time::timeout(Duration::from_secs(5), header_rx).await
+                {
+                    if let Some(header) = headers_res.0.into_iter().next() {
+                        let block_hash = header.clone().seal_slow().hash();
+
+                        let (body_tx, body_rx) = oneshot::channel();
+                        let get_bodies_req = PeerRequest::GetBlockBodies {
+                            request: GetBlockBodies(vec![block_hash]),
+                            response: body_tx,
+                        };
+                        network_handle.send_request(peer_id, get_bodies_req);
+
+                        if let Ok(Ok(Ok(bodies_res))) =
+                            tokio::time::timeout(Duration::from_secs(5), body_rx).await
+                        {
+                            if let Some(body) = bodies_res.0.into_iter().next() {
+                                let full_block = Block { header, body };
+                                target_block = full_block.number + 1;
+
+                                if block_sender.send(full_block).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    executor.spawn_task(Box::pin(poller_task));
 }

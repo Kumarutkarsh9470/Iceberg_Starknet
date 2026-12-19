@@ -202,9 +202,19 @@ impl TieredDb {
         })
     }
 
+    /// The operation's one deadline, and its dependency-fetch rounds (plan
+    /// 5.3 step 6, N8), bound every fetch. A late miss in the exact pass is
+    /// fetched at the same pin and execution continues with the proven value:
+    /// the EVM is deterministic, so this equals restarting the pass, and no
+    /// speculative value ever reaches a result.
     fn check_budget(&self) -> anyhow::Result<()> {
         if std::time::Instant::now() >= self.deadline {
             anyhow::bail!("{}", crate::proof_rpc::BUDGET_EXHAUSTED);
+        }
+        let rounds = self.waves.load(Ordering::Relaxed);
+        if rounds > crate::bal::limits::MAX_DEPENDENCY_ROUNDS {
+            anyhow::bail!("{}: {rounds} dependency-fetch rounds exceed the limit of {}",
+                crate::proof_rpc::BUDGET_EXHAUSTED, crate::bal::limits::MAX_DEPENDENCY_ROUNDS);
         }
         Ok(())
     }
@@ -722,18 +732,26 @@ impl LocalEvm {
 
     /// Executes `method` locally, or returns `None` to forward it.
     pub async fn execute(&self, method: &str, params: &Value) -> Option<Outcome> {
+        self.execute_explained(method, params).await.ok()
+    }
+
+    /// The same, with the reason when it is not executed locally
+    /// (`not_executable` for a method this does not execute).
+    pub async fn execute_explained(&self, method: &str, params: &Value) -> Result<Outcome, &'static str> {
         let (counter, name) = match method {
             "eth_call" => (&self.counters.calls, "eth_call"),
             "eth_estimateGas" => (&self.counters.estimates, "eth_estimateGas"),
             "eth_createAccessList" => (&self.counters.access_lists, "eth_createAccessList"),
-            _ => return None,
+            _ => return Err("not_executable"),
         };
         let started = std::time::Instant::now();
+        let mut declined = "not_executable";
         let result = match self.try_execute(method, params).await {
             Ok(outcome) => Some(outcome),
             Err(reason) => {
-                crate::provenance::note(|record| record.fallback(reason));
                 *self.forwarded.lock().unwrap().entry(reason).or_default() += 1;
+                crate::provenance::note(|record| record.fallback(reason));
+                declined = reason;
                 None
             }
         };
@@ -767,7 +785,7 @@ impl LocalEvm {
                 tracing::debug!(method, "Local execution unavailable; forwarding");
             }
         }
-        result
+        result.ok_or(declined)
     }
 
     fn tiered_db(&self, published: Arc<crate::bal::Published>, deadline: std::time::Instant, plain: BTreeSet<Address>) -> TieredDb {
@@ -1225,6 +1243,15 @@ fn estimate(
 pub(crate) mod operations;
 pub(crate) mod strict_transfer;
 
+#[cfg(test)]
+mod replay_export;
+
+#[cfg(test)]
+mod policy_wallet_fixture;
+
+#[cfg(test)]
+mod cooperative_fixture;
+
 fn same_list(a: &AccessList, b: &AccessList) -> bool {
     let key = |list: &AccessList| -> BTreeMap<Address, BTreeSet<B256>> {
         list.0
@@ -1475,6 +1502,7 @@ mod tests {
         json!(B256::from(U256::from(value)).to_string())
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cold_misses_are_verified_once_and_warm_requests_stay_local() {
         let setup = Setup::new(&[]).await;
@@ -1491,6 +1519,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn generated_access_lists_charge_the_same_gas_with_legacy_price_fields() {
         let setup = Setup::new(&[]).await;
@@ -1503,6 +1532,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn access_lists_preserve_unused_entries_and_meter_them() {
         let setup = Setup::new(&[]).await;
@@ -1523,6 +1553,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn access_list_execution_zeroes_base_fee_only_for_fee_free_calls() {
         let setup = Setup::new(&[]).await;
@@ -1541,6 +1572,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn misses_are_found_first_and_fetched_together() {
         let mut setup = Setup::new(&[]).await;
@@ -1560,6 +1592,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn estimate_searches_in_memory_and_its_result_is_sufficient() {
         let setup = Setup::new(&[]).await;
@@ -1585,6 +1618,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn transfers_that_run_no_code_are_estimated_exactly() {
         let setup = Setup::new(&[]).await;
@@ -1601,6 +1635,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn other_estimates_follow_the_reference_search() {
         let setup = Setup::new(&[]).await;
@@ -1632,6 +1667,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fee_free_calls_read_a_zero_base_fee_and_estimates_the_real_one() {
         let setup = Setup::new(&[]).await;
@@ -1648,6 +1684,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reverts_return_their_data() {
         let setup = Setup::new(&[]).await;
@@ -1669,6 +1706,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn proven_state_is_kept_and_only_watched_rows_are_pinned() {
         let setup = Setup::new(&[WRITER]).await;
@@ -1688,6 +1726,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn verified_blocks_update_reads_and_execution_without_lookups() {
         let setup = Setup::new(&[WALLET]).await;
@@ -1720,6 +1759,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn watched_reads_make_no_outbound_calls_when_synced() {
         let setup = Setup::new(&[WALLET, READER]).await;
@@ -1770,6 +1810,7 @@ mod tests {
         snap_with(peers, Arc::new(|_, _| (std::time::Duration::ZERO, Err(Failure::Unavailable("root not served".into())))))
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn proof_endpoints_are_asked_only_for_state_peers_could_not_provide() {
         let (snap, peers) = peers_without_the_state(2);
@@ -1806,6 +1847,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_no_snap_peer_connected_the_endpoints_answer_at_once() {
         let (snap, peers) = peers_without_the_state(0);
@@ -1817,6 +1859,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn requests_that_cannot_be_answered_exactly_are_forwarded() {
         let setup = Setup::new(&[]).await;
@@ -1854,6 +1897,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_budget_bounds_slow_providers() {
         let mut setup = Setup::new(&[]).await;
@@ -1868,6 +1912,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_estimate_stays_on_its_block_while_newer_blocks_are_published() {
         let call = json!({"from": WALLET.to_string(), "to": WRITER.to_string()});
@@ -1931,6 +1976,7 @@ mod tests {
         exec
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn provenance_names_the_pin_its_anchor_and_what_left_this_computer() {
         use crate::provenance::traced;
@@ -1975,6 +2021,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_retained_older_block_is_answered_locally_at_that_block() {
         // Faults.md 3.1: a request naming block N after N+1 is served.
@@ -2002,6 +2049,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_older_pin_is_completed_there_and_selectors_resolve_once() {
         // RPC spec 3.1: state not yet known at an older retained pin is proven
@@ -2055,6 +2103,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_older_block_above_the_newest_verified_one_is_not_answered() {
         // N verified (the setup), then N+1 and N+2 only provisional.
@@ -2070,6 +2119,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_just_behind_waits_for_the_next_block_instead_of_forwarding() {
         let setup = Setup::new(&[]).await;
@@ -2093,6 +2143,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn head_advancement_beyond_retention_does_not_invalidate_execution() {
         let mut setup = Setup::new(&[]).await;
@@ -2118,6 +2169,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn staleness_bounds_differ_by_request_class_and_forwards_say_why() {
         let setup = Setup::new(&[WALLET]).await;
@@ -2148,6 +2200,7 @@ mod tests {
         setup.cleanup().await;
     }
 
+    #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lagging_head_is_served_only_within_the_bound() {
         let setup = Setup::new(&[]).await;

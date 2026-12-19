@@ -12,7 +12,7 @@ const HASH_HEAD: usize = 10;
 const HASH_TAIL: usize = 8;
 
 // Verified RPC page: a secondary demo (src/iceberg_engine/vrpc.py), separate from the core flow like the cloud key
-// page. It drives its own copy of the RPC Handler (verified_rpc/, 127.0.0.1:8020): start and stop it, watch it
+// page. It drives its own copy of the RPC Handler (rpc-handler/, 127.0.0.1:8020): start and stop it, watch it
 // verify the chain, read state and review transfers through it, recover its consensus anchor, and send a small
 // real transfer from this section's own demo key. The handler uses this section's own Tor client (127.0.0.1:9160),
 // started with it. Nothing here touches the app's own RPC, Tor client, wallets or payments.
@@ -400,7 +400,7 @@ fn handler(app: &App) -> El<'_> {
         "starting" | "connecting" => Some((format!("Tor: this section's own client on {socks}, connecting ({tor_percent}%){}.", detail.map(|d| format!(": {d}")).unwrap_or_default()), p.muted)),
         "ready" if tor_flag("started_here") => Some((format!("Tor: this section's own client on {socks}, started by this page (not the app's)."), p.text)),
         "ready" => Some((format!("Tor: this section's port {socks} was already answering (started outside this page)."), p.text)),
-        "failed" | "exited" => Some((format!("Tor: {} The handler is not run without Tor. See verified_rpc/.state/verified-sepolia/tor.log.",
+        "failed" | "exited" => Some((format!("Tor: {} The handler is not run without Tor. See rpc-handler/.state/verified-sepolia/tor.log.",
             detail.unwrap_or("this section's Tor client did not connect.")), p.danger)),
         _ => None,
     };
@@ -408,12 +408,12 @@ fn handler(app: &App) -> El<'_> {
         body = body.push(text(t).size(SIZE_S).color(tone));
     }
     if flag("exited") {
-        body = body.push(note(p, "The handler this page started has exited: see verified_rpc/.state/verified-sepolia/handler.log."));
+        body = body.push(note(p, "The handler this page started has exited: see rpc-handler/.state/verified-sepolia/handler.log."));
     }
     if !flag("built") {
-        body = body.push(note(p, "Build it once: cargo build --release --locked in verified_rpc/ (or set ICEBERG_VERIFIED_RPC_BIN or ICEBERG_VERIFIED_RPC_WSL_BIN)."));
+        body = body.push(note(p, "Build it once: cargo build --release --locked in rpc-handler/ (or set ICEBERG_VERIFIED_RPC_BIN or ICEBERG_VERIFIED_RPC_WSL_BIN)."));
     }
-    body = body.push(note(p, "Its own copy, port 127.0.0.1:8020, peers, state and Tor client (verified_rpc/; Tor on 127.0.0.1:9160, never the app's). Consensus comes from a declared Beacon API, verified with a light client; Ethereum peers answer the rest, each answer checked. What cannot be verified is refused."));
+    body = body.push(note(p, "Its own copy, port 127.0.0.1:8020, peers, state and Tor client (rpc-handler/; Tor on 127.0.0.1:9160, never the app's). Consensus comes from a declared Beacon API, verified with a light client; Ethereum peers answer the rest, each answer checked. What cannot be verified is refused."));
     card(p, Icon::Shield, "Handler", None, body)
 }
 
@@ -512,7 +512,7 @@ fn demo_key(app: &App) -> El<'_> {
         None => {
             body = body.push(row![field(app, "password for the demo key (8+ characters)", Field::Password),
                 action("create demo key", when(app, Msg::CreateKey, v.v(Field::Password).len() >= 8), theme::secondary(p))].spacing(8).align_y(Alignment::Center));
-            body = body.push(note(p, "This section's own key, kept encrypted in verified_rpc/.state. It is not one of your wallets; fund it with a little Sepolia ETH."));
+            body = body.push(note(p, "This section's own key, kept encrypted in rpc-handler/.state. It is not one of your wallets; fund it with a little Sepolia ETH."));
         }
         Some(address) => {
             body = body.push(line(p, format!("Demo key {} · {}", model::safe(address), eth(v.key.as_ref().and_then(|k| model::s(k, &["balance_wei"]))))));

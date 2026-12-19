@@ -55,7 +55,7 @@ pub enum Page {
     Log,
     /// Secondary demo: unlinkable OpenRouter API keys (cloudkey.rs). Prompts leave the device.
     CloudKey,
-    /// Secondary demo: a verified RPC (vrpc.rs, verified_rpc/). Separate from the core flow.
+    /// Secondary demo: a verified RPC (vrpc.rs, rpc-handler/ with config.verified.sepolia.toml). Separate from the core flow.
     VerifiedRpc,
 }
 

@@ -3,10 +3,12 @@
 //! lists of every later block, and storage ranges downloaded at different
 //! pivots are brought to one final pivot.
 //!
-//! The rules match `StateDiff::from_bal`: a diff carries each changed field's
-//! final value; an account the block possibly destroyed is `wiped` and its
-//! storage writes in that block are not trusted. A wipe therefore makes the
-//! account's earlier storage unknown, and only later writes are known again.
+//! The rules match `StateDiff::resolve_lifecycle`: a diff carries each
+//! changed field's final value; an account whose storage the block reset (or
+//! may have reset) is `wiped`, and only its writes after the reset are kept.
+//! A wipe therefore makes the account's earlier storage unknown, and only
+//! later writes are known again. An account the block hid (rule 6) cannot be
+//! rolled forward at all.
 //! Every complete storage set healed here is still checked against the final
 //! pivot's storage root before coverage is granted, so a healing mistake can
 //! only fail closed.
@@ -14,16 +16,20 @@ use crate::layers::{Account, StateDiff};
 use alloy_primitives::{B256, U256};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The account after `diffs` (oldest first), from its value before them.
-pub fn roll_account(mut account: Account, key: B256, diffs: &[Arc<StateDiff>]) -> Account {
+/// The account after `diffs` (oldest first), from its value before them, or
+/// `None` when a block hid it (its state after that block is not established).
+pub fn roll_account(mut account: Account, key: B256, diffs: &[Arc<StateDiff>]) -> Option<Account> {
     for diff in diffs {
+        if diff.unknown_accounts.contains(&key) {
+            return None;
+        }
         if let Some(changed) = diff.accounts.get(&key) {
             if let Some(balance) = changed.balance { account.balance = balance; }
             if let Some(nonce) = changed.nonce { account.nonce = nonce; }
             if let Some(code_hash) = changed.code_hash { account.code_hash = code_hash; }
         }
     }
-    account
+    Some(account)
 }
 
 /// The slot after `diffs`, or `None` when a lifecycle wipe makes it unknown.
@@ -117,8 +123,12 @@ mod tests {
         let mut second = StateDiff::default();
         second.accounts.insert(key, AccountFields { nonce: Some(4), ..Default::default() });
         let start = Account { balance: U256::from(1), nonce: 3, code_hash: KECCAK256_EMPTY };
-        let rolled = roll_account(start, key, &[Arc::new(first), Arc::new(second), diff(k(2), &[], false)]);
+        let rolled = roll_account(start, key, &[Arc::new(first.clone()), Arc::new(second), diff(k(2), &[], false)]).unwrap();
         assert_eq!((rolled.balance, rolled.nonce, rolled.code_hash), (U256::from(9), 4, KECCAK256_EMPTY));
+        // A block that hid the account ends the roll: its later state is not established.
+        let mut hidden = StateDiff::default();
+        hidden.unknown_accounts.insert(key);
+        assert_eq!(roll_account(start, key, &[Arc::new(first), Arc::new(hidden)]), None);
     }
 
     #[test]

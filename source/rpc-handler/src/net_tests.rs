@@ -295,6 +295,7 @@ fn direct_requests(egress: &Egress) -> u64 {
     egress.status()["direct_requests"].as_u64().unwrap()
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn names_are_resolved_by_the_proxy_and_every_key_gets_its_own_circuit() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -335,6 +336,7 @@ async fn the_wallet_key_follows_spawned_tasks_and_blocking_threads() {
     assert_eq!(current_wallet(), None);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_shared_proof_lookup_uses_the_requesting_wallets_circuit() {
     use crate::proof_rpc::{EndpointConfig, ProofRpc, StateBlock};
@@ -350,6 +352,7 @@ async fn a_shared_proof_lookup_uses_the_requesting_wallets_circuit() {
     assert_eq!(proxy.seen()[0].user, "wallet:w7/proofs.onion");
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_timeout_is_retried_once_on_a_new_circuit_and_never_goes_direct() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -363,6 +366,7 @@ async fn a_timeout_is_retried_once_on_a_new_circuit_and_never_goes_direct() {
     assert_eq!(egress.status()["circuit_rotations"], 2);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn the_retry_succeeds_when_only_the_first_circuit_hangs() {
     let (_server, proxy, _control, egress) = served(Behaviour::HangOnce).await;
@@ -371,6 +375,7 @@ async fn the_retry_succeeds_when_only_the_first_circuit_hangs() {
     assert_eq!((egress.mode(), direct_requests(&egress)), (Mode::Tor, 0));
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_rate_limited_or_blocked_exit_is_left_once_for_another() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -388,6 +393,7 @@ async fn a_rate_limited_or_blocked_exit_is_left_once_for_another() {
     assert_eq!((proxy.seen().len(), direct_requests(&egress)), (5, 0));
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_403_with_a_json_rpc_error_keeps_the_circuit() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -409,6 +415,7 @@ fn only_json_rpc_errors_count_as_the_services_answer() {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_direct_rate_limit_is_not_retried() {
     let (server, _proxy, control, egress) = served(Behaviour::Forward).await;
@@ -422,6 +429,7 @@ fn hedging(egress: &Arc<Egress>, limit: Duration) -> Outbound {
     egress.client(Purpose::Provider, SLOW).hedged(HEDGE, limit)
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_slow_first_circuit_is_overtaken_and_the_faster_one_is_kept() {
     let (_server, proxy, _control, egress) = served(Behaviour::HangOnce).await;
@@ -438,6 +446,7 @@ async fn a_slow_first_circuit_is_overtaken_and_the_faster_one_is_kept() {
     assert_eq!(egress.status()["hedges"], 1);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn the_first_attempt_is_not_abandoned_when_a_second_starts() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -451,6 +460,7 @@ async fn the_first_attempt_is_not_abandoned_when_a_second_starts() {
     assert_eq!((proxy.seen().len(), egress.status()["hedges"].as_u64()), (2, Some(1)));
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn hedged_attempts_end_at_the_limit_and_are_only_two() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -462,6 +472,7 @@ async fn hedged_attempts_end_at_the_limit_and_are_only_two() {
     assert_eq!((proxy.seen().len(), direct_requests(&egress)), (2, 0));
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn retries_and_later_requests_share_one_deadline() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -486,6 +497,7 @@ async fn retries_and_later_requests_share_one_deadline() {
     assert_eq!(proxy.seen().len(), sent + 1);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_failure_that_is_not_a_timeout_is_neither_retried_nor_sent_directly() {
     let (_server, proxy, _control, egress) = served(Behaviour::Refuse).await;
@@ -495,6 +507,7 @@ async fn a_failure_that_is_not_a_timeout_is_neither_retried_nor_sent_directly() 
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn an_unbootstrapped_or_stopped_tor_means_direct_and_no_warm_connection_survives() {
     let (server, proxy, control, egress) = served(Behaviour::Forward).await;
@@ -534,6 +547,7 @@ async fn an_unbootstrapped_or_stopped_tor_means_direct_and_no_warm_connection_su
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_request_that_finds_tor_gone_switches_at_once() {
     let (server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -558,6 +572,7 @@ async fn without_a_fallback_requests_fail_while_tor_is_unavailable() {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn requests_wait_for_tor_at_startup_before_going_direct() {
     let server = Server::start().await;
@@ -589,6 +604,7 @@ async fn a_direct_stream_ends_when_tor_returns() {
     assert_eq!(ended.unwrap(), None);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn this_computer_is_reached_directly_and_onion_names_only_over_tor() {
     let server = Server::start().await;
@@ -606,6 +622,7 @@ async fn this_computer_is_reached_directly_and_onion_names_only_over_tor() {
     assert_eq!(direct_requests(&direct), 0);
 }
 
+#[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
 #[tokio::test]
 async fn a_cold_connection_is_opened_ahead_once_per_wallet_and_then_reused() {
     let (_server, proxy, _control, egress) = served(Behaviour::Forward).await;
@@ -678,12 +695,23 @@ fn wallet_keys_and_cookie_paths_are_parsed_strictly() {
 #[test]
 fn only_this_module_builds_clients_or_spawns_raw_tasks() {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // Every source file, including submodules (src/evm, src/evidence, ...).
+    let mut files = Vec::new();
+    let mut directories = vec![source];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() { directories.push(path) } else { files.push(path) }
+        }
+    }
     let mut checked = 0;
-    for entry in std::fs::read_dir(source).unwrap() {
-        let path = entry.unwrap().path();
+    for path in files {
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        // Test files may spawn plain tasks.
-        if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name.starts_with("net") && name != "network.rs" {
+        // Test-only fixtures and test files may build loopback clients and raw tasks.
+        if name.ends_with("_fixture.rs") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        if !name.ends_with(".rs") || name.starts_with("net") && name != "network.rs" {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
@@ -703,4 +731,39 @@ fn only_this_module_builds_clients_or_spawns_raw_tasks() {
         checked += 1;
     }
     assert!(checked > 20, "source files were not found");
+}
+
+/// Plan R5 and AB7: in the Iceberg build an execution-provider request is
+/// refused before any connection opens; other purposes still go out.
+#[cfg(not(feature = "legacy-provider"))]
+#[tokio::test]
+async fn the_iceberg_build_refuses_provider_requests_before_connecting() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = accepted.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buffer[..n]),
+                }
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await;
+        }
+    });
+    let egress = Egress::direct();
+    let provider = egress.client(Purpose::Provider, Duration::from_secs(2));
+    let refused = provider.fetch(&url, |http| http.post(&url).body("{}")).await;
+    assert!(matches!(refused, Err(SendError::Refused(_))), "provider request was not refused");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 0, "a provider connection was opened");
+    let beacon = egress.client(Purpose::Beacon, Duration::from_secs(2));
+    assert_eq!(beacon.fetch(&url, |http| http.get(&url)).await.unwrap(), b"{}".to_vec());
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

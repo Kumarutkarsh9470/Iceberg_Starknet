@@ -21,7 +21,7 @@ use std::{
 const MAX_TRANSACTIONS: usize = 16_384;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 const LOCAL_TRANSACTIONS: usize = 1024;
-const LOCAL_BYTES: usize = 16 * 1024 * 1024;
+pub const LOCAL_BYTES: usize = 16 * 1024 * 1024;
 const LOCAL_TTL: Duration = Duration::from_secs(86400);
 const TTL: Duration = Duration::from_secs(600);
 const BATCH_BYTES: usize = 512 * 1024;

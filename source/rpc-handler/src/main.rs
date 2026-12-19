@@ -1,21 +1,30 @@
 mod analysis;
 mod api;
+mod availability;
 mod bal;
-mod budget;
 mod beacon;
+mod budget;
 mod tor_broadcast;
 mod tor_snap;
 mod tor_wire;
 mod chain;
 mod config;
+mod db;
 mod dial_backoff;
 mod discovery;
 mod evm;
 mod flat_store;
+mod history;
+mod icb;
+mod registry;
+mod footprint;
 mod good_peers;
 mod heal;
-mod history;
 mod layers;
+mod lifecycle;
+mod materialized;
+#[cfg(test)]
+mod integrity_fixture;
 mod net;
 mod network;
 mod oracle;
@@ -24,6 +33,7 @@ mod proof_rpc;
 mod provenance;
 mod snap;
 mod eth_data;
+mod evidence;
 mod snap_wire;
 mod relay;
 mod rpc;
@@ -32,11 +42,12 @@ mod state_store;
 mod submissions;
 mod telemetry;
 mod types;
+mod ui;
 
 use crate::{
     api::{ApiTransaction, AppState, create_router},
     config::{load_config, load_or_generate_key, setup_logging},
-    network::EthP2PHandler,
+    network::{EthP2PHandler, spawn_block_poller},
     oracle::GasOracle,
     types::UiUpdate,
 };
@@ -54,7 +65,7 @@ use reth_network::{
 };
 use reth_network_api::test_utils::PeersHandleProvider;
 use reth_network_api::{PeerId, Peers};
-use reth_primitives::TransactionSigned;
+use reth_primitives::{Block, TransactionSigned};
 use reth_storage_api::noop::NoopProvider;
 use reth_tasks::{RuntimeBuilder, RuntimeConfig, TokioConfig};
 use secp256k1::Secp256k1;
@@ -179,19 +190,84 @@ async fn shutdown_signal() -> Result<()> {
     Ok(())
 }
 
+/// Background renewal (`--renew-checkpoint`; scheduled every 4 hours while the
+/// app is closed, owner decision of 4 December). Renews the saved beacon
+/// checkpoint once under the light client's own rules and exits: a stale
+/// checkpoint is refused, never replaced, and no endpoint is trusted on first
+/// use. Skipped while this profile's crawler answers on its RPC address (it
+/// renews continuously). The outcome is written next to the checkpoint
+/// (`<checkpoint>.renewal.json`) for the app to show; a failure exits non-zero
+/// so the scheduler records it.
+async fn renew_checkpoint(config: &config::Config, egress: &Arc<net::Egress>) -> Result<()> {
+    let report_path = config.beacon_checkpoint_path.with_extension("renewal.json");
+    let unix = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    let write = |report: serde_json::Value| {
+        if let Some(parent) = report_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let temporary = report_path.with_extension("tmp");
+        if let Err(error) = std::fs::write(&temporary, report.to_string()).and_then(|()| std::fs::rename(&temporary, &report_path)) {
+            eprintln!("could not write {}: {error}", report_path.display());
+        }
+    };
+    if std::net::TcpStream::connect_timeout(&config.rpc_listen_addr, Duration::from_secs(1)).is_ok() {
+        write(serde_json::json!({"at_unix": unix(), "outcome": "skipped", "detail": "the crawler is running and renews the checkpoint itself"}));
+        println!("skipped: the crawler is running and renews the checkpoint itself");
+        return Ok(());
+    }
+    // Tor's availability decides whether requests use it or go direct (tor_fallback_direct): without the
+    // monitor a profile with Tor on would wait for a Tor client that never comes.
+    let _monitor = net::spawn(egress.clone().monitor());
+    let url = config.beacon_api_url.clone().ok_or_else(|| anyhow::anyhow!("renewal needs beacon_api_url"))?;
+    anyhow::ensure!(matches!(config.chain, config::Network::Sepolia), "renewal supports sepolia only");
+    let checkpoint = config.beacon_checkpoint.as_deref()
+        .map(|raw| raw.parse::<B256>().map_err(|_| anyhow::anyhow!("Invalid beacon_checkpoint: {raw}")))
+        .transpose()?;
+    let oracle = beacon::BeaconOracle::new(url, &config.beacon_api_fallback_urls,
+        egress.client(net::Purpose::Beacon, BEACON_TIMEOUT), beacon::Network::sepolia(), checkpoint,
+        config.beacon_checkpoint_path.clone(), false)?;
+    let outcome = match tokio::time::timeout(Duration::from_secs(180), oracle.renew_once()).await {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!("renewal took longer than 180 s")),
+    };
+    match outcome {
+        Ok(renewed) => {
+            write(serde_json::json!({"at_unix": unix(), "outcome": "renewed", "detail": renewed}));
+            println!("renewed: {renewed}");
+            Ok(())
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            write(serde_json::json!({"at_unix": unix(), "outcome": "failed", "detail": message}));
+            Err(error)
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut app_config = load_config()?;
+    // Provider-free: remove every execution HTTP route at construction,
+    // including background head polls, proof probes and receipt lookups.
+    // The Iceberg build refuses provider endpoints outright (plan AB7).
+    app_config.apply_execution_rpc_policy()?;
     anyhow::ensure!(
         !app_config.strict_review_enabled || !app_config.execution_rpc_enabled,
         "strict_review_enabled requires execution_rpc_enabled = false"
     );
-    // Provider-free: remove every execution HTTP route at construction,
-    // including background head polls, proof probes and receipt lookups.
-    app_config.apply_execution_rpc_policy();
     setup_logging(app_config.debug_logging);
+    // Roadmap 5.1: strict privacy never routes wallet traffic directly.
+    net::set_strict_privacy(app_config.privacy_mode == config::PrivacyMode::Strict);
+    if app_config.privacy_mode == config::PrivacyMode::Strict {
+        anyhow::ensure!(app_config.tor_enabled && app_config.tor_broadcast,
+            "privacy_mode = strict needs tor_enabled and tor_broadcast");
+    }
+    tracing::info!(mode = ?app_config.privacy_mode, provider_build = net::PROVIDER_ENABLED, "Privacy mode");
     // Every outbound HTTP request goes through this (see net.rs).
     let egress = net::Egress::new(app_config.tor()?);
+    if app_config.renew_checkpoint {
+        return renew_checkpoint(&app_config, &egress).await;
+    }
 
     println!("===========================================================");
     println!("🚀 Starting Ethereum P2P Mempool Crawler (Console Mode)...");
@@ -279,11 +355,13 @@ async fn main() -> Result<()> {
         mpsc::unbounded_channel::<Arc<TransactionSigned>>();
     let (db_writer_tx, mut db_writer_rx) = mpsc::unbounded_channel::<analysis::TxAnalysisResult>();
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<UiUpdate>();
+    let (block_sender, mut block_receiver) = mpsc::unbounded_channel::<Block>();
     // Transactions seen in gossip, by hash; entries older than SEEN_FOR are
     // pruned so lookups stay constant-time and memory stays bounded.
     let public_tx_cache = Arc::new(RwLock::new(HashMap::<B256, Instant>::new()));
     const SEEN_FOR: Duration = Duration::from_secs(600);
     let print_transactions = app_config.print_transactions;
+    let block_db_writer_tx = db_writer_tx.clone();
     let peers = Arc::new(DashMap::new());
     let peer_telemetry = Arc::new(telemetry::PeerTelemetry::default());
     let transaction_relay = Arc::new(relay::Relay::new(chain_id, app_config.relay_enabled));
@@ -325,6 +403,12 @@ async fn main() -> Result<()> {
     let nat = config::nat_resolver(&app_config.p2p_nat)?;
 
     let snap1_sessions = Arc::new(DashMap::new());
+    // Plan A8: the Iceberg subprotocol, offered only to configured participants.
+    let (participant_requests_tx, participant_requests) = tokio::sync::mpsc::channel(64);
+    let participants = (!app_config.iceberg_participants.is_empty())
+        .then(|| icb::parse_participants(&app_config.iceberg_participants))
+        .transpose()?
+        .map(|allowed| icb::Participants::new(allowed, chain_id, icb::registry_digest(chain_id), participant_requests_tx));
     let mut config_builder: NetworkConfigBuilder<EthNetworkPrimitives> =
         NetworkConfigBuilder::new(secret_key, executor.clone())
             .listener_addr(app_config.p2p_listen_addr)
@@ -349,6 +433,9 @@ async fn main() -> Result<()> {
     if app_config.snap_enabled {
         config_builder = config_builder.with_snap(true)
             .add_rlpx_sub_protocol(snap_wire::Snap1(snap1_sessions.clone()));
+    }
+    if let Some(participants) = &participants {
+        config_builder = config_builder.add_rlpx_sub_protocol(icb::Handler(participants.clone()));
     }
 
     let client = NoopProvider::<ChainSpec>::new(chain_spec.clone());
@@ -446,7 +533,17 @@ async fn main() -> Result<()> {
                 beacon::Network::sepolia(),
                 checkpoint,
                 app_config.beacon_checkpoint_path.clone(),
+                app_config.beacon_checkpoint_first_use,
             )?);
+            beacon::validate_recovery_endpoints(&app_config.beacon_recovery_endpoints)?;
+            oracle.set_recovery_endpoints(app_config.beacon_recovery_endpoints.clone());
+            // Plan E-4: participants relay the light-client objects they hold.
+            // Each side verifies what it receives from its own checkpoint.
+            if let Some(participants) = &participants {
+                oracle.set_relay(participants.clone());
+                let source = oracle.clone();
+                participants.set_consensus_source(Arc::new(move || source.relay_objects()));
+            }
             executor.spawn_task(oracle.clone().run());
             executor.spawn_task(oracle.clone().run_events());
             bal::HeadSource::Beacon(oracle)
@@ -457,6 +554,8 @@ async fn main() -> Result<()> {
         ),
         (None, _) => {
             anyhow::ensure!(app_config.beacon_api_fallback_urls.is_empty(), "Beacon fallbacks require beacon_api_url");
+            // The provider's newest block is unauthenticated (plan R3): legacy build only.
+            anyhow::ensure!(net::PROVIDER_ENABLED, "beacon_api_url is required: this build authenticates every head through consensus (plan R2, R3)");
             bal::HeadSource::Provider
         }
     };
@@ -534,6 +633,11 @@ async fn main() -> Result<()> {
         app_config.serving_lag(),
     ));
     state_view.set_journal_outcome(format!("{journal:?}"));
+    // Plan 5.4 (N8): every current-state answer passes the consensus checks.
+    if let bal::HeadSource::Beacon(oracle) = &head_source {
+        let oracle = oracle.clone();
+        state_view.install_consensus(bal::ConsensusGate::new(Box::new(move || oracle.clock.check())));
+    }
     let bal_sync = Arc::new(
         bal::BalSync::new(
             state_view.clone(),
@@ -561,8 +665,17 @@ async fn main() -> Result<()> {
             preload_contracts,
         ),
     );
+    // Plan C-5: the saved journal's size counts as unfinalized data.
+    bal_sync.set_journal_path(app_config.layers_journal_path.clone());
     executor.spawn_task(bal_sync.clone().run());
     executor.spawn_task(bal_sync.clone().activity_worker());
+    if let Some(participants) = &participants {
+        bal_sync.set_participants(participants.clone());
+        executor.spawn_task(bal_sync.clone().serve_participants(participant_requests));
+    }
+    if app_config.evidence_renewal_blocks > 0 && app_config.beacon_api_url.is_some() {
+        executor.spawn_task(bal_sync.clone().evidence_loop(app_config.evidence_renewal_blocks));
+    }
     let bal_sync_for_broadcast = bal_sync.clone();
     let local_evm = app_config.local_execution.then(|| {
         Arc::new(evm::LocalEvm::new(
@@ -619,9 +732,14 @@ async fn main() -> Result<()> {
             .map(|address| address.parse::<alloy_primitives::Address>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| anyhow::anyhow!("invalid strict_policy_wallets entry: {error}"))?;
-        Some(evm::operations::Registry::with_policy_wallets(chain_id, wallets))
+        let registry = evm::operations::Registry::with_policy_wallets(chain_id, wallets);
+        Some(match &app_config.strict_policy_wallets_file {
+            Some(path) => registry.with_wallet_file(path.into()),
+            None => registry,
+        })
     } else {
-        anyhow::ensure!(app_config.strict_policy_wallets.is_empty(), "strict_policy_wallets requires strict_review_enabled");
+        anyhow::ensure!(app_config.strict_policy_wallets.is_empty() && app_config.strict_policy_wallets_file.is_none(),
+            "strict_policy_wallets and strict_policy_wallets_file require strict_review_enabled");
         None
     };
     let app_state = Arc::new(AppState {
@@ -656,19 +774,34 @@ async fn main() -> Result<()> {
     // Bind before spawning so address conflicts are reported at startup.
     let rpc_listener = tokio::net::TcpListener::bind(app_config.rpc_listen_addr).await?;
     println!("RPC URL: http://{}/rpc", app_config.rpc_listen_addr);
-    if app_config.strict_review_enabled {
-        // Strict relay handoffs are recorded durably; without strict mode there are none.
-        let handoff_recorder = app_state.rpc.clone();
-        executor.spawn_task(async move {
-            let mut timer = tokio::time::interval(Duration::from_secs(1));
-            loop {
-                timer.tick().await;
-                if let Err(error) = handoff_recorder.persist_handoffs().await {
-                    tracing::warn!(%error, "Could not record strict relay handoff");
-                }
+    let handoff_recorder = app_state.rpc.clone();
+    executor.spawn_task(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            timer.tick().await;
+            if let Err(error) = handoff_recorder.persist_handoffs().await {
+                tracing::warn!(%error, "Could not record strict relay handoff");
             }
-        });
-    }
+        }
+    });
+    footprint::install(footprint::Footprint::new(vec![
+        ("state_and_header_archive", app_config.bal_store_path.clone()),
+        ("layers_journal", app_config.layers_journal_path.clone()),
+        ("transaction_journal", app_config.transaction_journal_path.clone()),
+        ("peer_book", app_config.good_peers_path.clone()),
+        ("snap_peer_book", app_config.good_peers_path.with_extension("snap.json")),
+        ("known_peers", app_config.known_peers_path.clone()),
+        ("beacon_checkpoint", app_config.beacon_checkpoint_path.clone()),
+    ]));
+    executor.spawn_task(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            timer.tick().await;
+            if footprint::sample().is_some_and(|report| report["over_budget"] == true) {
+                tracing::warn!("State directory exceeds the 1 GiB footprint budget");
+            }
+        }
+    });
     if !app_config.strict_watch.is_empty() {
         let mut watched = Vec::new();
         for watch in &app_config.strict_watch {
@@ -687,6 +820,14 @@ async fn main() -> Result<()> {
             }
         });
     }
+    let availability_sampler = app_state.rpc.clone();
+    executor.spawn_task(async move {
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            timer.tick().await;
+            availability_sampler.sample_availability(Duration::from_secs(1));
+        }
+    });
     let submission_tracker = app_state.rpc.clone();
     executor.spawn_task(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(15));
@@ -695,9 +836,28 @@ async fn main() -> Result<()> {
             if let Err(error) = submission_tracker.refresh_submissions().await {
                 tracing::warn!(%error,"External transaction status refresh failed");
             }
+            if let Err(error) = submission_tracker.reconcile_reservations().await {
+                tracing::warn!(%error, "Nonce reservation reconciliation failed");
+            }
         }
     });
 
+    // Plan A8: participants are dialed directly and kept as trusted peers.
+    if let Some(participants) = &participants {
+        for (peer, addr) in participants.configured() {
+            network_handle.add_trusted_peer(peer, addr);
+        }
+        // A participant without a session is dialed again, with a doubling pause (plan E-6).
+        let dialer = network_handle.clone();
+        executor.spawn_task(participants.clone().redial(move |peer, addr| {
+            dialer.add_trusted_peer(peer, addr);
+            dialer.connect_peer(peer, addr);
+        }));
+        // The node record's own form: hex node id without a prefix, then the TCP address.
+        let enode = reth_discv4::NodeRecord::new(app_config.p2p_listen_addr, *network_handle.peer_id()).to_string();
+        println!("🧊 Iceberg participant: {enode} ({} configured participant(s))", participants.configured().len());
+        participants.set_local_enode(enode);
+    }
     // Force immediate TCP RLPx dialing to all seed nodes without waiting for UDP Pong
     for node in &bootnodes {
         if node.tcp_port != 0 {
@@ -907,7 +1067,7 @@ async fn main() -> Result<()> {
                 let _ = broadcaster.send(tx_json);
             }
 
-            if writer_ui_tx.send(UiUpdate::NewTx).is_err() {
+            if writer_ui_tx.send(UiUpdate::NewTx(Box::new(tx))).is_err() {
                 break;
             }
         }
@@ -942,10 +1102,10 @@ async fn main() -> Result<()> {
     let ui_task_handle = task_executor.spawn_task(Box::pin(async move {
         while let Some(update) = ui_rx.recv().await {
             match update {
-                UiUpdate::PeerUpdate(peer_count) => {
+                UiUpdate::PeerUpdate(peer_data) => {
                     println!(
                         "🤝 [PEER HANDSHAKE] Active Validated Peers: {}",
-                        peer_count
+                        peer_data.connected_peers.len()
                     );
                 }
                 UiUpdate::Shutdown => break,
@@ -966,6 +1126,47 @@ async fn main() -> Result<()> {
     let calculator_oracle_instance = gas_oracle.clone();
     task_executor.spawn_task(Box::pin(async move {
         calculator_oracle_instance.run_calculator().await;
+    }));
+
+    // // 9. Block Poller & Block Transaction Printer
+    // spawn_block_poller(
+    //     &executor,
+    //     network_handle.clone(),
+    //     peers.clone(),
+    //     block_sender.clone(),
+    // );
+
+    let block_processor_cache = public_tx_cache.clone();
+    let block_tx_counter = total_tx_counter.clone();
+    task_executor.spawn_task(Box::pin(async move {
+        while let Some(block) = block_receiver.recv().await {
+            let block_num = block.header.number;
+            println!(
+                "\n🧱 [NEW BLOCK MINED] Block #{} ({} transactions)",
+                block_num,
+                block.body.transactions.len()
+            );
+
+            let mut cache = block_processor_cache.write().await;
+            let now = Instant::now();
+            let stale_threshold = Duration::from_secs(60);
+            cache.retain(|_hash, seen_at| now.duration_since(*seen_at) < stale_threshold);
+
+            for tx in block.body.transactions {
+                let is_private = !cache.contains_key(tx.hash());
+                let mut analysis_result = analysis::analyze_transaction(&tx);
+                analysis_result.is_private = is_private;
+
+                let count = block_tx_counter.fetch_add(1, Ordering::Relaxed) + 1;
+                if print_transactions {
+                    print_full_transaction(&tx, &analysis_result, Some(block_num), count);
+                }
+
+                if is_private {
+                    let _ = block_db_writer_tx.send(analysis_result);
+                }
+            }
+        }
     }));
 
     // 10. Axum HTTP/WebSocket API Server

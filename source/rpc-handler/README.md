@@ -1,5 +1,41 @@
 # Ethereum P2P Transaction Broadcaster & Mempool Crawler
 
+## One core, two builds (Iceberg roadmap 3.1)
+
+This folder is Iceberg's only RPC core. It joins the two copies the project used to carry:
+- `rpc-handler/` (Tor broadcast and Tor SNAP reads, per-request provenance, one request budget, block pinning,
+  the persistent activity history);
+- `verified_rpc/` (the RPC_Handler `rev2` copy: strict review, the consensus gate, evidence, anchor recovery,
+  nonce reservations).
+
+The base is `verified_rpc`. Each `rpc-handler` feature was ported onto it. The old trees are in git history (commit
+`7390df2` and earlier).
+
+| Build | Command | Execution provider | Used by |
+|---|---|---|---|
+| **strict** (default) | `cargo build --release --locked` | none. A profile that names `state_rpc_url`, `proof_rpc_pool` or `simulation_rpc_url` is refused at startup, and every provider request is refused before a connection opens. | `config.iceberg.sepolia.strict.toml`, the Verified RPC page (`config.verified.sepolia.toml`), installer `bin/verified-rpc-handler` |
+| **compatibility** | `cargo build --release --locked --features legacy-provider` | the profile's provider, when it names one. Its help is shown, never silent: `crawler_rpcStatus` and `crawler_balStatus` carry `"provider": {build, configured, proof_endpoints, state_requests_forwarded, peer_data_sent_to_provider}`, and every answer's provenance (`crawler_provenance`, the `x-iceberg-sources` header) says when a provider was asked or answered. | the app's default profile `config.iceberg.sepolia.toml`, installer `bin/eth-p2p-crawler` |
+
+`make rpc-handler-build` makes the compatibility build and `make rpc-handler-build-strict` makes the strict one.
+
+## Privacy modes (roadmap 5.1)
+
+Set `privacy_mode` in the profile, or pass `--privacy-mode`.
+
+| Mode | Endpoints, peer lists, wallet SNAP reads, own transactions | While Tor is down |
+|---|---|---|
+| `direct` | direct (your IP is seen) | — |
+| `private` | over Tor (one circuit per wallet and endpoint; broadcasts on Tor sessions of their own) | sent directly, with a warning in the log and `"route": "direct"` in the journal |
+| `strict` | over Tor | **fails closed**. The handler does not start without Tor (`--tor-enabled false` is refused). Egress never falls back to direct. A wallet read that Tor SNAP cannot answer is refused, never sent to a direct SNAP peer. A transaction no Tor session can deliver is refused (`delivery_refused`) or reported `delivery_unknown`, never handed to the main node. `"strict_privacy": true` appears in the provider status. |
+| `advanced` (default) | the individual `tor_*` keys as written | as `tor_fallback_direct` says |
+
+In every mode, the main node's own Ethereum peer traffic is direct: blocks, block access lists and transaction gossip
+that names no wallet. In `strict`, background baselines of addresses that no wallet claims also go unanswered
+rather than going direct. The enforcement lives in the networking code (`net::strict_privacy`, `Egress`) and in the
+two places that used to fall back to direct: the Tor SNAP read path in `proof_rpc.rs` and both broadcast paths in
+`rpc.rs`. Tests: `config::tests::privacy_modes_set_tor_and_strict_fails_closed`.
+
+
 Broadcast locally signed transactions directly to connected Ethereum execution peers,
 observe their mempools, and run a durable transaction queue without using a public
 transaction RPC provider. Built with Rust, Reth v2.10.0, Axum and a Python signer.

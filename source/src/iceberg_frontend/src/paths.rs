@@ -89,7 +89,7 @@ pub fn setup() -> Result<(), String> {
         (crate::crawler::ENV_DIR, app.join("rpc-handler")),
         (crate::crawler::ENV_BIN, x(bin.join("eth-p2p-crawler"))),
         (crate::crawler::ENV_STATE_DIR, data.join("rpc")),
-        (ENV_VRPC_DIR, app.join("verified_rpc")),
+        (ENV_VRPC_DIR, app.join("rpc-handler")),
         (ENV_VRPC_BIN, x(bin.join(VRPC_BIN_NAME))),
         (ENV_VRPC_WORK_DIR, data.join(VRPC_DATA_FOLDER)),
         (crate::cloudkey::DEVICE_ENV, data.join("cloudkey").join("device")),

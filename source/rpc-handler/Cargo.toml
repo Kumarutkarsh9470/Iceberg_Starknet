@@ -12,16 +12,16 @@ categories = ["cryptocurrency", "network-programming"]
 [workspace]
 
 [dependencies]
+# Sessions of the Tor transaction broadcaster (broadcast.rs), outside the network manager.
+reth-ecies = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
+reth-network-peers = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false, features = ["secp256k1"] }
+tokio-socks = "0.5"
 reth-chainspec = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-network = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-network-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-discv4 = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-dns-discovery = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-eth-wire = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
-# Sessions of the Tor transaction broadcaster (broadcast.rs), outside the network manager.
-reth-ecies = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
-reth-network-peers = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false, features = ["secp256k1"] }
-tokio-socks = "0.5"
 reth-primitives = { package = "reth-ethereum-primitives", git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-tasks = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
 reth-storage-api = { git = "https://github.com/paradigmxyz/reth", tag = "v2.10.0", default-features = false }
@@ -58,6 +58,8 @@ alloy-primitives = "=1.6.1"
 alloy-trie = "=0.9.8"
 config = "0.15.11"
 serde = { version = "1.0.219", features = ["derive"] }
+ratatui = "0.29.0"
+crossterm = "0.29.0"
 tracing-appender = "0.2.3"
 num-format = "0.4.4"
 sqlx = { version = "0.8.4", features = [ "runtime-tokio-rustls", "postgres", "sqlite", "macros", "chrono" ] }
@@ -90,6 +92,13 @@ alloy-genesis = "2.5.0"
 # share one connection.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks", "http2"] }
 tower-http = { version = "0.6", features = ["cors"] }
+
+[features]
+# The compatibility build (roadmap 3.1, plan AB7): may contact an execution
+# provider (state_rpc_url, proof_rpc_pool, simulation_rpc_url) when a profile
+# names one. Every answer that used a provider says so (crawler_provenance,
+# crawler_rpcStatus "provider"). The default build is strict: no provider.
+legacy-provider = []
 
 [dev-dependencies]
 # Paused, auto-advancing time for timing tests (same crate, test-only feature).

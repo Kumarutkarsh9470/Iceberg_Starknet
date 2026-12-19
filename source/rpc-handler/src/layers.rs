@@ -10,14 +10,24 @@
 //! 1. The entry with the highest block-access index is a block's final value.
 //! 2. Empty code is the empty code hash; an empty account is the same as an
 //!    absent one (EIP-161).
-//! 3. Storage changes only slot by slot (EIP-6780). An account that the block
-//!    leaves possibly destroyed (final code empty, or final balance and nonce
-//!    both zero) gets a wipe marker: its storage below this layer, and this
-//!    block's own writes to it, are treated as unknown.
+//! 3. Storage changes only slot by slot (EIP-6780). Account lifecycle is
+//!    decided per transaction position (`crate::lifecycle`, plan 5.2) when a
+//!    block is applied, against the state at its parent: an account removed
+//!    at some position gets a wipe marker, and only its writes after the
+//!    removal survive; an account whose removal cannot be ruled out gets one
+//!    too.
 //! 4. Reads merge account fields top-down; a slot comes from the first layer
 //!    that knows it, and a wipe marker ends the search.
 //! 5. A fact learned at block H is stored in layer H (or in the disk layer if
 //!    that is exactly H); otherwise it is discarded.
+//! 6. An account whose state after a block is not established (LC9
+//!    indeterminate presence, LC10 quarantine, or a decision that needs a
+//!    field not held) is hidden at that layer: reads of it miss until a fact
+//!    learned at that layer establishes it, or a newer layer changes it.
+//! 7. Presence is held apart from values (plan 5.2, I-4): an account with
+//!    empty values is verified absent, present and empty, or of unrecorded
+//!    presence; a hidden account is indeterminate. The marker comes from a
+//!    block's lifecycle decision or from evidence, and the newest one wins.
 use crate::state_store::Head;
 use alloy_eip7928::AccountChanges;
 use alloy_primitives::{Address, B256, Bytes, KECCAK256_EMPTY, U256, keccak256};
@@ -122,15 +132,52 @@ pub struct StateDiff {
     /// All hashed slots have been acquired and root-checked at this layer.
     #[serde(default)]
     pub complete: HashSet<B256>,
+    /// Accounts hidden at this layer (rule 6).
+    #[serde(default)]
+    pub unknown_accounts: HashSet<B256>,
+    /// Presence after this block (rule 7): decided by the block's lifecycle,
+    /// or proven by evidence at it. `Indeterminate` for a hidden account.
+    #[serde(default)]
+    pub presence: HashMap<B256, crate::lifecycle::Presence>,
+    /// Per-position changes of each account and the index of each slot's last
+    /// write, consumed by [`StateDiff::resolve_lifecycle`] when applied.
+    #[serde(skip)]
+    pub traces: HashMap<B256, (crate::lifecycle::Trace, HashMap<B256, u64>)>,
+}
+
+/// What lifecycle resolution did to one block.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LifecycleCounts {
+    pub removed: u64,
+    pub storage_uncertain: u64,
+    pub indeterminate: u64,
+    pub undecided: u64,
+    pub quarantined: u64,
 }
 
 impl StateDiff {
-    /// The final values of a verified block access list (rules 1-3).
+    /// The final values of a verified block access list (rules 1 and 2), and
+    /// each account's per-position changes for lifecycle resolution (rule 3).
     pub fn from_bal(bal: &[AccountChanges]) -> Self {
+        use crate::lifecycle::Trace;
         let mut diff = Self::default();
         for change in bal {
             let key = account_key(change.address);
             let mut fields = AccountFields::default();
+            let mut trace = Trace::default();
+            for entry in &change.balance_changes {
+                trace.steps.entry(entry.block_access_index.get()).or_default().balance = Some(entry.post_balance);
+            }
+            for entry in &change.nonce_changes {
+                trace.steps.entry(entry.block_access_index.get()).or_default().nonce = Some(entry.new_nonce);
+            }
+            for entry in &change.code_changes {
+                let hash = if entry.new_code.is_empty() { KECCAK256_EMPTY } else { keccak256(&entry.new_code) };
+                trace.steps.entry(entry.block_access_index.get()).or_default().code_hash = Some(hash);
+                if !entry.new_code.is_empty() {
+                    diff.codes.insert(hash, entry.new_code.clone());
+                }
+            }
             if let Some(last) = change.balance_changes.iter().max_by_key(|c| c.block_access_index.get()) {
                 fields.balance = Some(last.post_balance);
             }
@@ -138,37 +185,110 @@ impl StateDiff {
                 fields.nonce = Some(last.new_nonce);
             }
             if let Some(last) = change.code_changes.iter().max_by_key(|c| c.block_access_index.get()) {
-                if last.new_code.is_empty() {
-                    fields.code_hash = Some(KECCAK256_EMPTY);
-                } else {
-                    let hash = keccak256(&last.new_code);
-                    diff.codes.insert(hash, last.new_code.clone());
-                    fields.code_hash = Some(hash);
-                }
+                fields.code_hash = Some(if last.new_code.is_empty() { KECCAK256_EMPTY } else { keccak256(&last.new_code) });
             }
-            let possibly_destroyed = fields.code_hash == Some(KECCAK256_EMPTY)
-                || (fields.balance == Some(U256::ZERO) && fields.nonce == Some(0));
-            if possibly_destroyed {
-                diff.wiped.insert(key);
-            } else {
-                for slot in &change.storage_changes {
-                    if let Some(last) = slot.changes.iter().max_by_key(|c| c.block_access_index.get()) {
-                        diff.storage
-                            .entry(key)
-                            .or_default()
-                            .insert(slot_key(slot.slot), last.new_value);
-                    }
+            let mut last_writes = HashMap::new();
+            for slot in &change.storage_changes {
+                for write in &slot.changes {
+                    trace.steps.entry(write.block_access_index.get()).or_default().storage_writes = true;
+                }
+                if let Some(last) = slot.changes.iter().max_by_key(|c| c.block_access_index.get()) {
+                    let hashed = slot_key(slot.slot);
+                    diff.storage.entry(key).or_default().insert(hashed, last.new_value);
+                    last_writes.insert(hashed, last.block_access_index.get());
                 }
             }
             if !fields.is_empty() {
                 diff.accounts.insert(key, fields);
             }
+            diff.traces.insert(key, (trace, last_writes));
         }
         diff
     }
 
+    /// Accounts whose lifecycle cannot be decided without the state before
+    /// the block (every other one is present throughout, whatever it held).
+    pub fn lifecycle_needs_prior(&self) -> Vec<B256> {
+        use crate::lifecycle::{Outcome, Presence, Prior, evaluate};
+        let present = Outcome::Decided { presence: Presence::Present, reset_after: None, fields: None };
+        self.traces
+            .iter()
+            .filter(|(_, (trace, _))| evaluate(Prior::Unknown, trace, true) != present)
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
+    /// Applies the lifecycle rules (rules 3 and 6) with `prior`, the state
+    /// each account had at the parent block. Consumes the traces.
+    pub fn resolve_lifecycle(&mut self, prior: impl Fn(B256) -> crate::lifecycle::Prior) -> LifecycleCounts {
+        use crate::lifecycle::{Hide, Outcome, evaluate};
+        let mut counts = LifecycleCounts::default();
+        for (key, (trace, last_writes)) in std::mem::take(&mut self.traces) {
+            match evaluate(prior(key), &trace, true) {
+                Outcome::Untouched => {}
+                Outcome::Decided { presence, reset_after, fields } => {
+                    self.presence.insert(key, presence);
+                    if let Some(reset) = reset_after {
+                        counts.removed += 1;
+                        self.reset_storage(key, reset, &last_writes);
+                    }
+                    if let Some((balance, nonce, code_hash)) = fields {
+                        self.accounts.insert(key, AccountFields { balance: Some(balance), nonce: Some(nonce), code_hash: Some(code_hash) });
+                    }
+                }
+                Outcome::StorageUncertain { reset_after } => {
+                    counts.storage_uncertain += 1;
+                    // Only a non-empty end state leaves an earlier removal uncertain: a certain empty end
+                    // state is itself the last removal, and is `Decided`.
+                    self.presence.insert(key, crate::lifecycle::Presence::Present);
+                    self.reset_storage(key, reset_after, &last_writes);
+                }
+                Outcome::Hidden { reason } => {
+                    match reason {
+                        Hide::Indeterminate => counts.indeterminate += 1,
+                        Hide::Undecided => counts.undecided += 1,
+                        Hide::Quarantine(index) => {
+                            counts.quarantined += 1;
+                            tracing::warn!(account = %key, index, "Impossible lifecycle in a verified block: account quarantined (LC10)");
+                        }
+                    }
+                    self.presence.insert(key, crate::lifecycle::Presence::Indeterminate);
+                    self.unknown_accounts.insert(key);
+                    self.wiped.insert(key);
+                    self.storage.remove(&key);
+                    self.accounts.remove(&key);
+                }
+            }
+        }
+        counts
+    }
+
+    /// Storage was reset at `index`: older slots are hidden, and only writes
+    /// after the reset survive.
+    fn reset_storage(&mut self, key: B256, index: u64, last_writes: &HashMap<B256, u64>) {
+        self.wiped.insert(key);
+        if let Some(slots) = self.storage.get_mut(&key) {
+            slots.retain(|slot, _| last_writes.get(slot).is_some_and(|last| *last > index));
+            if slots.is_empty() {
+                self.storage.remove(&key);
+            }
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.accounts.len() + self.storage.values().map(HashMap::len).sum::<usize>()
+    }
+
+    /// Approximate memory held by this diff (plan FR4a, `MAX_UNFINALIZED_BYTES`):
+    /// keys, values and map overhead per entry, and code bytes.
+    pub fn approx_bytes(&self) -> usize {
+        const ACCOUNT: usize = 32 + 96 + 48;
+        const SLOT: usize = 32 + 32 + 48;
+        const MARKER: usize = 32 + 16;
+        self.accounts.len() * ACCOUNT
+            + self.storage.values().map(|slots| 48 + slots.len() * SLOT).sum::<usize>()
+            + self.codes.values().map(|code| 32 + code.len()).sum::<usize>()
+            + (self.wiped.len() + self.unknown_accounts.len() + self.complete.len() + self.presence.len()) * MARKER
     }
 }
 
@@ -183,12 +303,17 @@ pub struct DiffLayer {
 }
 
 impl DiffLayer {
-    fn account(&self, key: B256) -> Option<AccountFields> {
+    /// `Ok(Some)` known here, `Ok(None)` not here, `Err(())` hidden here (rule 6).
+    fn account(&self, key: B256) -> Result<Option<AccountFields>, ()> {
         let mut fields = self.changes.accounts.get(&key).copied().unwrap_or_default();
-        if let Some(learned) = self.learned.lock().unwrap().accounts.get(&key) {
-            fields.fill_from(learned);
+        let learned = self.learned.lock().unwrap().accounts.get(&key).copied();
+        if let Some(learned) = learned {
+            fields.fill_from(&learned);
         }
-        (!fields.is_empty()).then_some(fields)
+        if self.changes.unknown_accounts.contains(&key) && fields.complete().is_none() {
+            return Err(());
+        }
+        Ok((!fields.is_empty()).then_some(fields))
     }
 
     /// `Ok(Some)` known here, `Ok(None)` not here, `Err(())` wiped here.
@@ -224,7 +349,27 @@ impl DiffLayer {
         }
         merged.anchors.extend(learned.anchors.clone());
         merged.complete.extend(&learned.complete);
+        // Evidence at this block establishes a hidden account: its marker replaces "indeterminate", and
+        // without one the presence is unrecorded (the disk clears it).
+        for key in learned.accounts.keys().filter(|key| merged.unknown_accounts.contains(*key)) {
+            if merged.accounts.get(key).is_some_and(|fields| fields.complete().is_some()) {
+                merged.presence.remove(key);
+            }
+        }
+        merged.presence.extend(learned.presence.iter().map(|(key, presence)| (*key, *presence)));
         merged
+    }
+
+    /// The presence marker this layer holds for `key`: `Ok(Some)` recorded, `Ok(None)` nothing here,
+    /// `Err(())` the layer hid the account and no evidence at it recorded one.
+    fn presence(&self, key: B256) -> Result<Option<crate::lifecycle::Presence>, ()> {
+        if let Some(presence) = self.learned.lock().unwrap().presence.get(&key) {
+            return Ok(Some(*presence));
+        }
+        if self.changes.unknown_accounts.contains(&key) {
+            return Err(());
+        }
+        Ok(self.changes.presence.get(&key).copied())
     }
 }
 
@@ -236,6 +381,8 @@ pub trait DiskState: Send + Sync {
     /// Bumped by every reset; values from an earlier epoch are not trusted.
     fn epoch(&self) -> i64;
     async fn account(&self, key: B256) -> anyhow::Result<Option<AccountFields>>;
+    /// The presence marker stored with the account (rule 7); `None` when not recorded.
+    async fn presence(&self, key: B256) -> anyhow::Result<Option<crate::lifecycle::Presence>>;
     async fn storage(&self, account: B256, slot: B256) -> anyhow::Result<Option<U256>>;
     async fn code(&self, hash: B256) -> anyhow::Result<Option<Bytes>>;
     /// Merges the layer for block `head` (a child of `block()`) and moves to it.
@@ -274,7 +421,29 @@ pub struct LayerTree {
     history: RwLock<VecDeque<(Head, Arc<StateDiff>)>>,
     max_depth: usize,
     pub stats: Arc<TreeStats>,
+    /// The authenticated finalized block (plan C-5). Set: only finalized
+    /// blocks are flattened to disk, and unfinalized layers are bounded
+    /// (FR4a). Unset (tests, a legacy provider head): the depth cap applies.
+    finalized: Mutex<Option<Head>>,
+    /// Bytes held for unfinalized blocks outside this tree (plan C-5): the
+    /// archived access lists and headers above finality, the saved journal,
+    /// and the reserve for transaction candidates. Set by the sync before a
+    /// block is applied; it counts against `MAX_UNFINALIZED_BYTES` with the layers.
+    external_unfinalized: std::sync::atomic::AtomicUsize,
 }
+
+/// Unfinalized state reached `MAX_UNFINALIZED_SPAN` or `MAX_UNFINALIZED_BYTES`
+/// (plan FR4a): no further block is applied until finality advances.
+#[derive(Debug)]
+pub struct RetentionLimit(pub String);
+
+impl std::fmt::Display for RetentionLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unfinalized retention limit reached: {}", self.0)
+    }
+}
+
+impl std::error::Error for RetentionLimit {}
 
 #[derive(Default)]
 struct Retention {
@@ -304,11 +473,39 @@ pub struct TreeStats {
     /// Not known locally (the caller does a proof lookup or forwards).
     pub misses: AtomicU64,
     pub flatten_ms: AtomicU64,
+    /// Lifecycle resolution (plan 5.2) over applied blocks.
+    pub lifecycle_removed: AtomicU64,
+    pub lifecycle_storage_uncertain: AtomicU64,
+    pub lifecycle_indeterminate: AtomicU64,
+    pub lifecycle_undecided: AtomicU64,
+    pub lifecycle_quarantined: AtomicU64,
 }
 
 impl TreeStats {
     fn count(&self, counter: &AtomicU64) {
         counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_lifecycle(&self, counts: LifecycleCounts) {
+        self.lifecycle_removed.fetch_add(counts.removed, Ordering::Relaxed);
+        self.lifecycle_storage_uncertain.fetch_add(counts.storage_uncertain, Ordering::Relaxed);
+        self.lifecycle_indeterminate.fetch_add(counts.indeterminate, Ordering::Relaxed);
+        self.lifecycle_undecided.fetch_add(counts.undecided, Ordering::Relaxed);
+        self.lifecycle_quarantined.fetch_add(counts.quarantined, Ordering::Relaxed);
+    }
+}
+
+/// The lifecycle prior of a held account (`None`: not held). An account with
+/// empty values is verified absent, present and empty, or `Empty` when its
+/// presence was never recorded (rule 7).
+pub fn prior_of(held: Option<Account>, marker: Option<crate::lifecycle::Presence>) -> crate::lifecycle::Prior {
+    use crate::lifecycle::{Presence, Prior};
+    match (held, marker) {
+        (None, _) => Prior::Unknown,
+        (Some(account), _) if account.exists() => Prior::Present { balance: account.balance, nonce: account.nonce, code_hash: account.code_hash },
+        (Some(_), Some(Presence::Absent)) => Prior::Absent,
+        (Some(_), Some(Presence::Present)) => Prior::PresentEmpty,
+        (Some(_), Some(Presence::Indeterminate) | None) => Prior::Empty,
     }
 }
 
@@ -352,7 +549,9 @@ impl LayerTree {
             layers: RwLock::new(Vec::new()),
             history: Default::default(),
             max_depth: max_depth.max(1),
+            finalized: Mutex::new(None),
             stats: Default::default(),
+            external_unfinalized: Default::default(),
         }
     }
 
@@ -373,6 +572,36 @@ impl LayerTree {
         self.max_depth
     }
 
+    /// Records the authenticated finalized block (plan C-5); it only moves forward.
+    pub fn set_finalized(&self, head: Head) {
+        let mut finalized = self.finalized.lock().unwrap();
+        if finalized.is_none_or(|old| head.number >= old.number) {
+            *finalized = Some(head);
+        }
+    }
+
+    pub fn finalized(&self) -> Option<Head> {
+        *self.finalized.lock().unwrap()
+    }
+
+    /// Unfinalized layers and an upper bound of their bytes (plan FR4a): each
+    /// block's changes and the facts learned at it.
+    pub fn unfinalized(&self) -> (usize, usize) {
+        let Some(finalized) = self.finalized() else { return (0, 0) };
+        let layers = self.layers.read().unwrap();
+        layers.iter().filter(|layer| layer.head.number > finalized.number)
+            .fold((0, 0), |(count, bytes), layer| (count + 1, bytes + layer.changes.approx_bytes() + layer.learned.lock().unwrap().approx_bytes()))
+    }
+
+    /// Records the bytes held for unfinalized blocks outside this tree (plan C-5).
+    pub fn set_external_unfinalized(&self, bytes: usize) {
+        self.external_unfinalized.store(bytes, Ordering::Relaxed);
+    }
+
+    pub fn external_unfinalized(&self) -> usize {
+        self.external_unfinalized.load(Ordering::Relaxed)
+    }
+
     /// Buffered heads, newest first, ending with the disk block.
     pub fn heads(&self) -> Vec<Head> {
         let layers = self.layers.read().unwrap();
@@ -385,8 +614,22 @@ impl LayerTree {
     }
 
     /// Adds the verified block `head`, which must be a child of the tip.
-    pub async fn apply(&self, head: Head, changes: StateDiff) -> anyhow::Result<()> {
+    pub async fn apply(&self, head: Head, mut changes: StateDiff) -> anyhow::Result<()> {
         let _writer = self.writer.lock().await;
+        if let Some(finalized) = self.finalized().filter(|finalized| head.number > finalized.number) {
+            let (count, bytes) = self.unfinalized();
+            let span = head.number - finalized.number;
+            if span > crate::bal::limits::MAX_UNFINALIZED_SPAN {
+                return Err(RetentionLimit(format!("block {} is {span} blocks above the finalized block", head.number)).into());
+            }
+            let adding = changes.approx_bytes();
+            let external = self.external_unfinalized();
+            if bytes + adding + external > crate::bal::limits::MAX_UNFINALIZED_BYTES {
+                return Err(RetentionLimit(format!(
+                    "unfinalized data would reach {} bytes ({count} layers {bytes}, this block {adding}, held outside the layers {external})",
+                    bytes + adding + external)).into());
+            }
+        }
         let tip = self.tip().ok_or_else(|| anyhow::anyhow!("layer tree has no base block"))?;
         anyhow::ensure!(
             head.parent == tip.hash && head.number == tip.number + 1,
@@ -394,6 +637,20 @@ impl LayerTree {
             head.number,
             tip.number
         );
+        // Lifecycle (rule 3) against the state at the parent, before the
+        // block is visible to anyone.
+        if !changes.traces.is_empty() {
+            let needs = changes.lifecycle_needs_prior();
+            let mut priors = HashMap::new();
+            if !needs.is_empty() {
+                let parent = self.snapshot(tip.hash).ok_or_else(|| anyhow::anyhow!("no view of the parent of block {}", head.number))?;
+                for key in needs {
+                    priors.insert(key, parent.prior(key).await?);
+                }
+            }
+            let counts = changes.resolve_lifecycle(|key| priors.get(&key).copied().unwrap_or(crate::lifecycle::Prior::Unknown));
+            self.stats.record_lifecycle(counts);
+        }
         // Code is immutable by hash: store it at once.
         for code in changes.codes.values() {
             self.disk.store_code(code.clone()).await?;
@@ -505,10 +762,23 @@ impl LayerTree {
         loop {
             let bottom = {
                 let layers = self.layers.read().unwrap();
-                if layers.len() <= self.max_depth {
-                    break;
+                let Some(bottom) = layers.first().cloned() else { break };
+                match self.finalized() {
+                    // Plan C-5: the disk holds finalized data only.
+                    Some(finalized) => {
+                        if bottom.head.number > finalized.number {
+                            break;
+                        }
+                        anyhow::ensure!(
+                            bottom.head.number != finalized.number || bottom.head.hash == finalized.hash,
+                            "buffered block {} conflicts with the authenticated finalized block (RG1)",
+                            bottom.head.number
+                        );
+                    }
+                    None if layers.len() <= self.max_depth => break,
+                    None => {}
                 }
-                layers[0].clone()
+                bottom
             };
             {
                 let mut retention = self.retention.lock().unwrap();
@@ -541,7 +811,10 @@ impl LayerTree {
         self.layers.write().unwrap().clear();
         self.history.write().unwrap().clear();
         self.disk.reset(anchor).await?;
-        if let Some(changes) = anchor_changes {
+        if let Some(mut changes) = anchor_changes {
+            // Nothing is held at a reset: undecidable lifecycles stay unknown.
+            let counts = changes.resolve_lifecycle(|_| crate::lifecycle::Prior::Unknown);
+            self.stats.record_lifecycle(counts);
             for code in changes.codes.values() {
                 self.disk.store_code(code.clone()).await?;
             }
@@ -574,6 +847,7 @@ impl LayerTree {
             }
             learned.anchors.extend(facts.anchors);
             learned.complete.extend(facts.complete);
+            for (key, presence) in facts.presence { learned.presence.entry(key).or_insert(presence); }
             return Ok(LearnOutcome::Layer);
         }
         if self.disk.learn(at, &facts).await? {
@@ -714,11 +988,18 @@ impl Snapshot {
     pub async fn account(&self, key: B256) -> anyhow::Result<Option<Account>> {
         let mut fields = AccountFields::default();
         for layer in &self.layers {
-            if let Some(known) = layer.account(key) {
-                fields.fill_from(&known);
-                if let Some(account) = fields.complete() {
-                    self.stats.count(&self.stats.layer_hits);
-                    return Ok(Some(account));
+            match layer.account(key) {
+                Ok(Some(known)) => {
+                    fields.fill_from(&known);
+                    if let Some(account) = fields.complete() {
+                        self.stats.count(&self.stats.layer_hits);
+                        return Ok(Some(account));
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => {
+                    self.stats.count(&self.stats.misses);
+                    return Ok(None);
                 }
             }
         }
@@ -733,6 +1014,32 @@ impl Snapshot {
         let account = fields.complete();
         self.stats.count(if account.is_some() { &self.stats.disk_hits } else { &self.stats.misses });
         Ok(account)
+    }
+
+    /// The newest presence marker recorded for the account at or below this block (rule 7).
+    pub async fn presence(&self, key: B256) -> anyhow::Result<Option<crate::lifecycle::Presence>> {
+        for layer in &self.layers {
+            match layer.presence(key) {
+                Ok(Some(presence)) => return Ok(Some(presence)),
+                Ok(None) => {}
+                Err(()) => return Ok(None),
+            }
+        }
+        self.check_disk()?;
+        let presence = self.disk.presence(key).await?;
+        self.check_disk()?;
+        Ok(presence)
+    }
+
+    /// The account as the lifecycle rules need it: its values and, when they are empty, which of
+    /// verified absent, present and empty, or unrecorded it is.
+    pub async fn prior(&self, key: B256) -> anyhow::Result<crate::lifecycle::Prior> {
+        let held = self.account(key).await?;
+        let marker = match held {
+            Some(account) if !account.exists() => self.presence(key).await?,
+            _ => None,
+        };
+        Ok(prior_of(held, marker))
     }
 
     /// The slot value, or `None` when unknown (a miss).
@@ -821,6 +1128,7 @@ struct MemoryDiskInner {
     storage: HashMap<B256, HashMap<B256, U256>>,
     codes: HashMap<B256, Bytes>,
     complete: HashSet<B256>,
+    presence: HashMap<B256, crate::lifecycle::Presence>,
 }
 
 #[cfg(test)]
@@ -830,6 +1138,20 @@ impl MemoryDiskInner {
             self.storage.remove(key);
             self.complete.remove(key);
         }
+        // Rule 6: a hidden account is forgotten unless a fact established it.
+        for key in diff.unknown_accounts.iter().filter(|key| !diff.accounts.contains_key(*key)) {
+            self.accounts.remove(key);
+        }
+        // Rule 7: a recorded marker replaces the stored one; an account established without one loses it.
+        for key in diff.unknown_accounts.iter().filter(|key| diff.accounts.contains_key(*key)) {
+            self.presence.remove(key);
+        }
+        for key in diff.accounts.keys().filter(|key| !diff.presence.contains_key(*key)) {
+            if self.presence.get(key) == Some(&crate::lifecycle::Presence::Indeterminate) {
+                self.presence.remove(key);
+            }
+        }
+        self.presence.extend(diff.presence.iter().map(|(key, presence)| (*key, *presence)));
         self.complete.extend(&diff.complete);
         for (key, fields) in &diff.accounts {
             let mut merged = *fields;
@@ -862,6 +1184,10 @@ impl DiskState for MemoryDisk {
         Ok(self.inner.lock().unwrap().accounts.get(&key).copied())
     }
 
+    async fn presence(&self, key: B256) -> anyhow::Result<Option<crate::lifecycle::Presence>> {
+        Ok(self.inner.lock().unwrap().presence.get(&key).copied())
+    }
+
     async fn storage(&self, account: B256, slot: B256) -> anyhow::Result<Option<U256>> {
         let inner = self.inner.lock().unwrap();
         Ok(inner.storage.get(&account).and_then(|s| s.get(&slot)).copied()
@@ -889,6 +1215,7 @@ impl DiskState for MemoryDisk {
         inner.accounts.clear();
         inner.storage.clear();
         inner.complete.clear();
+        inner.presence.clear();
         inner.block = Some(anchor);
         inner.epoch += 1;
         Ok(())
@@ -966,23 +1293,274 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rule_3_possibly_destroyed_accounts_are_wiped_and_their_writes_not_trusted() {
-        let (destroyed, emptied, delegated) = (Address::repeat_byte(1), Address::repeat_byte(2), Address::repeat_byte(3));
-        let mut a = slot_change(destroyed, 1, &[(1, 7)]);
+    fn rule_3_without_held_state_undecidable_lifecycles_are_hidden() {
+        let (destroyed, emptied, written, delegated) =
+            (Address::repeat_byte(1), Address::repeat_byte(2), Address::repeat_byte(4), Address::repeat_byte(3));
+        // Code cleared, or balance drained, with nothing else known: removal
+        // cannot be ruled out without the state before the block.
+        let mut a = AccountChanges::new(destroyed);
         a.code_changes = vec![CodeChange::new(index(1), Bytes::new())];
-        let mut b = slot_change(emptied, 1, &[(1, 7)]);
+        let mut b = AccountChanges::new(emptied);
         b.balance_changes = vec![BalanceChange::new(index(1), U256::ZERO)];
-        b.nonce_changes = vec![NonceChange::new(index(1), 0)];
+        // The same drain with a storage write at that position: present (LC10).
+        let mut w = slot_change(written, 1, &[(1, 7)]);
+        w.balance_changes = vec![BalanceChange::new(index(1), U256::ZERO)];
         // An EIP-7702 delegation changes code but keeps storage.
         let mut c = slot_change(delegated, 1, &[(1, 7)]);
         c.code_changes = vec![CodeChange::new(index(1), Bytes::from(vec![0xef, 0x01, 0x00, 0xaa]))];
-        let diff = StateDiff::from_bal(&[a, b, c]);
+        let mut diff = StateDiff::from_bal(&[a, b, w, c]);
+        let counts = diff.resolve_lifecycle(|_| crate::lifecycle::Prior::Unknown);
+        assert_eq!(counts.undecided, 2);
         for address in [destroyed, emptied] {
-            assert!(diff.wiped.contains(&account_key(address)));
-            assert!(!diff.storage.contains_key(&account_key(address)));
+            let key = account_key(address);
+            assert!(diff.wiped.contains(&key) && diff.unknown_accounts.contains(&key));
+            assert!(!diff.storage.contains_key(&key) && !diff.accounts.contains_key(&key));
         }
-        assert!(!diff.wiped.contains(&account_key(delegated)));
-        assert_eq!(diff.storage[&account_key(delegated)].len(), 1);
+        for address in [written, delegated] {
+            assert!(!diff.wiped.contains(&account_key(address)));
+            assert_eq!(diff.storage[&account_key(address)].len(), 1);
+        }
+        assert!(diff.traces.is_empty(), "resolution consumes the traces");
+    }
+
+    /// Seeds `key` as a complete account at the disk block.
+    async fn hold(tree: &LayerTree, key: B256, account: Account, slots: &[(u64, u64)]) {
+        let mut facts = StateDiff::default();
+        facts.accounts.insert(key, account.into());
+        for (slot, value) in slots {
+            facts.storage.entry(key).or_default().insert(slot_key(U256::from(*slot)), U256::from(*value));
+        }
+        tree.learn(B256::repeat_byte(10), facts).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_is_decided_per_position_against_the_parent_state() {
+        let tree = tree(8).await;
+        let (contract, eoa, unheld) = (Address::repeat_byte(0x21), Address::repeat_byte(0x22), Address::repeat_byte(0x23));
+        let code_hash = B256::repeat_byte(0xc0);
+        hold(&tree, account_key(contract), Account { balance: U256::from(5), nonce: 1, code_hash }, &[(1, 11)]).await;
+        hold(&tree, account_key(eoa), Account { balance: U256::from(9), nonce: 0, code_hash: KECCAK256_EMPTY }, &[(2, 22)]).await;
+        // Block 11: the contract's balance drains (LC6: still present, storage kept);
+        // the balance-only account is emptied at index 1 and re-created at index 3,
+        // with one write before and one after the removal; an account not held
+        // drains to zero (undecidable: hidden).
+        let mut drained = AccountChanges::new(contract);
+        drained.balance_changes = vec![BalanceChange::new(index(2), U256::ZERO)];
+        let mut recreated = slot_change(eoa, 3, &[(1, 33)]);
+        recreated.storage_changes.push(SlotChanges::new(U256::from(4), vec![StorageChange::new(index(3), U256::from(44))]));
+        recreated.balance_changes = vec![BalanceChange::new(index(1), U256::ZERO), BalanceChange::new(index(3), U256::from(4))];
+        // The write at index 1 happens where the account ends empty: that is LC10,
+        // so move it to a position where the account is still present.
+        recreated.storage_changes[0] = SlotChanges::new(U256::from(3), vec![StorageChange::new(index(0), U256::from(33))]);
+        let mut gone = AccountChanges::new(unheld);
+        gone.balance_changes = vec![BalanceChange::new(index(1), U256::ZERO)];
+        tree.apply(head(11, 11, 10), StateDiff::from_bal(&[drained, recreated, gone])).await.unwrap();
+        let view = tree.snapshot(B256::repeat_byte(11)).unwrap();
+
+        let contract_key = account_key(contract);
+        assert_eq!(view.account(contract_key).await.unwrap(), Some(Account { balance: U256::ZERO, nonce: 1, code_hash }));
+        assert_eq!(view.storage(contract_key, slot_key(U256::from(1))).await.unwrap(), Some(U256::from(11)), "LC6: storage stays");
+
+        let eoa_key = account_key(eoa);
+        assert_eq!(view.account(eoa_key).await.unwrap(), Some(Account { balance: U256::from(4), nonce: 0, code_hash: KECCAK256_EMPTY }));
+        assert_eq!(view.storage(eoa_key, slot_key(U256::from(4))).await.unwrap(), Some(U256::from(44)), "a write after the removal survives");
+        assert_eq!(view.storage(eoa_key, slot_key(U256::from(3))).await.unwrap(), None, "a write before the removal is not trusted");
+        assert_eq!(view.storage(eoa_key, slot_key(U256::from(2))).await.unwrap(), None, "older storage is reset, never served stale");
+
+        assert_eq!(view.account(account_key(unheld)).await.unwrap(), None, "unknown is never zero");
+        assert_eq!(tree.stats.lifecycle_removed.load(Ordering::Relaxed), 1);
+        assert_eq!(tree.stats.lifecycle_undecided.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn an_indeterminate_account_is_hidden_until_a_fact_at_that_block_establishes_it() {
+        let tree = tree(8).await;
+        let empty = Address::repeat_byte(0x31);
+        let key = account_key(empty);
+        hold(&tree, key, Account::ABSENT, &[]).await;
+        // Listed without a change (read or touched): LC9.
+        tree.apply(head(11, 11, 10), StateDiff::from_bal(&[AccountChanges::new(empty)])).await.unwrap();
+        let view = tree.snapshot(B256::repeat_byte(11)).unwrap();
+        assert_eq!(view.account(key).await.unwrap(), None);
+        assert_eq!(tree.stats.lifecycle_indeterminate.load(Ordering::Relaxed), 1);
+        // Fresh evidence at block 11 resolves it.
+        let mut fact = StateDiff::default();
+        fact.accounts.insert(key, Account::ABSENT.into());
+        assert_eq!(tree.learn(B256::repeat_byte(11), fact).await.unwrap(), LearnOutcome::Layer);
+        assert_eq!(view.account(key).await.unwrap(), Some(Account::ABSENT));
+        // A child block that does not mention it reads it through.
+        tree.apply(head(12, 12, 11), StateDiff::default()).await.unwrap();
+        assert_eq!(tree.snapshot(B256::repeat_byte(12)).unwrap().account(key).await.unwrap(), Some(Account::ABSENT));
+    }
+
+    #[tokio::test]
+    async fn a_verified_absent_account_stays_readable_when_blocks_list_it_unchanged() {
+        use crate::lifecycle::Presence;
+        let tree = tree(8).await;
+        let ghost = Address::repeat_byte(0x32);
+        let key = account_key(ghost);
+        let mut fact = StateDiff::default();
+        fact.accounts.insert(key, Account::ABSENT.into());
+        fact.presence.insert(key, Presence::Absent);
+        tree.learn(B256::repeat_byte(10), fact).await.unwrap();
+        // Listed without a change, twice: nothing to refetch (the unrecorded case is LC9, tested above).
+        for n in 11..=12u8 {
+            tree.apply(head(n as u64, n, n - 1), StateDiff::from_bal(&[AccountChanges::new(ghost)])).await.unwrap();
+        }
+        let view = tree.snapshot(B256::repeat_byte(12)).unwrap();
+        assert_eq!(view.account(key).await.unwrap(), Some(Account::ABSENT));
+        assert_eq!(view.presence(key).await.unwrap(), Some(Presence::Absent));
+        // Funded, then drained: present, then verified absent again by the block itself.
+        let balance = |n: u64| {
+            let mut change = AccountChanges::new(ghost);
+            change.balance_changes = vec![BalanceChange::new(index(1), U256::from(n))];
+            change
+        };
+        tree.apply(head(13, 13, 12), StateDiff::from_bal(&[balance(5)])).await.unwrap();
+        let funded = tree.snapshot(B256::repeat_byte(13)).unwrap();
+        assert_eq!(funded.account(key).await.unwrap().map(|account| account.balance), Some(U256::from(5)));
+        assert_eq!(funded.prior(key).await.unwrap(), crate::lifecycle::Prior::Present { balance: U256::from(5), nonce: 0, code_hash: KECCAK256_EMPTY });
+        tree.apply(head(14, 14, 13), StateDiff::from_bal(&[balance(0)])).await.unwrap();
+        tree.apply(head(15, 15, 14), StateDiff::from_bal(&[AccountChanges::new(ghost)])).await.unwrap();
+        let drained = tree.snapshot(B256::repeat_byte(15)).unwrap();
+        assert_eq!(drained.account(key).await.unwrap(), Some(Account::ABSENT));
+        assert_eq!(drained.prior(key).await.unwrap(), crate::lifecycle::Prior::Absent);
+        assert_eq!(tree.stats.lifecycle_indeterminate.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_present_and_empty_account_is_held_apart_and_goes_indeterminate_when_listed() {
+        use crate::lifecycle::{Presence, Prior};
+        let disk = Arc::new(MemoryDisk::default());
+        disk.reset(head(10, 10, 9)).await.unwrap();
+        let tree = LayerTree::new(disk.clone(), 1);
+        let (empty, absent) = (account_key(Address::repeat_byte(0x33)), account_key(Address::repeat_byte(0x34)));
+        let mut fact = StateDiff::default();
+        fact.accounts.insert(empty, Account::ABSENT.into());
+        fact.accounts.insert(absent, Account::ABSENT.into());
+        fact.presence.extend([(empty, Presence::Present), (absent, Presence::Absent)]);
+        tree.learn(B256::repeat_byte(10), fact).await.unwrap();
+        let base = tree.snapshot(B256::repeat_byte(10)).unwrap();
+        assert_eq!(base.prior(empty).await.unwrap(), Prior::PresentEmpty);
+        assert_eq!(base.prior(absent).await.unwrap(), Prior::Absent);
+        drop(base);
+        // A block lists both without a change: only the present-and-empty one may have been removed.
+        let listed = [AccountChanges::new(Address::repeat_byte(0x33)), AccountChanges::new(Address::repeat_byte(0x34))];
+        tree.apply(head(11, 11, 10), StateDiff::from_bal(&listed)).await.unwrap();
+        tree.apply(head(12, 12, 11), StateDiff::default()).await.unwrap();
+        let view = tree.snapshot(B256::repeat_byte(12)).unwrap();
+        assert_eq!(view.account(empty).await.unwrap(), None);
+        assert_eq!(view.account(absent).await.unwrap(), Some(Account::ABSENT));
+        drop(view);
+        // Flattened: the stored markers are "indeterminate" and "absent".
+        tree.cap().await.unwrap();
+        assert_eq!(disk.block().map(|head| head.number), Some(11));
+        assert_eq!(disk.presence(empty).await.unwrap(), Some(Presence::Indeterminate));
+        assert_eq!(disk.presence(absent).await.unwrap(), Some(Presence::Absent));
+        assert_eq!(disk.account(empty).await.unwrap(), None);
+        // The stored marker decides later blocks too.
+        tree.apply(head(13, 13, 12), StateDiff::from_bal(&[AccountChanges::new(Address::repeat_byte(0x34))])).await.unwrap();
+        assert_eq!(tree.snapshot(B256::repeat_byte(13)).unwrap().prior(absent).await.unwrap(), Prior::Absent);
+    }
+
+    #[tokio::test]
+    async fn a_hidden_account_is_forgotten_by_the_disk_when_flattened() {
+        let unheld = Address::repeat_byte(0x41);
+        let key = account_key(unheld);
+        // The disk holds only the balance: not a complete account, so the
+        // lifecycle of a drain to zero is undecidable and the account hidden.
+        let mut partial = StateDiff::default();
+        partial.accounts.insert(key, AccountFields { balance: Some(U256::from(3)), nonce: None, code_hash: None });
+        let disk = Arc::new(MemoryDisk::default());
+        disk.reset(head(10, 10, 9)).await.unwrap();
+        disk.learn(B256::repeat_byte(10), &partial).await.unwrap();
+        let tree = LayerTree::new(disk.clone(), 1);
+        let mut drain = AccountChanges::new(unheld);
+        drain.balance_changes = vec![BalanceChange::new(index(1), U256::ZERO)];
+        tree.apply(head(11, 11, 10), StateDiff::from_bal(&[drain])).await.unwrap();
+        tree.apply(head(12, 12, 11), StateDiff::default()).await.unwrap();
+        tree.cap().await.unwrap();
+        assert_eq!(disk.block().map(|head| head.number), Some(11), "block 11 was flattened");
+        assert_eq!(disk.account(key).await.unwrap(), None, "the disk forgot the hidden account");
+    }
+
+    #[tokio::test]
+    async fn bytes_held_outside_the_layers_count_against_the_unfinalized_limit() {
+        let tree = tree(1).await;
+        tree.set_finalized(head(10, 10, 9));
+        let mut block = StateDiff::default();
+        block.accounts.insert(B256::repeat_byte(1), Account::ABSENT.into());
+        // Everything but this block's own bytes is already taken by archived lists, headers, the
+        // journal and the candidate reserve: the block is refused before it is visible.
+        let limit = crate::bal::limits::MAX_UNFINALIZED_BYTES;
+        tree.set_external_unfinalized(limit - block.approx_bytes() + 1);
+        let refused = tree.apply(head(11, 11, 10), block.clone()).await.unwrap_err();
+        assert!(refused.is::<RetentionLimit>(), "{refused}");
+        assert_eq!(tree.tip().map(|head| head.number), Some(10));
+        // One byte less and it fits. Facts learned at an unfinalized block are counted with it.
+        tree.set_external_unfinalized(limit - block.approx_bytes());
+        tree.apply(head(11, 11, 10), block.clone()).await.unwrap();
+        let before = tree.unfinalized().1;
+        let mut fact = StateDiff::default();
+        fact.accounts.insert(B256::repeat_byte(2), Account::ABSENT.into());
+        tree.learn(B256::repeat_byte(11), fact).await.unwrap();
+        assert!(tree.unfinalized().1 > before);
+        // Finality advancing past the block releases its bytes; consensus is not held up by the cap.
+        tree.set_finalized(head(11, 11, 10));
+        assert_eq!(tree.unfinalized(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn only_finalized_blocks_reach_the_disk_and_unfinalized_state_is_bounded() {
+        let tree = tree(1).await;
+        for n in 11..=15u8 {
+            tree.apply(head(n as u64, n, n - 1), StateDiff::default()).await.unwrap();
+        }
+        // Without finality the depth cap (1) flattens down to block 14.
+        let depth_capped = tree.cap().await.unwrap();
+        assert_eq!(depth_capped, 4);
+        let tree = super::tests::tree(1).await;
+        for n in 11..=15u8 {
+            tree.apply(head(n as u64, n, n - 1), StateDiff::default()).await.unwrap();
+        }
+        // Plan C-5: with block 12 finalized, only 11 and 12 are flattened.
+        tree.set_finalized(head(12, 12, 11));
+        assert_eq!(tree.cap().await.unwrap(), 2);
+        assert_eq!(tree.heads().iter().map(|h| h.number).max(), Some(15));
+        assert_eq!(tree.unfinalized().0, 3);
+        // Finality moves forward only.
+        tree.set_finalized(head(11, 11, 10));
+        assert_eq!(tree.finalized().map(|h| h.number), Some(12));
+        // A block more than MAX_UNFINALIZED_SPAN above finality is refused (FR4a).
+        let far = crate::bal::limits::MAX_UNFINALIZED_SPAN + 13;
+        let error = tree.apply(Head { number: far, hash: B256::repeat_byte(0xee), parent: B256::repeat_byte(15) }, StateDiff::default()).await.unwrap_err();
+        assert!(error.is::<RetentionLimit>() || error.to_string().contains("does not extend"), "{error}");
+        let span_error = {
+            let tree = super::tests::tree(1).await;
+            tree.set_finalized(head(10, 10, 9));
+            let mut parent = 10u64;
+            let mut result = Ok(());
+            for number in 11..=(10 + crate::bal::limits::MAX_UNFINALIZED_SPAN + 1) {
+                let hash = B256::from(U256::from(number));
+                let parent_hash = if parent == 10 { B256::repeat_byte(10) } else { B256::from(U256::from(parent)) };
+                result = tree.apply(Head { number, hash, parent: parent_hash }, StateDiff::default()).await;
+                if result.is_err() { break; }
+                parent = number;
+            }
+            result.unwrap_err()
+        };
+        assert!(span_error.is::<RetentionLimit>(), "{span_error}");
+    }
+
+    #[tokio::test]
+    async fn a_buffered_block_that_conflicts_with_finality_is_never_flattened() {
+        let tree = tree(1).await;
+        tree.apply(head(11, 11, 10), StateDiff::default()).await.unwrap();
+        tree.apply(head(12, 12, 11), StateDiff::default()).await.unwrap();
+        // Consensus finalized a different block 11 (RG1).
+        tree.set_finalized(Head { number: 11, hash: B256::repeat_byte(0x99), parent: B256::repeat_byte(10) });
+        assert!(tree.cap().await.unwrap_err().to_string().contains("RG1"));
+        assert_eq!(tree.heads().iter().map(|h| h.number).min(), Some(10), "nothing reached the disk");
     }
 
     #[tokio::test]
@@ -1372,18 +1950,22 @@ pub(crate) mod tests {
                 indexes
             };
             let event = rng.random_range(0..10);
-            if event == 0 {
-                // Destroyed: code set to empty, storage cleared.
-                change.code_changes.push(CodeChange::new(index(rng.random_range(0..20)), Bytes::new()));
-                account.code_hash = KECCAK256_EMPTY;
-                next.storage.remove(address);
-            } else if event == 1 {
-                // Emptied: balance and nonce to zero (account deleted).
-                change.balance_changes.push(BalanceChange::new(index(rng.random_range(0..20)), U256::ZERO));
-                change.nonce_changes.push(NonceChange::new(index(rng.random_range(0..20)), 0));
-                account.balance = U256::ZERO;
-                account.nonce = 0;
-                next.storage.remove(address);
+            // The protocol's lifecycle (plan 5.2): clearing code (a delegation)
+            // or draining the balance removes the account only if it is then
+            // empty (LC4); otherwise its storage stays (LC6, LC7).
+            if event == 0 || event == 1 {
+                let at = index(rng.random_range(0..20));
+                if event == 0 {
+                    change.code_changes.push(CodeChange::new(at, Bytes::new()));
+                    account.code_hash = KECCAK256_EMPTY;
+                } else {
+                    change.balance_changes.push(BalanceChange::new(at, U256::ZERO));
+                    account.balance = U256::ZERO;
+                }
+                if !account.exists() {
+                    account = Account::ABSENT;
+                    next.storage.remove(address);
+                }
             } else {
                 if rng.random_bool(0.5) {
                     for i in entries(rng) {
@@ -1461,6 +2043,11 @@ pub(crate) mod tests {
             let mut facts = StateDiff::default();
             for address in &pool {
                 facts.accounts.insert(account_key(*address), Account::ABSENT.into());
+                // Every other seed records the absence as verified, so both the marked and the
+                // unrecorded paths are exercised against the true state.
+                if seed % 2 == 0 {
+                    facts.presence.insert(account_key(*address), crate::lifecycle::Presence::Absent);
+                }
             }
             tree.learn(genesis.hash, facts).await.unwrap();
             let mut branch = 0u64;

@@ -65,8 +65,19 @@ const SLOW_FETCH: Duration = Duration::from_secs(8);
 /// the next tick so the head keeps advancing (well inside MAX_HEAD_AGE).
 const BASELINE_BUDGET: Duration = Duration::from_secs(10);
 const ETH71: u8 = 71;
-/// Verified headers kept: BLOCKHASH reaches 256 blocks back.
-const HEADER_ARCHIVE: u64 = 256;
+/// Verified headers kept: BLOCKHASH reaches 256 blocks back, and the stored-value check (plan C-6)
+/// replays updates from an anchor up to `MATERIALIZED_MAX_SPAN` blocks below the stored block.
+const HEADER_ARCHIVE: u64 = 1_024;
+/// Blocks between an evidence anchor and the stored block that the stored-value check replays.
+/// An older anchor is reported as not covered.
+const MATERIALIZED_MAX_SPAN: u64 = 512;
+/// Stored slot rows of one account read by the stored-value check.
+const MATERIALIZED_MAX_SLOTS: usize = 1_000_000;
+/// Upper bound of one stored header above finality, for the unfinalized byte count (plan C-5).
+const UNFINALIZED_HEADER_BYTES: usize = 1_024;
+/// Reserve for transaction candidates in the unfinalized byte count (plan C-5): the relay keeps at
+/// most this much for transactions submitted here (`relay::LOCAL_BYTES`).
+const CANDIDATE_RESERVE_BYTES: usize = crate::relay::LOCAL_BYTES;
 /// Headers per request while walking back over a downtime gap.
 const WALK_BACK_CHUNK: u64 = 128;
 /// Block access lists fetched at once while catching up.
@@ -200,16 +211,21 @@ pub fn verify_bal(raw: &[u8], expected: B256) -> Result<Vec<AccountChanges>, Str
 
 /// Facts from a Merkle-proven account (and its code, when loaded).
 pub fn proven_facts(address: Address, account: &TrieAccount, code: Option<&Bytes>, block: &StateBlock) -> StateDiff {
+    proven_facts_at(account_key(address), account, code, block)
+}
+
+/// As [`proven_facts`], for an account known by its hashed key only.
+pub fn proven_facts_at(key: B256, account: &TrieAccount, code: Option<&Bytes>, block: &StateBlock) -> StateDiff {
     let mut facts = StateDiff::default();
-    facts.anchors.insert(account_key(address), crate::layers::StorageAnchor {
+    facts.anchors.insert(key, crate::layers::StorageAnchor {
         number: block.number, block_hash: block.hash, state_root: block.state_root,
         storage_root: account.storage_root,
     });
     if account.storage_root == alloy_trie::EMPTY_ROOT_HASH {
-        facts.complete.insert(account_key(address));
+        facts.complete.insert(key);
     }
     facts.accounts.insert(
-        account_key(address),
+        key,
         Account {
             balance: account.balance,
             nonce: account.nonce,
@@ -220,6 +236,20 @@ pub fn proven_facts(address: Address, account: &TrieAccount, code: Option<&Bytes
     if let Some(code) = code.filter(|code| !code.is_empty()) {
         facts.codes.insert(account.code_hash, code.clone());
     }
+    // A non-empty account is present. An empty one carries no marker here: these callers kept the
+    // values only, so they cannot say whether the proof was an exclusion (see `proven_facts_exact`).
+    if !account.balance.is_zero() || account.nonce != 0 || account.code_hash != alloy_primitives::KECCAK256_EMPTY {
+        facts.presence.insert(key, crate::lifecycle::Presence::Present);
+    }
+    facts
+}
+
+/// As [`proven_facts_at`], where the proof's own outcome is known: `None` is
+/// verified absence, `Some` an inclusion, even of an empty account (plan 5.2).
+pub fn proven_facts_exact(key: B256, account: Option<&TrieAccount>, code: Option<&Bytes>, block: &StateBlock) -> StateDiff {
+    use crate::lifecycle::Presence;
+    let mut facts = proven_facts_at(key, &account.copied().unwrap_or_default(), code, block);
+    facts.presence.insert(key, if account.is_some() { Presence::Present } else { Presence::Absent });
     facts
 }
 
@@ -508,10 +538,168 @@ pub struct Published {
 /// The timestamp (unix seconds) of the newest chain head known, if any.
 pub type HeadTime = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
+/// N8 safety limits (plan 5.4, approved 2 December 2026).
+pub mod limits {
+    use std::time::Duration;
+    /// Head age for any user-facing execution, from the authenticated
+    /// execution header's own timestamp.
+    pub const MAX_HEAD_AGE: Duration = Duration::from_secs(60);
+    /// Pin age at the moment of submission.
+    pub const MAX_PIN_AGE_AT_SUBMIT: Duration = Duration::from_secs(72);
+    /// Finalized age before read-only degraded mode (FR4).
+    pub const MAX_FINALIZED_AGE: Duration = Duration::from_secs(30 * 60);
+    /// Unfinalized blocks retained before current-state operations stop (FR4a).
+    pub const MAX_UNFINALIZED_SPAN: u64 = 512;
+    /// Bytes of unfinalized state retained per instance (FR4a, N8).
+    pub const MAX_UNFINALIZED_BYTES: usize = 536_870_912;
+    /// Age of an anchor at which its evidence may still be exported or
+    /// accepted, by elapsed time (FR4).
+    pub const MAX_ANCHOR_AGE: Duration = Duration::from_secs(2 * 3600);
+    /// Dependency-fetch rounds per operation (plan 5.3 step 6).
+    pub const MAX_DEPENDENCY_ROUNDS: u64 = 32;
+    /// Re-pins per operation (plan 5.3 step 6). Re-pinning is not built yet:
+    /// a value peers serve only at a newer block is refused, so no operation
+    /// re-pins at all.
+    pub const MAX_REPINS: u64 = 2;
+    /// How far below its own finalized block a participant looks for the
+    /// block another participant names as its anchor bound (about 3 epochs).
+    pub const BOUND_LOOKBACK_BLOCKS: u64 = 96;
+}
+
+/// Consensus facts behind every current-state answer (plan 5.4), installed
+/// when the head comes from the beacon light client. Without it (tests, the
+/// legacy provider head) these checks are not applied.
+pub struct ConsensusGate {
+    /// FR3: whether the local clock may be used.
+    pub clock: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+    /// The newest finalized execution block: (number, header timestamp).
+    finalized: Mutex<Option<(u64, u64)>>,
+}
+
+impl ConsensusGate {
+    pub fn new(clock: Box<dyn Fn() -> Result<(), String> + Send + Sync>) -> Self {
+        Self { clock, finalized: Mutex::new(None) }
+    }
+
+    pub fn set_finalized(&self, number: u64, timestamp: u64) {
+        let mut finalized = self.finalized.lock().unwrap();
+        if finalized.is_none_or(|(old, _)| number >= old) {
+            *finalized = Some((number, timestamp));
+        }
+    }
+
+    pub fn finalized(&self) -> Option<(u64, u64)> {
+        *self.finalized.lock().unwrap()
+    }
+}
+
+/// Plan 5.4 for a current-state answer: an authenticated head (R3), an
+/// established clock (FR3), head age within `MAX_HEAD_AGE` (FR2) and the
+/// unfinalized span within `MAX_UNFINALIZED_SPAN` (FR4a).
+pub fn current_state_verdict(verified: bool, clock_ok: bool, head_age: Duration, head_number: u64,
+    finalized: Option<(u64, Duration)>) -> Result<(), &'static str> {
+    if !verified {
+        return Err("unauthenticated_head");
+    }
+    if !clock_ok {
+        return Err("clock");
+    }
+    if head_age > limits::MAX_HEAD_AGE {
+        return Err("head_age");
+    }
+    let (finalized, finalized_age) = finalized.ok_or("finality_unknown")?;
+    if head_number.saturating_sub(finalized) > limits::MAX_UNFINALIZED_SPAN {
+        return Err("unfinalized_span");
+    }
+    // Amendment A8: the newest locally verified checkpoint (the finalized
+    // block) must stay within the approved checkpoint age, or nothing is
+    // answered until a recent trusted checkpoint is established again.
+    if finalized_age > crate::beacon::MAX_CHECKPOINT_AGE {
+        return Err("checkpoint_age");
+    }
+    Ok(())
+}
+
+/// FR4: state-changing steps are refused while finality is stalled, or
+/// while no finalized block is known yet.
+pub fn state_change_verdict(finalized_age: Option<Duration>) -> Result<(), &'static str> {
+    match finalized_age {
+        None => Err("finality_unknown"),
+        Some(age) if age > limits::MAX_FINALIZED_AGE => Err("finality_stall"),
+        Some(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod consensus_gate_tests {
+    use super::*;
+    const S: fn(u64) -> Duration = Duration::from_secs;
+
+    #[test]
+    fn current_state_needs_an_authenticated_fresh_head_a_clock_and_bounded_unfinalized_span() {
+        let finalized = Some((1_000, S(600)));
+        assert_eq!(current_state_verdict(true, true, S(30), 1_100, finalized), Ok(()));
+        assert_eq!(current_state_verdict(false, true, S(30), 1_100, finalized), Err("unauthenticated_head"));
+        assert_eq!(current_state_verdict(true, false, S(30), 1_100, finalized), Err("clock"));
+        assert_eq!(current_state_verdict(true, true, S(60), 1_100, finalized), Ok(()), "60 s is within the limit");
+        assert_eq!(current_state_verdict(true, true, S(61), 1_100, finalized), Err("head_age"));
+        assert_eq!(current_state_verdict(true, true, S(30), 1_512, finalized), Ok(()));
+        assert_eq!(current_state_verdict(true, true, S(30), 1_513, finalized), Err("unfinalized_span"));
+        assert_eq!(current_state_verdict(true, true, S(30), 1_100, None), Err("finality_unknown"));
+        // The newest verified checkpoint may be at most 256 epochs old.
+        let limit = crate::beacon::MAX_CHECKPOINT_AGE;
+        assert_eq!(current_state_verdict(true, true, S(30), 1_100, Some((1_000, limit))), Ok(()));
+        assert_eq!(current_state_verdict(true, true, S(30), 1_100, Some((1_000, limit + S(1)))), Err("checkpoint_age"));
+    }
+
+    #[test]
+    fn a_finality_stall_is_read_only() {
+        assert_eq!(state_change_verdict(Some(S(19 * 60))), Ok(()));
+        assert_eq!(state_change_verdict(Some(S(30 * 60))), Ok(()));
+        assert_eq!(state_change_verdict(Some(S(30 * 60 + 1))), Err("finality_stall"));
+        assert_eq!(state_change_verdict(None), Err("finality_unknown"));
+    }
+}
+
+/// Wall-clock age of a header timestamp (zero for one in the future: a clock
+/// behind consensus is caught by the clock check, never by a negative age).
+pub fn header_age(timestamp: u64) -> Duration {
+    Duration::from_secs(unix_now().saturating_sub(timestamp))
+}
+
 /// Verified local state shared by watched reads and local execution: the
 /// layered state (diff layers over the SQLite disk layer), the watch list and
 /// header archive, the proof pool for misses, and the head they are synced to.
+/// One participant's answer to a shared-evidence request, unverified.
+pub struct SharedAnswer {
+    pub participant: String,
+    /// The evidence, or why there is none: (failure class, detail).
+    pub answer: Result<crate::evidence::EvidenceGroup, (String, String)>,
+}
+
+/// The other Iceberg participants, as a source of shared evidence (plan E-2).
+pub trait SharedSource: Send + Sync {
+    /// Asks every ready participant. Nothing returned is trusted.
+    fn fetch(&self, request: crate::evidence::request::EvidenceRequest) -> futures_util::future::BoxFuture<'_, Vec<SharedAnswer>>;
+    /// Evidence from `participant` failed verification (plan E-5).
+    fn report_invalid(&self, _participant: &str) {}
+}
+
+/// Shared evidence accepted from a participant and recorded at its anchor.
+#[derive(Debug, Clone)]
+pub struct Imported {
+    pub participant: String,
+    pub anchor: u64,
+    pub slots: usize,
+}
+
 pub struct StateView {
+    /// Other participants (plan A8), when configured.
+    shared: std::sync::OnceLock<Arc<dyn SharedSource>>,
+    /// The shared registry in force (the embedded one unless a test sets another).
+    registry: std::sync::OnceLock<Arc<crate::registry::SharedRegistry>>,
+    /// Shared-evidence imports by outcome.
+    imports: Mutex<std::collections::BTreeMap<String, u64>>,
     quarantined: std::sync::atomic::AtomicBool,
     pub store: Arc<StateStore>,
     pub tree: Arc<LayerTree>,
@@ -520,6 +708,8 @@ pub struct StateView {
     published: Mutex<Option<Arc<Published>>>,
     /// Newest known chain head, for the lag of each request (D1, D2).
     head_time: std::sync::OnceLock<HeadTime>,
+    /// Plan 5.4 checks, when the head is consensus-authenticated.
+    consensus: std::sync::OnceLock<ConsensusGate>,
     #[cfg(test)]
     lag_override: Mutex<Option<Option<u64>>>,
     /// Largest lag at which the synced head is still served, per class.
@@ -623,7 +813,7 @@ impl StateView {
                 proven_facts(address, &account, Some(&code), &block)
             }
         };
-        if self.tree.learn(block.hash, facts).await? == LearnOutcome::Discarded {
+        if self.learn_marked(block.hash, facts).await? == LearnOutcome::Discarded {
             anyhow::bail!("pinned block left the layered state during a lookup");
         }
         self.learned.fetch_add(1, Ordering::Relaxed);
@@ -643,7 +833,8 @@ impl StateView {
             let header: Header = alloy_rlp::decode_exact(raw)?;
             anyhow::ensure!(header.hash_slow() == hash && header.number == number, "corrupt healing header");
             let block = StateBlock { number, hash, state_root: header.state_root };
-            let session = self.proofs.session_until(deadline.min(Instant::now() + Duration::from_secs(3)));
+            // Once per anchor: a failure moves on to the next older one.
+            let session = self.proofs.session_until_once(deadline.min(Instant::now() + Duration::from_secs(3)));
             let acquired = match slot {
                 Some(slot) => session.storage(address, slot, &block).await.map(|(account, value)| (account, Some(value), None)),
                 None => session.account_with_code(address, &block).await.map(|(account, code)| (account, None, Some(code))),
@@ -656,7 +847,7 @@ impl StateView {
                     if let (Some(slot), Some(value)) = (slot, value) {
                         facts.storage.entry(key).or_default().insert(slot_key(slot), value);
                     }
-                    if self.tree.learn(hash, facts).await? == LearnOutcome::Discarded { continue; }
+                    if self.learn_marked(hash, facts).await? == LearnOutcome::Discarded { continue; }
                     true
                 }
                 None => {
@@ -670,7 +861,7 @@ impl StateView {
                         }
                         _ => {
                             let start = Account { balance: account.balance, nonce: account.nonce, code_hash: account.code_hash };
-                            let rolled = heal::roll_account(start, key, &diffs);
+                            let Some(rolled) = heal::roll_account(start, key, &diffs) else { break };
                             facts.accounts.insert(key, AccountFields::from(rolled));
                             if let Some(code) = code.filter(|code| !code.is_empty() && rolled.code_hash == account.code_hash) {
                                 facts.codes.insert(account.code_hash, code);
@@ -745,6 +936,10 @@ impl StateView {
             proofs,
             published: Mutex::new(None),
             head_time: Default::default(),
+            consensus: Default::default(),
+            shared: Default::default(),
+            registry: Default::default(),
+            imports: Default::default(),
             #[cfg(test)]
             lag_override: Default::default(),
             serving,
@@ -845,7 +1040,7 @@ impl StateView {
             Err(error) => return Err(error),
         };
         let facts = proven_facts(address, &account, Some(&code), &block);
-        match self.tree.learn(block.hash, facts).await? {
+        match self.learn_marked(block.hash, facts).await? {
             LearnOutcome::Discarded => anyhow::bail!("block {} left the verified state during a baseline", block.number),
             _ => tracing::info!(%address, block = block.number, "Watched address baselined; further reads are local"),
         }
@@ -865,10 +1060,229 @@ impl StateView {
         Ok(removed)
     }
 
+    pub fn set_shared_source(&self, source: Arc<dyn SharedSource>) {
+        let _ = self.shared.set(source);
+    }
+
+    pub fn has_shared_source(&self) -> bool {
+        self.shared.get().is_some()
+    }
+
+    #[cfg(test)]
+    pub fn set_registry(&self, registry: Arc<crate::registry::SharedRegistry>) {
+        let _ = self.registry.set(registry);
+    }
+
+    pub fn registry(&self) -> Arc<crate::registry::SharedRegistry> {
+        self.registry.get_or_init(crate::registry::SharedRegistry::sepolia).clone()
+    }
+
+    pub fn import_counts(&self) -> Value {
+        json!(*self.imports.lock().unwrap())
+    }
+
+    fn count_import(&self, outcome: &str) {
+        *self.imports.lock().unwrap().entry(outcome.to_owned()).or_default() += 1;
+    }
+
+    /// Imports shared evidence for `address` from another participant (plan
+    /// 5.3 step 2, E-2): the account with its code, and its whole storage
+    /// (`whole`) or exactly `slots`.
+    ///
+    /// The caller has classified every key as shared. Each answer is verified
+    /// against this participant's own header at the anchor, must answer the
+    /// request exactly, and must be anchored at or below the newest finalized
+    /// block this participant holds. It is then recorded at its anchor, so
+    /// that a read at a later block applies every update in between (5.3 step
+    /// 3); an anchor this participant no longer holds is not usable. Nothing
+    /// is returned as a value: the caller reads the pinned snapshot again.
+    pub async fn import_shared(&self, address: Address, whole: bool, slots: &[U256]) -> Result<Imported, Vec<Value>> {
+        let Some(source) = self.shared.get() else { return Err(vec![json!({"class": "no_participants"})]) };
+        let Some(bound) = self.tree.finalized().or_else(|| self.tree.heads().last().copied()) else {
+            return Err(vec![json!({"class": "no_anchor_bound"})]);
+        };
+        let Some(request) = self.evidence_request(address, whole, slots) else {
+            return Err(vec![json!({"class": "no_anchor_bound"})]);
+        };
+        let mut outcomes = Vec::new();
+        for SharedAnswer { participant, answer } in source.fetch(request.clone()).await {
+            let (class, detail) = match answer {
+                Err(refusal) => refusal,
+                Ok(group) => match self.accept_evidence(&request, &group, bound).await {
+                    Ok((anchor, slots)) => {
+                        self.count_import("accepted");
+                        return Ok(Imported { participant, anchor, slots });
+                    }
+                    Err((class, detail, invalid)) => {
+                        if invalid {
+                            source.report_invalid(&participant);
+                        }
+                        (class.to_owned(), detail)
+                    }
+                },
+            };
+            self.count_import(&class);
+            outcomes.push(json!({"participant": participant, "class": class, "error": detail}));
+        }
+        if outcomes.is_empty() {
+            self.count_import("no_ready_participant");
+            outcomes.push(json!({"class": "no_ready_participant"}));
+        }
+        Err(outcomes)
+    }
+
+    /// Records an evidence group this participant acquired itself at `block` in its own state, so the
+    /// coverage it renews is also what it executes from and what the stored-value check (plan C-6)
+    /// can compare. Verified again here against `block`'s state root; kept only while that block is
+    /// the stored block or a buffered layer. Returns whether it was kept.
+    pub async fn materialize_group(&self, group: &crate::evidence::EvidenceGroup, block: &StateBlock) -> bool {
+        use crate::evidence::{Verdict, verify::verify_group};
+        let Verdict::Accept(verified) = verify_group(group, |hash| (hash == block.hash).then_some(block.state_root)) else { return false };
+        let key = group.account.key.0;
+        let mut facts = proven_facts_exact(key, verified.account.as_ref(), verified.code.as_ref(), block);
+        if !verified.slots.is_empty() {
+            facts.storage.entry(key).or_default().extend(verified.slots.iter().map(|(slot, value)| (slot.0, *value)));
+        }
+        if verified.complete {
+            facts.complete.insert(key);
+        }
+        matches!(self.tree.learn(block.hash, facts).await, Ok(LearnOutcome::Layer | LearnOutcome::Disk))
+    }
+
+    /// One evidence group, however it arrived (a participant or a file):
+    /// verified against this participant's own header at the anchor, bound to
+    /// `request` exactly, anchored at or below `bound`, then recorded at its
+    /// anchor. Returns the anchor's number and the slot count, or the failure
+    /// class, its detail and whether it is invalid evidence (plan E-5).
+    async fn accept_evidence(&self, request: &crate::evidence::request::EvidenceRequest, group: &crate::evidence::EvidenceGroup, bound: Head)
+        -> Result<(u64, usize), (&'static str, String, bool)> {
+        use crate::evidence::{Verdict, request::{Chain, Unbound}, verify::verify_group};
+        struct Own { anchor: B256, number: u64, timestamp: u64, bound: u64 }
+        impl Chain for Own {
+            fn at_or_below(&self, block: B256, _bound: B256) -> Option<bool> {
+                (block == self.anchor).then_some(self.number <= self.bound)
+            }
+            fn age_secs(&self, block: B256) -> Option<u64> {
+                (block == self.anchor).then(|| unix_now().saturating_sub(self.timestamp))
+            }
+        }
+        let anchor = group.anchor;
+        // This participant's own header at the anchor, by number and hash.
+        let own = match self.store.canonical_header(anchor.block_number).await {
+            Ok(Some(header)) if header.hash_slow() == anchor.block_hash => header,
+            // Not on this participant's chain, or not held: possibly a fork disagreement, no penalty.
+            _ => return Err(("anchor_not_held", format!("block {} is not an authenticated block here", anchor.block_number), false)),
+        };
+        let verified = match verify_group(group, |hash| (hash == anchor.block_hash).then_some(own.state_root)) {
+            Verdict::Accept(verified) => verified,
+            Verdict::Reject(reason) => return Err(("invalid", reason, true)),
+            Verdict::Unverifiable(reason) => return Err(("unverifiable", reason, false)),
+        };
+        let chain = Own { anchor: anchor.block_hash, number: anchor.block_number, timestamp: own.timestamp, bound: bound.number };
+        if let Err(unbound) = request.binds(group, &chain) {
+            // A verified answer to a different question is not what was asked, so it is not used.
+            return Err(("unbound", format!("{unbound:?}"), matches!(unbound, Unbound::Mismatch(_))));
+        }
+        let key = group.account.key.0;
+        let block = StateBlock { number: anchor.block_number, hash: anchor.block_hash, state_root: own.state_root };
+        let mut facts = proven_facts_exact(key, verified.account.as_ref(), verified.code.as_ref(), &block);
+        let count = verified.slots.len();
+        if !verified.slots.is_empty() {
+            facts.storage.entry(key).or_default().extend(verified.slots.iter().map(|(slot, value)| (slot.0, *value)));
+        }
+        if verified.complete {
+            facts.complete.insert(key);
+        }
+        match self.tree.learn(anchor.block_hash, facts).await {
+            Ok(LearnOutcome::Discarded) => Err(("anchor_not_held", format!("block {} is below the held state", anchor.block_number), false)),
+            Ok(_) => {
+                self.learned.fetch_add(1, Ordering::Relaxed);
+                Ok((anchor.block_number, count))
+            }
+            Err(error) => Err(("conflict", format!("{error:#}"), false)),
+        }
+    }
+
+    /// The request this participant would send for `address` now (plan E-7):
+    /// written to a file, answered elsewhere, and imported with
+    /// [`StateView::import_bundle`].
+    pub fn evidence_request(&self, address: Address, whole: bool, slots: &[U256]) -> Option<crate::evidence::request::EvidenceRequest> {
+        use crate::evidence::{HashedKey, SCHEMA_VERSION, request::{CodeMode, EvidenceRequest, RequestKind}};
+        let bound = self.tree.finalized().or_else(|| self.tree.heads().last().copied())?;
+        Some(EvidenceRequest {
+            version: SCHEMA_VERSION,
+            account: HashedKey(account_key(address)),
+            kind: if whole { RequestKind::Whole } else { RequestKind::Point },
+            slots: if whole { Vec::new() } else { slots.iter().map(|slot| HashedKey(slot_key(*slot))).collect() },
+            anchor_upper_bound: bound.hash,
+            max_anchor_age_secs: limits::MAX_ANCHOR_AGE.as_secs(),
+            code: CodeMode::Include,
+        })
+    }
+
+    /// Imports evidence carried in a file (plan E-7, gate G5): a bundle of
+    /// `{"request", "group"}` entries. Each entry is checked exactly like an
+    /// answer from a participant; the bundle's origin earns no trust. The
+    /// request's bound must be a block this participant still holds.
+    pub async fn import_bundle(&self, bundle: &Value) -> Value {
+        let Some(entries) = bundle["entries"].as_array().filter(|_| bundle["version"] == 1) else {
+            return json!({"accepted": 0, "refused": [{"class": "malformed", "error": "expected {version: 1, entries: [...]}"}]});
+        };
+        let (mut accepted, mut refused) = (Vec::new(), Vec::new());
+        for (index, entry) in entries.iter().enumerate() {
+            let parsed = serde_json::from_value::<crate::evidence::request::EvidenceRequest>(entry["request"].clone())
+                .and_then(|request| serde_json::from_value::<crate::evidence::EvidenceGroup>(entry["group"].clone()).map(|group| (request, group)));
+            let (request, group) = match parsed {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    refused.push(json!({"entry": index, "class": "malformed", "error": error.to_string()}));
+                    continue;
+                }
+            };
+            let Some(bound) = self.tree.heads().into_iter().chain(self.tree.finalized()).find(|head| head.hash == request.anchor_upper_bound) else {
+                refused.push(json!({"entry": index, "class": "anchor_not_held", "error": "the request's bound is not a block held here"}));
+                continue;
+            };
+            match self.accept_evidence(&request, &group, bound).await {
+                Ok((anchor, slots)) => {
+                    self.count_import("accepted_file");
+                    accepted.push(json!({"entry": index, "account": request.account.0.to_string(), "anchor": anchor, "slots": slots}));
+                }
+                Err((class, detail, _)) => {
+                    self.count_import(class);
+                    refused.push(json!({"entry": index, "class": class, "error": detail}));
+                }
+            }
+        }
+        json!({"accepted": accepted.len(), "entries": accepted, "refused": refused})
+    }
+
     /// Records facts proven at block `at`. They are kept only while that
     /// block is buffered (rule 5); failing to keep them never fails a read.
+    /// Records presence for proven accounts with empty values (plan 5.2): the proof this session
+    /// verified at `at` says whether it was an exclusion. Without it the marker stays unrecorded,
+    /// which the lifecycle rules treat as indeterminate when a block lists the account.
+    fn mark_presence(&self, at: B256, facts: &mut StateDiff) {
+        let Some(snap) = self.proofs.snap() else { return };
+        let unmarked: Vec<B256> = facts.accounts.iter()
+            .filter(|(key, fields)| !facts.presence.contains_key(*key) && fields.complete().is_some_and(|account| !account.exists()))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in unmarked {
+            if let Some(presence) = snap.proven_presence(key, at) {
+                facts.presence.insert(key, presence);
+            }
+        }
+    }
+
+    /// `tree.learn` for facts proven at `at` in this session, with presence recorded.
+    async fn learn_marked(&self, at: B256, mut facts: StateDiff) -> anyhow::Result<LearnOutcome> {
+        self.mark_presence(at, &mut facts);
+        self.tree.learn(at, facts).await
+    }
+
     pub async fn learn(&self, at: B256, facts: StateDiff) {
-        match self.tree.learn(at, facts).await {
+        match self.learn_marked(at, facts).await {
             Ok(LearnOutcome::Discarded) => {
                 self.discarded.fetch_add(1, Ordering::Relaxed);
             }
@@ -877,6 +1291,106 @@ impl StateView {
             }
             Err(error) => tracing::warn!(%error, "Could not record verified state"),
         }
+    }
+
+    /// Stored values against values rebuilt from what is authenticated on its own (plan C-6): for every
+    /// account with stored evidence, the newest group anchored at or below the stored block is verified
+    /// against this participant's own header, every archived access list from the anchor to the stored
+    /// block is verified against its own header and applied (`crate::materialized`), and the result is
+    /// compared with the stored account and slots. `mismatched` non-empty means stored values are wrong
+    /// although the proofs are valid. What could not be covered is counted, never passed silently.
+    pub async fn check_materialized(&self) -> anyhow::Result<Value> {
+        use crate::evidence::{EvidenceGroup, Verdict, verify::verify_group};
+        use crate::materialized::{Held, Rolled, compare, roll};
+        let mut report = json!({"accounts": 0, "slots": 0, "notStored": 0, "groups": 0, "replayedBlocks": 0, "aboveStoredBlock": 0, "anchorNotHeld": 0,
+            "updatesNotHeld": 0, "indeterminate": 0, "storedBlockMoved": 0, "mismatched": []});
+        let count = |report: &mut Value, field: &str, by: u64| report[field] = json!(report[field].as_u64().unwrap_or(0) + by);
+        let Some(stored) = self.tree.disk().block() else { return Ok(report) };
+        report["storedBlock"] = json!(stored.number);
+        // The newest usable group per account: an older anchor proves the same with more replay.
+        let mut newest: HashMap<B256, (u64, B256, EvidenceGroup)> = HashMap::new();
+        for (number, hash, body) in self.store.all_evidence().await? {
+            if number > stored.number {
+                count(&mut report, "aboveStoredBlock", 1);
+                continue;
+            }
+            // Unreadable groups are reported by the evidence check.
+            let Ok(group) = serde_json::from_str::<EvidenceGroup>(&body) else { continue };
+            let key = group.account.key.0;
+            if newest.get(&key).is_none_or(|(held, ..)| *held < number) {
+                newest.insert(key, (number, hash, group));
+            }
+        }
+        // Verified updates by block, restricted to the accounts under check, decoded once.
+        let wanted: std::collections::HashSet<B256> = newest.keys().copied().collect();
+        let mut updates: HashMap<u64, Option<(B256, B256, Vec<AccountChanges>)>> = HashMap::new();
+        for (key, (number, hash, group)) in newest {
+            let header = self.store.canonical_header(number).await?.filter(|header| header.hash_slow() == hash);
+            let Some(root) = header.map(|header| header.state_root) else {
+                count(&mut report, "anchorNotHeld", 1);
+                continue;
+            };
+            let Verdict::Accept(verified) = verify_group(&group, |h| (h == hash).then_some(root)) else { continue };
+            // The update sequence from the anchor to the stored block: complete, hash-linked, each list
+            // matching its header. Anything less is "not held", and the account is not judged.
+            let mut sequence = Vec::new();
+            let mut parent = hash;
+            let mut linked = stored.number - number <= MATERIALIZED_MAX_SPAN;
+            for block in number + 1..=stored.number {
+                if !linked {
+                    break;
+                }
+                if !updates.contains_key(&block) {
+                    let loaded = match (self.store.canonical_header(block).await?, self.store.update_at(block).await?) {
+                        (Some(header), Some((update_hash, raw))) if header.hash_slow() == update_hash => header
+                            .block_access_list_hash
+                            .and_then(|expected| verify_bal(&raw, expected).ok())
+                            .map(|bal| (update_hash, header.parent_hash,
+                                bal.into_iter().filter(|change| wanted.contains(&account_key(change.address))).collect())),
+                        _ => None,
+                    };
+                    updates.insert(block, loaded);
+                }
+                match &updates[&block] {
+                    Some((update_hash, update_parent, changes)) if *update_parent == parent => {
+                        sequence.push(changes.clone());
+                        parent = *update_hash;
+                    }
+                    _ => linked = false,
+                }
+            }
+            if !linked || parent != stored.hash {
+                count(&mut report, "updatesNotHeld", 1);
+                continue;
+            }
+            let start = Held {
+                account: verified.account.map(|account| Account { balance: account.balance, nonce: account.nonce, code_hash: account.code_hash }),
+                slots: verified.slots.iter().map(|(slot, value)| (slot.0, *value)).collect(),
+                complete: verified.complete,
+            };
+            let held = match roll(key, start, &sequence) {
+                Rolled::Known(held) => held,
+                Rolled::Indeterminate(_) => {
+                    count(&mut report, "indeterminate", 1);
+                    continue;
+                }
+            };
+            let rows = if held.complete { self.flat.slots_of(key, MATERIALIZED_MAX_SLOTS).await? } else { Vec::new() };
+            let compared = compare(self.tree.disk().as_ref(), key, &held, &rows).await?;
+            // A flatten during the comparison (the check also runs on demand): the values read were of
+            // another block, so nothing is concluded for this account.
+            if self.tree.disk().block().map(|head| head.hash) != Some(stored.hash) {
+                count(&mut report, "storedBlockMoved", 1);
+                continue;
+            }
+            count(&mut report, "groups", 1);
+            count(&mut report, "replayedBlocks", sequence.len() as u64);
+            count(&mut report, "accounts", compared.accounts);
+            count(&mut report, "slots", compared.slots);
+            count(&mut report, "notStored", compared.not_stored);
+            report["mismatched"].as_array_mut().expect("array").extend(compared.mismatches.into_iter().map(Value::String));
+        }
+        Ok(report)
     }
 
     /// A consistent view of the state at the served head.
@@ -910,6 +1424,7 @@ impl StateView {
         if published.confirmed.elapsed() > MAX_HEAD_AGE {
             return Err("age");
         }
+        self.consensus_check(&published)?;
         match self.lag_of(&published) {
             (None, _) => Err("beacon_unknown"),
             (Some(lag), known) if lag > self.serving.max(class) => {
@@ -921,6 +1436,63 @@ impl StateView {
 
     pub fn fresh(&self) -> Option<Arc<Published>> {
         self.fresh_for(LagClass::Reads).ok()
+    }
+
+    /// Installs the plan 5.4 checks (once; the beacon-driven head).
+    pub fn install_consensus(&self, gate: ConsensusGate) {
+        let _ = self.consensus.set(gate);
+    }
+
+    pub fn consensus(&self) -> Option<&ConsensusGate> {
+        self.consensus.get()
+    }
+
+    /// Plan 5.4 for a current-state answer at `published`: an authenticated
+    /// head only (R3), an established clock (FR3), head age within
+    /// `MAX_HEAD_AGE` by the execution header's own timestamp (FR2), and the
+    /// unfinalized span within `MAX_UNFINALIZED_SPAN` (FR4a).
+    fn consensus_check(&self, published: &Published) -> Result<(), &'static str> {
+        let Some(gate) = self.consensus.get() else { return Ok(()) };
+        current_state_verdict(published.verified, (gate.clock)().is_ok(), header_age(published.exec.header.timestamp),
+            published.exec.head.number, gate.finalized().map(|(number, timestamp)| (number, header_age(timestamp))))
+    }
+
+    /// FR4: while finality is stalled the participant is read-only, so a
+    /// state-changing step (review, signing, broadcast, rebroadcast) is
+    /// refused. Without the consensus gate (tests, legacy) nothing is refused.
+    pub fn state_changes_allowed(&self) -> Result<(), &'static str> {
+        let Some(gate) = self.consensus.get() else { return Ok(()) };
+        state_change_verdict(gate.finalized().map(|(_, timestamp)| header_age(timestamp)))
+    }
+
+    /// FR2 at submission: the pin of the transaction about to be broadcast
+    /// is within `MAX_PIN_AGE_AT_SUBMIT`.
+    pub fn pin_fresh_for_submit(&self, pin_timestamp: u64) -> Result<(), &'static str> {
+        if self.consensus.get().is_none() {
+            return Ok(());
+        }
+        if header_age(pin_timestamp) > limits::MAX_PIN_AGE_AT_SUBMIT {
+            return Err("pin_age");
+        }
+        Ok(())
+    }
+
+    /// Head freshness measures kept apart: whether the consensus-verified head is
+    /// current is not the same as how far the applied state trails it, and neither
+    /// is whether a strict operation could be prepared now.
+    pub fn head_report(&self, consensus_fresh: Option<bool>) -> Value {
+        let published = self.published.lock().unwrap().clone();
+        let (lag, known) = published.as_ref().map_or((None, false), |p| self.lag_of(p));
+        let operation_ready = self.fresh_for(LagClass::Estimate).is_ok_and(|p| p.verified);
+        json!({
+            "consensus_head_fresh": consensus_fresh,
+            "applied_head": published.as_ref().map(|p| p.exec.head.number),
+            "applied_head_lag_blocks": lag,
+            "applied_head_lag_known": known,
+            "applied_head_confirmed_s": published.as_ref().map(|p| p.confirmed.elapsed().as_secs_f64()),
+            "read_serving": self.fresh_for(LagClass::Reads).err().unwrap_or("ok"),
+            "operation_ready": operation_ready,
+        })
     }
 
     /// `fresh_for`, but a served block that is only just too far behind is
@@ -1057,6 +1629,10 @@ impl StateView {
         {
             return Err("stale_pin");
         }
+        // Plan 5.4: a strict review, signing or broadcast needs a pin within
+        // MAX_PIN_AGE_AT_SUBMIT (FR2) and finality that is not stalled (FR4).
+        self.pin_fresh_for_submit(pin.exec.header.timestamp)?;
+        self.state_changes_allowed()?;
         Ok(())
     }
 
@@ -1211,13 +1787,19 @@ impl StateView {
     /// kept current by the sync, others are proven once at the served block
     /// and then kept current by block access lists like everything else.
     pub async fn read(&self, method: &str, params: &Value) -> Option<Value> {
+        self.read_explained(method, params).await.ok()
+    }
+
+    /// The same, with the reason when the read is not answered locally
+    /// (`not_a_state_read` for other methods, `invalid_params` for bad input).
+    pub async fn read_explained(&self, method: &str, params: &Value) -> Result<Value, &'static str> {
         let tag_index = match method {
             "eth_getBalance" | "eth_getTransactionCount" | "eth_getCode" => 1,
             "eth_getStorageAt" => 2,
-            _ => return None,
+            _ => return Err("not_a_state_read"),
         };
-        let args = params.as_array()?;
-        let address: Address = args.first()?.as_str()?.parse().ok()?;
+        let args = params.as_array().ok_or("invalid_params")?;
+        let address: Address = args.first().and_then(Value::as_str).and_then(|raw| raw.parse().ok()).ok_or("invalid_params")?;
         match self
             .read_local(method, address, args, args.get(tag_index))
             .await
@@ -1229,14 +1811,14 @@ impl StateView {
                 self.local_reads.fetch_add(1, Ordering::Relaxed);
                 self.answered_locally();
                 self.served_at_current_lag();
-                Some(value)
+                Ok(value)
             }
             Err(reason) => {
                 crate::provenance::note(|record| record.fallback(reason));
                 self.fallback_reads.fetch_add(1, Ordering::Relaxed);
                 *self.forwarded.lock().unwrap().entry(reason).or_default() += 1;
                 tracing::debug!(method, reason, "State read forwarded");
-                None
+                Err(reason)
             }
         }
     }
@@ -1709,23 +2291,26 @@ const ACTIVITY_FETCHES: usize = 6;
 /// Work for the activity-history worker, in block order.
 pub enum ActivityJob {
     Block { header: VerifiedHeader, hints: crate::history::Hints, watched: std::collections::BTreeSet<Address> },
-    /// Everything above this block number is gone (reorg, replaced
-    /// provisional blocks, or a restart of the state).
     Truncate(u64),
 }
 
 pub struct BalSync {
     data: crate::eth_data::EthData,
-    /// Activity history of watched addresses (RPC spec 4.2; plan 5.8).
+    /// Activity history of watched addresses (plan 5.8).
     activity: Arc<crate::history::HistoryStore>,
     activity_tx: tokio::sync::mpsc::UnboundedSender<ActivityJob>,
-    activity_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ActivityJob>>>,
     /// Rollbacks sent to the worker and not yet applied: while any is
     /// pending, the history may still hold removed blocks, so it answers no
     /// log query.
     activity_rollbacks: AtomicU64,
     /// Log queries answered from the activity history alone.
     history_answers: AtomicU64,
+    activity_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<ActivityJob>>>,
+    /// Other Iceberg participants (plan A8), when configured.
+    participants: std::sync::OnceLock<Arc<crate::icb::Participants>>,
+    /// Where block access lists came from (plan C-11, E-3).
+    updates: UpdateSources,
+    journal_path: std::sync::OnceLock<std::path::PathBuf>,
     /// The last priority fee suggestion and the head it was made at.
     tip: Mutex<Option<(B256, u128)>>,
     /// The fork schedule, for blob fees in eth_feeHistory.
@@ -1804,6 +2389,20 @@ struct AuditCounters {
     /// The flat-state epoch when the last mismatch quarantined the state.
     quarantine_epoch: std::sync::atomic::AtomicI64,
     last_mismatch: Mutex<Option<Value>>,
+}
+
+/// Where the block access lists this participant applied or read came from.
+/// Every one was checked against its header's commitment, whatever the source.
+#[derive(Default)]
+struct UpdateSources {
+    /// Its own archive.
+    local: AtomicU64,
+    /// An archived list that no longer matched its header (then fetched again).
+    local_invalid: AtomicU64,
+    participants: AtomicU64,
+    /// A participant's list that did not match the header (counted against it).
+    participant_invalid: AtomicU64,
+    ethereum: AtomicU64,
 }
 
 /// Settings and counters of the history archive (see `archive_step`).
@@ -1901,9 +2500,12 @@ impl BalSync {
                 return Some(head);
             }
         }
-        let head = self.headers(hash, 1).await.ok()?.first()?.head;
-        *self.finalized.lock().unwrap() = Some((hash, head));
-        Some(head)
+        let header = self.headers(hash, 1).await.ok()?.first()?.clone();
+        if let Some(gate) = self.view.consensus() {
+            gate.set_finalized(header.head.number, header.header.timestamp);
+        }
+        *self.finalized.lock().unwrap() = Some((hash, header.head));
+        Some(header.head)
     }
 
     /// Keeps a contiguous archive of final headers: `history_header_blocks`
@@ -2362,6 +2964,104 @@ impl BalSync {
         self.data.seed(block);
     }
 
+    /// The beacon light client, when heads are consensus-verified.
+    pub fn beacon(&self) -> Option<Arc<crate::beacon::BeaconOracle>> {
+        match &self.head_source {
+            HeadSource::Beacon(oracle) => Some(oracle.clone()),
+            HeadSource::Provider => None,
+        }
+    }
+
+    pub fn snap_peer_ids(&self) -> Vec<PeerId> {
+        self.view.proofs.snap().map(|snap| snap.connected_peers()).unwrap_or_default()
+    }
+
+    /// SNAP peers that can be asked for state now (connected, not excluded),
+    /// or `None` when proof endpoints back the lookups.
+    pub fn proof_peers(&self) -> Option<usize> {
+        if self.view.proofs.has_endpoints() {
+            return None;
+        }
+        Some(self.view.proofs.snap().map_or(0, |snap| snap.peers().len()))
+    }
+
+    /// Whether a read would be served now, or why not.
+    pub fn serving_state(&self) -> Result<(), &'static str> {
+        self.view.fresh_for(LagClass::Reads).map(|_| ())
+    }
+
+    /// `None` when heads are not consensus-verified; otherwise whether the verified head is current.
+    pub fn consensus_head_fresh(&self) -> Option<bool> {
+        match &self.head_source {
+            HeadSource::Beacon(oracle) => Some(oracle.verified_head().is_some()),
+            HeadSource::Provider => None,
+        }
+    }
+
+    pub fn head_report(&self) -> Value {
+        self.view.head_report(self.consensus_head_fresh())
+    }
+
+    /// Hosts of the proof endpoints (see `ProofRpc::hosts`).
+    pub fn proof_endpoint_hosts(&self) -> Vec<String> {
+        self.view.proofs.hosts()
+    }
+
+    /// The served block with its snapshot, for a bounded lease.
+    pub fn lease_head(&self) -> Option<Arc<Published>> {
+        self.view.fresh()
+    }
+
+    /// The served-chain block a forwarded request is pinned to: the served
+    /// block (fresh enough for reads) for `None`, the retained block of that
+    /// number otherwise.
+    pub fn pin_block(&self, number: Option<u64>) -> Option<(u64, B256)> {
+        match number {
+            None => self.view.fresh().map(|published| (published.exec.head.number, published.exec.head.hash)),
+            Some(number) => self.view.canonical_hash(number).map(|hash| (number, hash)),
+        }
+    }
+
+    /// The logs of a filter over watched addresses, from the activity history
+    /// alone, when every address is covered over the whole range and no
+    /// rollback is pending; `None` otherwise (peers are asked instead).
+    async fn logs_from_history(&self, addresses: &[Address], topics: &[Option<Vec<B256>>], from: u64, to: u64) -> anyhow::Result<Option<Value>> {
+        if addresses.is_empty() || self.activity_rollbacks.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        let mut stored = Vec::new();
+        for address in addresses {
+            if !self.activity.covers(*address, "h3", from, to).await? {
+                return Ok(None);
+            }
+            stored.extend(self.activity.events(*address, from, to).await?);
+        }
+        // A rollback that arrived while reading: not answered from history.
+        if self.activity_rollbacks.load(Ordering::Acquire) > 0 {
+            return Ok(None);
+        }
+        self.history_answers.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(json!(crate::history::matching_logs(stored, addresses, topics))))
+    }
+
+    /// Queues a rollback of the activity history to `ancestor`.
+    fn roll_back_activity(&self, ancestor: u64) {
+        self.activity_rollbacks.fetch_add(1, Ordering::AcqRel);
+        if self.activity_tx.send(ActivityJob::Truncate(ancestor)).is_err() {
+            self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether served-chain block `number` is authenticated (not provisional).
+    pub fn is_verified_number(&self, number: u64) -> bool {
+        self.view.is_verified_number(number)
+    }
+
+    /// Whether `hash` is still on the served chain; `None` when not known here.
+    pub fn is_canonical(&self, hash: B256) -> Option<bool> {
+        self.view.is_canonical(hash)
+    }
+
     pub fn snap_status(&self) -> Value {
         self.view.proofs.snap().map(|snap| snap.status()).unwrap_or_else(|| json!({"enabled":false}))
     }
@@ -2460,6 +3160,365 @@ impl BalSync {
         })
     }
 
+    /// Builds activity history in block order (plan 5.8): a block without
+    /// hints only extends coverage; one with hints is fetched (verified body
+    /// and receipts) and its entries recorded. A block that cannot be fetched
+    /// is not recorded, so coverage breaks there instead of claiming it.
+    pub async fn activity_worker(self: Arc<Self>) {
+        let Some(mut jobs) = self.activity_rx.lock().unwrap().take() else { return };
+        // Several blocks are fetched at once; results are recorded strictly in
+        // job order (a rollback stays after the blocks it removes).
+        let incoming = futures_util::stream::poll_fn(move |cx| jobs.poll_recv(cx));
+        let this = self.clone();
+        let mut resolved = incoming
+            .map(move |job| {
+                let this = this.clone();
+                async move {
+                    match job {
+                        ActivityJob::Truncate(ancestor) => (ActivityJob::Truncate(ancestor), None),
+                        ActivityJob::Block { header, hints, watched } => {
+                            let entries = if hints.is_empty() {
+                                Ok(Vec::new())
+                            } else {
+                                let mut fetched = Err(anyhow::anyhow!("not fetched"));
+                                for attempt in 0..3 {
+                                    fetched = this.data.block(header.clone()).await;
+                                    if fetched.is_ok() { break; }
+                                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+                                }
+                                fetched.and_then(|block| crate::history::entries(&block, &hints))
+                            };
+                            (ActivityJob::Block { header, hints: Default::default(), watched }, Some(entries))
+                        }
+                    }
+                }
+            })
+            .buffered(ACTIVITY_FETCHES);
+        while let Some((job, entries)) = resolved.next().await {
+            match (job, entries) {
+                (ActivityJob::Truncate(ancestor), _) => {
+                    if let Err(error) = self.activity.truncate(ancestor).await {
+                        // Still pending: no log query is answered from it.
+                        tracing::warn!(%error, "Activity history rollback failed; it no longer answers log queries");
+                        continue;
+                    }
+                    self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
+                }
+                (ActivityJob::Block { header, watched, .. }, Some(Ok(entries))) => {
+                    if let Err(error) = self.activity.record(header.head.number, header.head.hash, &watched, &entries).await {
+                        tracing::warn!(%error, number = header.head.number, "Activity history not recorded");
+                    }
+                }
+                (ActivityJob::Block { header, .. }, Some(Err(error))) => {
+                    tracing::warn!(error = %format!("{error:#}"), number = header.head.number, "Activity block unavailable: coverage breaks here");
+                }
+                (ActivityJob::Block { .. }, None) => {}
+            }
+        }
+    }
+
+    /// Integrity of the stored state (plan C-6): the buffered headers hash and
+    /// link correctly, stored bytecode hashes to its key, and every stored
+    /// evidence group verifies against this participant's own headers (an
+    /// anchor no longer held is only counted, not a failure). Any failure
+    /// quarantines the state; the operator clears it after a rebuild.
+    pub async fn integrity_check(&self) -> anyhow::Result<Value> {
+        use crate::evidence::{EvidenceGroup, Verdict, verify::verify_group};
+        let heads = self.store().check_heads().await?;
+        let (codes, codes_checked) = self.view.flat.check_codes().await?;
+        let mut evidence = json!({"verified": 0, "anchor_not_held": 0, "failed": []});
+        for (number, hash, body) in self.store().all_evidence().await? {
+            let group: EvidenceGroup = match serde_json::from_str(&body) {
+                Ok(group) => group,
+                Err(error) => {
+                    evidence["failed"].as_array_mut().unwrap().push(json!(format!("block {number}: unreadable: {error}")));
+                    continue;
+                }
+            };
+            let Some(root) = self.authenticated_root(hash, number).await else {
+                evidence["anchor_not_held"] = json!(evidence["anchor_not_held"].as_u64().unwrap_or(0) + 1);
+                continue;
+            };
+            match verify_group(&group, |h| (h == hash).then_some(root)) {
+                Verdict::Accept(_) => evidence["verified"] = json!(evidence["verified"].as_u64().unwrap_or(0) + 1),
+                verdict => evidence["failed"].as_array_mut().unwrap().push(json!(format!("block {number}: {}", verdict.kind()))),
+            }
+        }
+        // Stored values against values rebuilt from evidence and authenticated updates (plan C-6).
+        let materialized = self.view.check_materialized().await?;
+        let lifecycle = self.view.flat.lifecycle_states().await?;
+        let passed = heads.is_empty() && codes.is_empty() && evidence["failed"].as_array().is_some_and(Vec::is_empty)
+            && materialized["mismatched"].as_array().is_some_and(Vec::is_empty);
+        if !passed {
+            self.view.quarantined.store(true, Ordering::Release);
+            self.view.clear();
+        }
+        Ok(json!({"passed": passed, "heads": heads, "codes": {"checked": codes_checked,
+            "mismatched": codes.iter().map(|hash| hash.to_string()).collect::<Vec<_>>()}, "evidence": evidence,
+            "materialized": materialized, "lifecycle": lifecycle}))
+    }
+
+    /// Bytes held for unfinalized blocks outside the layers (plan C-5), by kind: archived access
+    /// lists above finality (measured), headers above finality (bounded per header), the saved layer
+    /// journal (file size) and the candidate reserve (the relay's own bound). Working memory
+    /// (caches, requests in flight) has budgets of its own and is not part of this.
+    async fn external_unfinalized(&self) -> (usize, Value) {
+        let Some(finalized) = self.view.tree.finalized() else { return (0, json!({"finalized": null})) };
+        let updates = self.store().update_bytes_above(finalized.number).await.unwrap_or(0) as usize;
+        let tip = self.view.tree.tip().map_or(finalized.number, |head| head.number);
+        let headers = tip.saturating_sub(finalized.number) as usize * UNFINALIZED_HEADER_BYTES;
+        let journal = self.journal_path.get().and_then(|path| std::fs::metadata(path).ok()).map_or(0, |meta| meta.len() as usize);
+        let total = updates + headers + journal + CANDIDATE_RESERVE_BYTES;
+        (total, json!({"finalized": finalized.number, "archivedUpdates": updates, "headers": headers, "journal": journal,
+            "candidateReserve": CANDIDATE_RESERVE_BYTES}))
+    }
+
+    /// Recounts what is held for unfinalized blocks, so the next block is admitted against all of it.
+    async fn account_unfinalized(&self) {
+        let (bytes, _) = self.external_unfinalized().await;
+        self.view.tree.set_external_unfinalized(bytes);
+    }
+
+    /// The saved layer journal's path, whose size counts as unfinalized data (plan C-5).
+    pub fn set_journal_path(&self, path: std::path::PathBuf) {
+        let _ = self.journal_path.set(path);
+    }
+
+    /// Unfinalized data against the retention limits (plan C-5, FR4a).
+    pub async fn retention_status(&self) -> Value {
+        let (layers, layer_bytes) = self.view.tree.unfinalized();
+        let (external, detail) = self.external_unfinalized().await;
+        let span = self.view.tree.finalized().zip(self.view.tree.tip()).map(|(finalized, tip)| tip.number.saturating_sub(finalized.number));
+        json!({"unfinalizedBlocks": span, "maxBlocks": limits::MAX_UNFINALIZED_SPAN,
+            "bytes": layer_bytes + external, "maxBytes": limits::MAX_UNFINALIZED_BYTES,
+            "layers": {"count": layers, "bytes": layer_bytes}, "outsideLayers": detail,
+            "evidenceBytes": self.store().evidence_bytes().await.unwrap_or(0)})
+    }
+
+    /// Where applied block access lists came from, and what the update archive holds.
+    pub async fn updates_status(&self) -> Value {
+        let (count, bytes, lowest, highest) = self.store().update_summary().await.unwrap_or_default();
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        json!({"archive": {"lists": count, "bytes": bytes, "lowest": lowest, "highest": highest,
+                "maxBlocks": state_store::UPDATE_ARCHIVE_BLOCKS, "maxBytes": state_store::UPDATE_ARCHIVE_BYTES},
+            "sources": {"local": load(&self.updates.local), "localInvalid": load(&self.updates.local_invalid),
+                "participants": load(&self.updates.participants), "participantInvalid": load(&self.updates.participant_invalid),
+                "ethereum": load(&self.updates.ethereum)}})
+    }
+
+    /// What this participant advertises to others (plan E-2): for registered shared contracts only, the
+    /// newest anchor it holds evidence at, and the range of its update archive. Never a watched wallet.
+    async fn coverage_advertisement(&self) -> Value {
+        let finalized = self.final_head().await;
+        let mut accounts = serde_json::Map::new();
+        for contract in self.view.registry().contracts() {
+            let key = account_key(contract.address);
+            if let Some((number, hash, ..)) = self.store().evidence(key).await.ok().and_then(|groups| groups.into_iter().next()) {
+                accounts.insert(key.to_string(), json!({"anchor": number, "hash": hash.to_string()}));
+            }
+        }
+        let (count, _, lowest, highest) = self.store().update_summary().await.unwrap_or_default();
+        json!({"finalized": finalized.map(|head| json!({"number": head.number, "hash": head.hash.to_string()})),
+            "accounts": accounts, "updates": {"count": count, "lowest": lowest, "highest": highest}})
+    }
+
+    /// The archived access lists of `hashes`, in order, within the answer's size bound. They leave as
+    /// stored; the requester checks each against its own header.
+    async fn serve_updates(&self, hashes: Vec<B256>) -> Vec<Option<Bytes>> {
+        let mut lists = Vec::new();
+        let mut bytes = 0usize;
+        for hash in hashes.into_iter().take(crate::icb::MAX_UPDATES_PER_REQUEST) {
+            let held = self.store().update(hash).await.ok().flatten()
+                // One list too large for a frame cannot travel on this channel at all.
+                .filter(|raw| raw.len() <= crate::icb::MAX_UPDATE_ANSWER_BYTES);
+            if let Some(raw) = &held {
+                if bytes + raw.len() > crate::icb::MAX_UPDATE_ANSWER_BYTES {
+                    break;
+                }
+                bytes += raw.len();
+            }
+            lists.push(held.map(Bytes::from));
+        }
+        lists
+    }
+
+    pub fn view(&self) -> &Arc<StateView> {
+        &self.view
+    }
+
+    pub fn set_participants(&self, participants: Arc<crate::icb::Participants>) {
+        self.view.set_shared_source(participants.clone());
+        let _ = self.participants.set(participants);
+    }
+
+    pub fn participants_status(&self) -> Value {
+        self.participants.get().map_or(json!({"configured": false}), |participants| participants.status())
+    }
+
+    /// Serves other participants' evidence requests (plan E-2) from this
+    /// participant's own holdings, through the same export as the local RPC.
+    pub async fn serve_participants(self: Arc<Self>, mut incoming: tokio::sync::mpsc::Receiver<crate::icb::Incoming>) {
+        use crate::icb::{Message, Served};
+        while let Some(request) = incoming.recv().await {
+            let this = self.clone();
+            crate::net::spawn(async move {
+                let evidence_request = match request.request {
+                    Served::Evidence(evidence_request) => evidence_request,
+                    // Updates are public chain data, authenticated by the header alone (plan E-3).
+                    Served::Updates(hashes) => {
+                        let _ = request.reply.send(Message::Updates { id: request.id, lists: this.serve_updates(hashes).await }).await;
+                        return;
+                    }
+                    Served::Coverage => {
+                        let _ = request.reply.send(Message::Coverage { id: request.id, coverage: this.coverage_advertisement().await }).await;
+                        return;
+                    }
+                };
+                // Only registered shared accounts are answered. Anything else
+                // reads as not held, so a participant cannot learn which
+                // wallets this one watches.
+                let exported = if this.view.registry().shared_account(evidence_request.account.0).is_some() {
+                    this.export_evidence(evidence_request).await
+                } else {
+                    Ok(json!({"status": "unavailable_anchor", "reason": "no stored evidence answers this request within its anchor bound and age"}))
+                };
+                let answer = match exported {
+                    Ok(value) if value["status"] == "ok" => match serde_json::from_value(value["group"].clone()) {
+                        Ok(group) => Message::Evidence { id: request.id, status: "ok".into(), group: Some(group), reason: None },
+                        Err(error) => Message::Evidence { id: request.id, status: "error".into(), group: None, reason: Some(error.to_string()) },
+                    },
+                    Ok(value) => Message::Evidence { id: request.id, status: value["status"].as_str().unwrap_or("unavailable_anchor").into(),
+                        group: None, reason: value["reason"].as_str().map(str::to_owned) },
+                    // Suspended during a finality stall (FR4), or not ready.
+                    Err(error) => Message::Evidence { id: request.id, status: "suspended".into(), group: None, reason: Some(format!("{error:#}")) },
+                };
+                let _ = request.reply.send(answer).await;
+            });
+        }
+    }
+
+    /// Fetches evidence from participants (plan E-2): each answer is checked
+    /// by this participant alone, against its own headers, and must bind to
+    /// the request exactly. Accepted evidence is stored like local evidence.
+    /// Failure classes stay apart (E-5): `invalid` evidence counts against the
+    /// participant; an unavailable anchor, or an anchor this participant does
+    /// not hold (a possible fork disagreement), does not.
+    pub async fn fetch_evidence(&self, request: crate::evidence::request::EvidenceRequest) -> anyhow::Result<Value> {
+        use crate::evidence::{Verdict, verify::verify_group};
+        use crate::icb::Message;
+        let participants = self.participants.get().ok_or_else(|| anyhow::anyhow!("no Iceberg participants configured"))?.clone();
+        let mut outcomes = Vec::new();
+        for peer in participants.ready() {
+            let answer = participants.request(peer, request.clone(), Duration::from_secs(20)).await;
+            let outcome = match answer {
+                Err(error) => json!({"participant": peer.to_string(), "class": "transport", "error": format!("{error:#}")}),
+                Ok(Message::Evidence { status, group: Some(group), .. }) if status == "ok" => {
+                    let anchor = group.anchor;
+                    let root = self.authenticated_root(anchor.block_hash, anchor.block_number).await;
+                    let verdict = verify_group(&group, |hash| (hash == anchor.block_hash).then_some(root).flatten());
+                    let bound = self.authenticated_number(request.anchor_upper_bound).await;
+                    let binds = group.account.key == request.account && bound.is_some_and(|bound| anchor.block_number <= bound)
+                        && match (&request.kind, &group.storage) {
+                            (crate::evidence::request::RequestKind::Point, crate::evidence::StorageEvidence::Points(points)) =>
+                                points.len() == request.slots.len() && request.slots.iter().all(|slot| points.iter().any(|p| p.key == *slot)),
+                            (crate::evidence::request::RequestKind::Point, crate::evidence::StorageEvidence::None) => request.slots.is_empty(),
+                            (crate::evidence::request::RequestKind::Whole, crate::evidence::StorageEvidence::Whole(_)) => true,
+                            _ => false,
+                        };
+                    match verdict {
+                        Verdict::Accept(_) if binds => {
+                            let body = serde_json::to_string(&group)?;
+                            let timestamp = self.store().canonical_header(anchor.block_number).await?.map_or(0, |header| header.timestamp);
+                            self.store().save_evidence(group.account.key.0, anchor.block_hash, anchor.block_number, timestamp, &body).await?;
+                            return Ok(json!({"status": "accepted", "participant": peer.to_string(),
+                                "anchor": {"number": anchor.block_number, "hash": anchor.block_hash.to_string()}, "group": group, "tried": outcomes}));
+                        }
+                        Verdict::Accept(_) => json!({"participant": peer.to_string(), "class": "invalid", "error": "evidence does not answer the request"}),
+                        Verdict::Reject(reason) => json!({"participant": peer.to_string(), "class": "invalid", "error": reason}),
+                        // An anchor this participant does not hold: no penalty.
+                        Verdict::Unverifiable(reason) => json!({"participant": peer.to_string(), "class": "anchor_not_held", "error": reason}),
+                    }
+                }
+                Ok(Message::Evidence { status, reason, .. }) => json!({"participant": peer.to_string(), "class": status, "error": reason}),
+                Ok(_) => json!({"participant": peer.to_string(), "class": "invalid", "error": "unexpected message"}),
+            };
+            outcomes.push(outcome);
+        }
+        Ok(json!({"status": "unavailable", "tried": outcomes}))
+    }
+
+    /// The activity history of `address` (plan 5.8).
+    pub async fn activity(&self, address: Address, from: u64, to: u64) -> anyhow::Result<Value> {
+        self.activity.query(address, from, to, self.view.tree.finalized().map(|head| head.number)).await
+    }
+
+    /// Whether `nonce` of `sender` is consumed, from the authenticated account itself: at the served
+    /// head, and at the finalized block (plan D-8). `None` when the account is not held at the head,
+    /// so nothing is concluded. The finalized answer is `false` unless the finalized state is held
+    /// and shows it.
+    pub async fn nonce_consumed(&self, sender: Address, nonce: u64) -> Option<(bool, bool)> {
+        let key = account_key(sender);
+        let published = self.view.fresh()?;
+        let at_head = self.view.snapshot(&published.exec)?.account(key).await.ok()??.nonce > nonce;
+        let at_finalized = match self.view.tree.finalized().and_then(|finalized| self.view.tree.snapshot(finalized.hash)) {
+            Some(snapshot) => snapshot.account(key).await.ok().flatten().is_some_and(|account| account.nonce > nonce),
+            None => false,
+        };
+        // Finalized state is an ancestor of the head: consumed there implies consumed at the head.
+        Some((at_head || at_finalized, at_finalized))
+    }
+
+    /// What consumed `nonce` of `sender` (plan 5.7). Consumption rests on the
+    /// authenticated nonce; this names the cause:
+    /// 1. the block and access-list index where the nonce passed `nonce`, from
+    ///    that block's verified access list;
+    /// 2. the transaction at position index minus one, from the verified body;
+    /// 3. sent by `sender` with this nonce: the candidate `hash` if it matches
+    ///    (only a positive hash match reports inclusion), else another
+    ///    transaction from the account; carrying an authorization signed by
+    ///    `sender`: an authorization; otherwise the account's own code.
+    ///
+    /// The cause is `unknown` when it cannot be established, and the block is
+    /// reported as final only when it is at or below the authenticated
+    /// finalized block.
+    pub async fn nonce_consumption(&self, sender: Address, nonce: u64, candidate: Option<B256>) -> anyhow::Result<Value> {
+        use alloy_consensus::Transaction as _;
+        use reth_primitives_traits::SignerRecoverable as _;
+        let published = self.view.fresh().ok_or_else(|| anyhow::anyhow!("no verified head"))?;
+        let Some(number) = self.inclusion_candidate(sender, nonce, published.exec.head.hash) else {
+            return Ok(json!({"consumed": false}));
+        };
+        let header = self.authenticated_header(&json!(format!("{number:#x}"))).await?;
+        let finalized = self.view.tree.finalized().is_some_and(|finalized| number <= finalized.number);
+        let unknown = |why: &str| json!({"consumed": true, "block": number, "final": finalized, "cause": "unknown", "why": why});
+        let Some(expected) = header.bal_hash else { return Ok(unknown("block has no access-list commitment")) };
+        let bal = self.block_access_list(header.head, expected).await?;
+        let index = bal.iter().find(|change| change.address == sender).and_then(|change| {
+            change.nonce_changes.iter()
+                .filter(|entry| entry.new_nonce > nonce)
+                .map(|entry| entry.block_access_index.get())
+                .min()
+        });
+        let Some(index) = index else { return Ok(unknown("the access list shows no nonce change past it")) };
+        let block = self.data.block(header).await?;
+        let transactions = &block.body.transactions;
+        if index == 0 || index as usize > transactions.len() {
+            return Ok(json!({"consumed": true, "block": number, "index": index, "final": finalized, "cause": "system_phase"}));
+        }
+        let tx = &transactions[index as usize - 1];
+        let hash = *tx.hash();
+        let signer = tx.recover_signer().ok();
+        let cause = if signer == Some(sender) && tx.nonce() == nonce {
+            if candidate == Some(hash) { "candidate_included" } else { "other_transaction" }
+        } else if tx.authorization_list().is_some_and(|list| list.iter().any(|auth| auth.recover_authority().ok() == Some(sender))) {
+            "authorization"
+        } else {
+            "account_code"
+        };
+        Ok(json!({"consumed": true, "block": number, "index": index, "final": finalized, "cause": cause,
+            "transaction": hash.to_string()}))
+    }
+
     /// A receipt (or the transaction) by hash. With the sender and nonce
     /// known (this crawler's submissions), the inclusion block comes from the
     /// access lists; otherwise recent blocks are searched.
@@ -2546,6 +3605,9 @@ impl BalSync {
             activity_rx: Mutex::new(Some(activity_rx)),
             activity_rollbacks: AtomicU64::new(0),
             history_answers: AtomicU64::new(0),
+            participants: Default::default(),
+            updates: Default::default(),
+            journal_path: Default::default(),
             data: crate::eth_data::EthData::new(network.clone(), peers.clone()),
             tip: Default::default(),
             chain_spec: None,
@@ -2745,7 +3807,7 @@ impl StateView {
         let mut facts = proven_facts(address, &account, None, &pivot);
         facts.storage.insert(key, slots.into_iter().collect());
         facts.complete.insert(key);
-        let outcome = tree.learn(pivot.hash, facts).await?;
+        let outcome = self.learn_marked(pivot.hash, facts).await?;
         anyhow::ensure!(outcome != LearnOutcome::Discarded, "complete-storage pivot left the canonical chain");
         Ok(json!({"address": address.to_string(), "block_hash": pivot.hash, "number": pivot.number,
             "slots": count, "complete": true, "pivot_moves": moves}))
@@ -2789,7 +3851,7 @@ impl StateView {
             let mut facts = proven_facts(address, &account, None, &block);
             facts.storage.insert(key, slots.into_iter().collect());
             facts.complete.insert(key);
-            anyhow::ensure!(self.tree.learn(hash, facts).await? != LearnOutcome::Discarded, "storage pivot left the canonical chain");
+            anyhow::ensure!(self.learn_marked(hash, facts).await? != LearnOutcome::Discarded, "storage pivot left the canonical chain");
             anyhow::ensure!(target.snapshot.is_complete(key).await?, "coverage from the storage pivot does not reach the target (account wiped in between)");
             return Ok(json!({"address":address.to_string(), "block_hash":tip.hash, "number":tip.number,
                 "slots":count, "complete":true, "pivot_moves":prior_moves + index + 1,
@@ -2937,6 +3999,197 @@ impl BalSync {
     /// Per-peer SNAP availability: every connected SNAP peer is asked, without
     /// hedging, for each target at HEAD and HEAD-1 ... HEAD-127. Probes only
     /// roots of headers that hash-link to the beacon-authenticated head.
+    /// Anchor renewal acquisition (plan C-4a) into the evidence store (C-1):
+    /// at the newest finalized block, an evidence group for each watched
+    /// address (account) and each preloaded contract (account and whole
+    /// storage), verified offline before it is stored. Evidence anchored
+    /// longer ago than `MAX_ANCHOR_AGE` is dropped.
+    pub async fn renew_evidence(&self) -> anyhow::Result<Value> {
+        anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "evidence renewal needs a beacon-authenticated head");
+        let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("SNAP disabled"))?.clone();
+        let finalized = self.final_head().await.ok_or_else(|| anyhow::anyhow!("no authenticated finalized block yet"))?;
+        let header = self.headers(finalized.hash, 1).await?.into_iter().next()
+            .ok_or_else(|| anyhow::anyhow!("finalized header unavailable"))?;
+        let block = StateBlock { number: finalized.number, hash: finalized.hash, state_root: header.header.state_root };
+        let mut targets: Vec<(Address, Vec<U256>, Option<usize>)> = self.store().watched().await?.into_iter().map(|a| (a, Vec::new(), None)).collect();
+        targets.extend(self.coverage.preload.iter().map(|a| (*a, Vec::new(), Some(snap::MAX_STORAGE))));
+        // The shared registry's coverage (I-8b), held only by a participant
+        // that has others to serve: this is what `icb/1` answers from.
+        if self.participants.get().is_some() {
+            use crate::registry::Coverage;
+            for contract in self.view.registry().contracts() {
+                targets.retain(|(address, ..)| *address != contract.address);
+                targets.push(match contract.coverage {
+                    Coverage::Whole => (contract.address, Vec::new(), Some(snap::MAX_STORAGE)),
+                    Coverage::Points => (contract.address, contract.slots.clone(), None),
+                    Coverage::Account => (contract.address, Vec::new(), None),
+                });
+            }
+        }
+        let (mut stored, mut materialized, mut from_participants, mut failed) = (0u64, 0u64, 0u64, Vec::new());
+        for (address, slots, whole) in targets {
+            let acquired = tokio::time::timeout(Duration::from_secs(60), snap.evidence_group(address, &slots, whole, block)).await;
+            let error = match acquired {
+                Ok(Ok(group)) => {
+                    let body = serde_json::to_string(&group)?;
+                    self.store().save_evidence(group.account.key.0, block.hash, block.number, header.header.timestamp, &body).await?;
+                    stored += 1;
+                    if self.view.materialize_group(&group, &block).await {
+                        materialized += 1;
+                    }
+                    continue;
+                }
+                Ok(Err(error)) => format!("{error:#}"),
+                Err(_) => "timed out".to_owned(),
+            };
+            // Replica-assisted renewal (plan C-4a, E-8): Ethereum peers did not serve it, so another
+            // participant's evidence is taken, for registered shared contracts only, at an anchor no
+            // newer than this finalized block, and verified here like any other answer.
+            let shared = self.participants.get().is_some() && self.view.registry().shared_account(account_key(address)).is_some();
+            let renewed = match self.view.evidence_request(address, whole.is_some(), &slots).filter(|_| shared) {
+                Some(request) => self.fetch_evidence(request).await.is_ok_and(|report| report["status"] == "accepted"),
+                None => false,
+            };
+            if renewed {
+                stored += 1;
+                from_participants += 1;
+            } else {
+                failed.push(json!({"address": address.to_string(), "error": error}));
+            }
+        }
+        let oldest = unix_now().saturating_sub(limits::MAX_ANCHOR_AGE.as_secs());
+        let pruned = self.store().prune_evidence(oldest).await?;
+        Ok(json!({"anchor": {"number": block.number, "hash": block.hash.to_string()}, "stored": stored,
+            "materialized": materialized, "fromParticipants": from_participants, "failed": failed, "pruned": pruned}))
+    }
+
+    /// Renews evidence whenever the finalized block has advanced `every`
+    /// blocks past the last renewal (plan C-4a).
+    pub async fn evidence_loop(self: Arc<Self>, every: u64) {
+        let mut last: Option<u64> = None;
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            let Some(finalized) = self.final_head().await else { continue };
+            // With participants to serve, at every finality advance: a
+            // requester can only use an anchor it still holds, which is its
+            // newest finalized block.
+            let every = if self.participants.get().is_some() { 1 } else { every };
+            if last.is_some_and(|last| finalized.number < last + every) {
+                continue;
+            }
+            match self.renew_evidence().await {
+                Ok(report) => {
+                    tracing::info!(anchor = finalized.number, stored = %report["stored"], failed = report["failed"].as_array().map_or(0, Vec::len), "Evidence renewed");
+                    last = Some(finalized.number);
+                }
+                Err(error) => tracing::warn!(error = %format!("{error:#}"), "Evidence renewal failed"),
+            }
+        }
+    }
+
+    /// The state root this participant authenticates for `hash` at `number`:
+    /// a buffered head or a final header of the archive, linked by hash.
+    async fn authenticated_root(&self, hash: B256, number: u64) -> Option<B256> {
+        let header = self.store().canonical_header(number).await.ok()??;
+        (header.hash_slow() == hash).then_some(header.state_root)
+    }
+
+    /// Export (plan C-7): the stored evidence that answers `request` exactly,
+    /// from local holdings only, anchored at a finalized block no newer than
+    /// the requester's bound and no older than its maximum age, and verified
+    /// again before it leaves. Otherwise an explicit unavailable answer.
+    pub async fn export_evidence(&self, request: crate::evidence::request::EvidenceRequest) -> anyhow::Result<Value> {
+        use crate::evidence::{EvidenceGroup, StorageEvidence, Verdict, request::{Chain, RequestKind}, verify::verify_group};
+        anyhow::ensure!(self.view.state_changes_allowed() != Err("finality_stall"),
+            "evidence export is suspended while finality is stalled (FR4)");
+        let finalized = self.final_head().await.ok_or_else(|| anyhow::anyhow!("no authenticated finalized block yet"))?;
+        let bound = self.authenticated_number(request.anchor_upper_bound).await;
+        struct Local { finalized: u64, bound: Option<u64>, anchors: Vec<(B256, u64, u64)> }
+        impl Chain for Local {
+            fn at_or_below(&self, block: B256, _bound: B256) -> Option<bool> {
+                let (_, number, _) = self.anchors.iter().find(|(hash, ..)| *hash == block)?;
+                Some(*number <= self.finalized && self.bound.is_some_and(|bound| *number <= bound))
+            }
+            fn age_secs(&self, block: B256) -> Option<u64> {
+                self.anchors.iter().find(|(hash, ..)| *hash == block).map(|(_, _, unix)| unix_now().saturating_sub(*unix))
+            }
+        }
+        let rows = self.store().evidence(request.account.0).await?;
+        let chain = Local { finalized: finalized.number, bound, anchors: rows.iter().map(|(n, h, u, _)| (*h, *n, *u)).collect() };
+        for (number, hash, _, body) in &rows {
+            let stored: EvidenceGroup = serde_json::from_str(body)?;
+            // Only the requested keys: a subset of stored point evidence.
+            let storage = match (request.kind, &stored.storage) {
+                (RequestKind::Whole, StorageEvidence::Whole(_)) => stored.storage.clone(),
+                (RequestKind::Point, _) if request.slots.is_empty() => StorageEvidence::None,
+                (RequestKind::Point, StorageEvidence::Points(points)) => {
+                    let chosen: Vec<_> = request.slots.iter().filter_map(|slot| points.iter().find(|p| p.key == *slot).cloned()).collect();
+                    if chosen.len() != request.slots.len() { continue; }
+                    StorageEvidence::Points(chosen)
+                }
+                _ => continue,
+            };
+            let mut candidate = EvidenceGroup { storage, ..stored };
+            let Some(root) = self.authenticated_root(*hash, *number).await else { continue };
+            if request.code == crate::evidence::request::CodeMode::Include && candidate.code.is_none() {
+                // The bytecode behind the verified code hash, from local holdings.
+                let Verdict::Accept(verified) = verify_group(&candidate, |h| (h == *hash).then_some(root)) else { continue };
+                let code_hash = verified.account.map_or(alloy_primitives::KECCAK256_EMPTY, |account| account.code_hash);
+                let held = match self.view.fresh() {
+                    Some(published) => published.snapshot.code(code_hash).await.ok().flatten(),
+                    None => None,
+                };
+                let Some(code) = held else { continue };
+                candidate.code = Some(code);
+            }
+            if request.binds(&candidate, &chain).is_err() {
+                continue;
+            }
+            match verify_group(&candidate, |h| (h == *hash).then_some(root)) {
+                Verdict::Accept(_) => return Ok(json!({"status": "ok", "group": candidate})),
+                verdict => tracing::warn!(account = %request.account.0, anchor = number, verdict = verdict.kind(), "Stored evidence failed re-verification; not exported"),
+            }
+        }
+        Ok(json!({"status": "unavailable_anchor", "reason": "no stored evidence answers this request within its anchor bound and age"}))
+    }
+
+    /// The number of an authenticated block by hash (buffered heads or the
+    /// finalized head).
+    async fn authenticated_number(&self, hash: B256) -> Option<u64> {
+        if let Some(head) = self.view.tree.heads().into_iter().find(|head| head.hash == hash) {
+            return Some(head.number);
+        }
+        let finalized = self.final_head().await?;
+        if finalized.hash == hash {
+            return Some(finalized.number);
+        }
+        // A participant whose finality is one or two epochs behind names an
+        // older finalized block: look among the canonical headers below ours.
+        for number in (finalized.number.saturating_sub(limits::BOUND_LOOKBACK_BLOCKS)..finalized.number).rev() {
+            match self.store().canonical_header(number).await {
+                Ok(Some(header)) if header.hash_slow() == hash => return Some(number),
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        None
+    }
+
+    /// Verifies a received evidence group against this participant's own
+    /// authenticated headers (plan C-3, R7), with no network access.
+    pub async fn verify_evidence(&self, group: crate::evidence::EvidenceGroup) -> Value {
+        use crate::evidence::{Verdict, verify::verify_group};
+        let root = self.authenticated_root(group.anchor.block_hash, group.anchor.block_number).await;
+        match verify_group(&group, |hash| (hash == group.anchor.block_hash).then_some(root).flatten()) {
+            Verdict::Accept(verified) => json!({"verdict": "accept", "present": verified.account.is_some(),
+                "slots": verified.slots.iter().map(|(k, v)| (k.0.to_string(), json!(v.to_string()))).collect::<serde_json::Map<_, _>>(),
+                "complete": verified.complete}),
+            Verdict::Reject(reason) => json!({"verdict": "reject", "reason": reason}),
+            Verdict::Unverifiable(reason) => json!({"verdict": "unverifiable", "reason": reason}),
+        }
+    }
+
     pub async fn snap_peer_probe(&self, targets: Vec<(Address, U256)>) -> anyhow::Result<Value> {
         anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "SNAP probe needs a beacon-authenticated head");
         anyhow::ensure!(!targets.is_empty() && targets.len() <= 4, "between 1 and 4 probe targets");
@@ -2954,9 +4207,47 @@ impl BalSync {
             "result": result}))
     }
 
-    /// Hosts of the proof endpoints (see `ProofRpc::hosts`).
-    pub fn proof_endpoint_hosts(&self) -> Vec<String> {
-        self.view.proofs.hosts()
+    /// The state-acquisition probe (B-4a, checkpoint DC-1): every SNAP peer,
+    /// at authenticated blocks `depths` below the head and at one root no peer
+    /// holds. Writes the answers as conformance cases to
+    /// `evidence-probe/<unix time>.json` (relative to the working directory),
+    /// for `conformance/reference_model.py` to re-check offline, and the raw
+    /// observations next to it. Nothing is cached or published.
+    pub async fn evidence_probe(&self, targets: Vec<(Address, Vec<U256>)>, depths: Vec<u64>) -> anyhow::Result<Value> {
+        use crate::evidence::{conformance::VectorFile, probe::Block};
+        anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "the evidence probe needs a beacon-authenticated head");
+        anyhow::ensure!(!targets.is_empty() && targets.len() <= 4, "between 1 and 4 probe targets");
+        anyhow::ensure!(targets.iter().all(|(_, slots)| slots.len() <= 4), "at most 4 slots per target");
+        anyhow::ensure!(!depths.is_empty() && depths.len() <= 10, "between 1 and 10 depths");
+        anyhow::ensure!(depths.iter().all(|depth| *depth <= 127), "depths are at most 127 blocks below the head");
+        let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("SNAP disabled"))?.clone();
+        let target = self.head_target().await?;
+        let deepest = *depths.iter().max().unwrap();
+        let chain = self.walk_back(target, deepest + 1).await?;
+        let mut blocks: Vec<Block> = depths.iter().filter_map(|depth| {
+            chain.get(*depth as usize).map(|header| Block {
+                number: header.head.number, hash: header.head.hash, state_root: header.header.state_root, depth: Some(*depth) })
+        }).collect();
+        // A root no peer can hold: every answer for it must be class E, never absence.
+        let unheld = alloy_primitives::keccak256(b"iceberg evidence probe: a state root no peer holds");
+        blocks.push(Block { number: 0, hash: alloy_primitives::keccak256(unheld), state_root: unheld, depth: None });
+        let started = Instant::now();
+        let recorder = tokio::time::timeout(Duration::from_secs(150), snap.evidence_probe(targets, blocks)).await?;
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+        let directory = std::path::Path::new("evidence-probe");
+        std::fs::create_dir_all(directory)?;
+        let cases_path = directory.join(format!("{stamp}.json"));
+        let observations_path = directory.join(format!("{stamp}.observations.json"));
+        let summary = recorder.summary();
+        let file = VectorFile {
+            version: 1,
+            description: format!("Live evidence probe at head {:?}: every answer as normalized by this crawler", chain.first().map(|h| h.head.number)),
+            cases: recorder.cases,
+        };
+        std::fs::write(&cases_path, serde_json::to_string_pretty(&file)?)?;
+        std::fs::write(&observations_path, serde_json::to_string_pretty(&json!({"summary": summary, "observations": recorder.observations}))?)?;
+        Ok(json!({"head": chain.first().map(|h| h.head.number), "elapsed_ms": started.elapsed().as_millis() as u64,
+            "cases_file": cases_path, "observations_file": observations_path, "summary": summary}))
     }
 
     pub async fn status(&self) -> anyhow::Result<Value> {
@@ -3063,29 +4354,8 @@ impl BalSync {
         self.view.read(method, params).await
     }
 
-    /// Whether served-chain block `number` is authenticated (not provisional).
-    pub fn is_verified_number(&self, number: u64) -> bool {
-        self.view.is_verified_number(number)
-    }
-
-    /// Whether `hash` is still on the served chain; `None` when not known here.
-    pub fn is_canonical(&self, hash: B256) -> Option<bool> {
-        self.view.is_canonical(hash)
-    }
-
-    /// The served block with its snapshot, for a bounded lease.
-    pub fn lease_head(&self) -> Option<Arc<Published>> {
-        self.view.fresh()
-    }
-
-    /// The served-chain block a forwarded request is pinned to: the served
-    /// block (fresh enough for reads) for `None`, the retained block of that
-    /// number otherwise.
-    pub fn pin_block(&self, number: Option<u64>) -> Option<(u64, B256)> {
-        match number {
-            None => self.view.fresh().map(|published| (published.exec.head.number, published.exec.head.hash)),
-            Some(number) => self.view.canonical_hash(number).map(|hash| (number, hash)),
-        }
+    pub async fn read_explained(&self, method: &str, params: &Value) -> Result<Value, &'static str> {
+        self.view.read_explained(method, params).await
     }
 
     pub async fn known_nonce(&self, address: Address) -> Option<u64> {
@@ -3096,6 +4366,12 @@ impl BalSync {
         if self.state_url.is_none() && matches!(self.head_source, HeadSource::Provider) {
             tracing::info!("Block access list sync disabled: configure beacon_api_url or state_rpc_url");
             return;
+        }
+        // Plan C-6: nothing is served from stored state that fails its checks.
+        match self.integrity_check().await {
+            Ok(report) if report["passed"] == true => tracing::info!(%report, "Startup integrity check passed"),
+            Ok(report) => tracing::error!(%report, "Startup integrity check failed: state quarantined until rebuilt"),
+            Err(error) => tracing::error!(error = %format!("{error:#}"), "Startup integrity check could not run"),
         }
         self.dial_saved_peers();
         if matches!(self.head_source, HeadSource::Beacon(_)) {
@@ -3183,6 +4459,11 @@ impl BalSync {
                 self.chain_id
             );
             self.status.lock().unwrap().chain_checked = true;
+        }
+        // The finalized execution block: plan 5.4 gates, and plan C-5 (only
+        // finalized blocks reach the disk).
+        if let Some(finalized) = self.final_head().await {
+            self.view.tree.set_finalized(finalized);
         }
         let target = self.head_target().await?;
         {
@@ -3428,6 +4709,9 @@ impl BalSync {
         }
         let Some(index) = index else {
             anyhow::ensure!(floor.is_none(), "provisional head {} does not connect to the layered state", head.number);
+            if self.view.tree.finalized().is_some() {
+                return self.finality_conflict(head.number, "the new head does not connect to the finalized state");
+            }
             return self.reset(&first, "no common ancestor in the head buffer").await;
         };
         let ancestor = chain[index].head.number - 1;
@@ -3451,13 +4735,16 @@ impl BalSync {
             } else {
                 tracing::debug!(from = tip.number, to = ancestor, new_head = head.number, "Provisional blocks replaced");
             }
+            if !self.view.tree.reorg_to(chain[index].head.parent).await {
+                anyhow::ensure!(floor.is_none(), "provisional head {} forks below the layered state", head.number);
+                if self.view.tree.finalized().is_some() {
+                    return self.finality_conflict(head.number, "the reorganization reaches below the finalized state");
+                }
+                return self.reset(&first, "reorg below the buffered layers").await;
+            }
             // Before the state moves: from now on the history answers no log
             // query until the blocks above the ancestor are gone from it.
             self.roll_back_activity(ancestor);
-            if !self.view.tree.reorg_to(chain[index].head.parent).await {
-                anyhow::ensure!(floor.is_none(), "provisional head {} forks below the layered state", head.number);
-                return self.reset(&first, "reorg below the buffered layers").await;
-            }
             self.store().truncate_heads(ancestor).await?;
         }
         // Oldest first; block access lists are fetched a few at a time ahead
@@ -3475,12 +4762,31 @@ impl BalSync {
                 anyhow::Ok((block.head, expected))
             })
             .collect::<anyhow::Result<Vec<(Head, B256)>>>()?;
-        let mut fetches = futures_util::stream::iter(wanted)
-            .map(|(head, expected)| self.block_access_list(head, expected))
+        // Blocks whose lists are archived are read in the loop below. The others are prefetched from the
+        // network: a gap from participants' archives first, the live block from Ethereum peers. A prefetch
+        // touches no local store: it can sit unpolled while the loop writes, so it must hold no lock or
+        // connection the loop needs.
+        let held = match (wanted.first(), wanted.last()) {
+            (Some((first, _)), Some((last, _))) => self.store().updates_held(first.number, last.number).await?,
+            _ => Default::default(),
+        };
+        let mut fetches = futures_util::stream::iter(wanted.clone())
+            .map(|(head, expected)| {
+                let archived = held.contains(&head.hash);
+                async move {
+                    if archived { Ok(None) } else { self.update_from_network(head, expected, catching_up).await.map(Some) }
+                }
+            })
             .buffered(if catching_up { CATCH_UP_FETCHES } else { 1 });
         let mut applied = 0u64;
-        for block in &blocks {
-            let bal = fetches.next().await.expect("one fetch per block")?;
+        for (block, (_, expected)) in blocks.iter().zip(&wanted) {
+            let bal = match fetches.next().await.expect("one fetch per block")? {
+                Some((bal, raw)) => {
+                    self.keep_update(block.head, &raw).await;
+                    bal
+                }
+                None => self.block_access_list_from(block.head, *expected, catching_up).await?,
+            };
             self.set_audit_pool(&bal);
             let changes = StateDiff::from_bal(&bal);
             let size = changes.len();
@@ -3488,11 +4794,11 @@ impl BalSync {
             self.store()
                 .record_head(block.head, &alloy_rlp::encode(&block.header))
                 .await?;
+            // Plan C-5: the block is admitted against everything held for unfinalized blocks.
+            self.account_unfinalized().await;
             self.view.tree.apply(block.head, changes).await?;
-            // Activity history: hints from the verified list and header; the
-            // worker builds entries from the block's verified body and
-            // receipts. Provisional blocks too: one that is replaced is
-            // rolled back above (the reorg path).
+            // Activity history (plan 5.8): hints from the verified list and
+            // header; the worker builds entries from the verified block.
             let watched: std::collections::BTreeSet<Address> = self.store().watched().await?.into_iter().collect();
             if !watched.is_empty() {
                 let set: std::collections::HashSet<Address> = watched.iter().copied().collect();
@@ -3523,7 +4829,25 @@ impl BalSync {
         Ok(())
     }
 
+    /// Plan RG1: a conflict at or below verified finality stops every
+    /// user-facing operation; only the operator resumes, after a rebuild.
+    fn finality_conflict(&self, number: u64, what: &str) -> anyhow::Result<()> {
+        tracing::error!(number, what, "Conflict at or below finality: user-facing operations stop until the operator rebuilds the state (RG1)");
+        self.view.quarantined.store(true, Ordering::Release);
+        self.view.clear();
+        anyhow::bail!("finality conflict at block {number}: {what} (RG1)")
+    }
+
     async fn reset(&self, anchor: &VerifiedHeader, reason: &str) -> anyhow::Result<()> {
+        // Plan C-5: the disk layer starts at the finalized block when one is
+        // known; the blocks above it are then caught up as layers.
+        let finalized = match self.view.tree.finalized() {
+            Some(finalized) if finalized.number < anchor.head.number => {
+                self.headers(finalized.hash, 1).await.ok().and_then(|headers| headers.into_iter().next())
+            }
+            _ => None,
+        };
+        let anchor = finalized.as_ref().unwrap_or(anchor);
         tracing::info!(number = anchor.head.number, reason, "Restarting verified state from the current head");
         // The state being discarded is no longer served.
         self.view.clear();
@@ -3548,99 +4872,6 @@ impl BalSync {
         *self.stalled_since.lock().unwrap() = None;
         self.counters.resets.fetch_add(1, Ordering::Relaxed);
         Ok(())
-    }
-
-    /// Queues a rollback of the activity history to `ancestor`.
-    fn roll_back_activity(&self, ancestor: u64) {
-        self.activity_rollbacks.fetch_add(1, Ordering::AcqRel);
-        if self.activity_tx.send(ActivityJob::Truncate(ancestor)).is_err() {
-            self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
-
-    /// Builds activity history in block order: a block without hints only
-    /// extends coverage; one with hints is fetched (verified body and
-    /// receipts) and its entries recorded. A block that cannot be fetched is
-    /// not recorded, so coverage breaks there instead of claiming it.
-    pub async fn activity_worker(self: Arc<Self>) {
-        let Some(mut jobs) = self.activity_rx.lock().unwrap().take() else { return };
-        // Several blocks are fetched at once; results are recorded strictly in
-        // job order (a rollback stays after the blocks it removes).
-        let incoming = futures_util::stream::poll_fn(move |cx| jobs.poll_recv(cx));
-        let this = self.clone();
-        let mut resolved = incoming
-            .map(move |job| {
-                let this = this.clone();
-                async move {
-                    match job {
-                        ActivityJob::Truncate(ancestor) => (ActivityJob::Truncate(ancestor), None),
-                        ActivityJob::Block { header, hints, watched } => {
-                            let entries = if hints.is_empty() {
-                                Ok(Vec::new())
-                            } else {
-                                let mut fetched = Err(anyhow::anyhow!("not fetched"));
-                                for attempt in 0..3 {
-                                    fetched = this.data.block(header.clone()).await;
-                                    if fetched.is_ok() { break; }
-                                    tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
-                                }
-                                fetched.and_then(|block| crate::history::entries(&block, &hints))
-                            };
-                            (ActivityJob::Block { header, hints: Default::default(), watched }, Some(entries))
-                        }
-                    }
-                }
-            })
-            .buffered(ACTIVITY_FETCHES);
-        while let Some((job, entries)) = resolved.next().await {
-            match (job, entries) {
-                (ActivityJob::Truncate(ancestor), _) => {
-                    if let Err(error) = self.activity.truncate(ancestor).await {
-                        // Still pending: no log query is answered from it.
-                        tracing::warn!(%error, "Activity history rollback failed; it no longer answers log queries");
-                        continue;
-                    }
-                    self.activity_rollbacks.fetch_sub(1, Ordering::AcqRel);
-                }
-                (ActivityJob::Block { header, watched, .. }, Some(Ok(entries))) => {
-                    if let Err(error) = self.activity.record(header.head.number, header.head.hash, &watched, &entries).await {
-                        tracing::warn!(%error, number = header.head.number, "Activity history not recorded");
-                    }
-                }
-                (ActivityJob::Block { header, .. }, Some(Err(error))) => {
-                    tracing::warn!(error = %format!("{error:#}"), number = header.head.number, "Activity block unavailable: coverage breaks here");
-                }
-                (ActivityJob::Block { .. }, None) => {}
-            }
-        }
-    }
-
-    /// The activity history of `address` between two blocks (RPC spec 4.2).
-    pub async fn activity(&self, address: Address, from: u64, to: u64) -> anyhow::Result<Value> {
-        let finalized = self.final_head().await.map(|head| head.number);
-        self.activity.query(address, from, to, finalized).await
-    }
-
-    /// The logs of a filter over watched addresses, from the activity history
-    /// alone, when every address is covered over the whole range and no
-    /// rollback is pending; `None` otherwise (peers are asked instead).
-    async fn logs_from_history(&self, addresses: &[Address], topics: &[Option<Vec<B256>>], from: u64, to: u64) -> anyhow::Result<Option<Value>> {
-        if addresses.is_empty() || self.activity_rollbacks.load(Ordering::Acquire) > 0 {
-            return Ok(None);
-        }
-        let mut stored = Vec::new();
-        for address in addresses {
-            if !self.activity.covers(*address, "h3", from, to).await? {
-                return Ok(None);
-            }
-            stored.extend(self.activity.events(*address, from, to).await?);
-        }
-        // A rollback that arrived while reading: not answered from history.
-        if self.activity_rollbacks.load(Ordering::Acquire) > 0 {
-            return Ok(None);
-        }
-        self.history_answers.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(json!(crate::history::matching_logs(stored, addresses, topics))))
     }
 
     /// The stored, hash-checked header of a buffered head.
@@ -4017,11 +5248,92 @@ impl BalSync {
 
     /// Fetches the block access list of `head` from eth/71 peers until one
     /// matches the header commitment.
-    async fn block_access_list(
+    /// The block's access list from a participant's archive (plan E-3), checked against the header's
+    /// commitment here. A list that does not match counts against the participant that sent it.
+    async fn update_from_participants(&self, head: Head, expected: B256) -> Option<(Vec<AccountChanges>, Bytes)> {
+        let participants = self.participants.get()?;
+        if participants.ready().is_empty() {
+            return None;
+        }
+        let found = participants.fetch_updates(&[(head.number, head.hash)]).await;
+        for (participant, raw) in found.get(&head.hash).into_iter().flatten() {
+            match verify_bal(raw, expected) {
+                Ok(bal) => {
+                    self.updates.participants.fetch_add(1, Ordering::Relaxed);
+                    return Some((bal, raw.clone()));
+                }
+                Err(error) => {
+                    self.updates.participant_invalid.fetch_add(1, Ordering::Relaxed);
+                    participants.invalid_answer(participant);
+                    tracing::warn!(%participant, number = head.number, %error, "A participant's access list does not match the header");
+                }
+            }
+        }
+        None
+    }
+
+    /// Keeps a verified access list in the update archive. Failing to keep it never fails the block.
+    async fn keep_update(&self, head: Head, raw: &[u8]) {
+        if let Err(error) = self.store().save_update(head, raw).await {
+            tracing::warn!(number = head.number, %error, "Could not archive a block access list");
+        }
+    }
+
+    /// The archived access list of `head`, checked against the header's commitment like a received one.
+    /// `None`: not archived, or it no longer matches (then it is fetched again).
+    async fn update_from_archive(&self, head: Head, expected: B256) -> anyhow::Result<Option<Vec<AccountChanges>>> {
+        let Some(raw) = self.store().update(head.hash).await? else { return Ok(None) };
+        match verify_bal(&raw, expected) {
+            Ok(bal) => {
+                self.updates.local.fetch_add(1, Ordering::Relaxed);
+                Ok(Some(bal))
+            }
+            Err(error) => {
+                self.updates.local_invalid.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(number = head.number, %error, "An archived access list no longer matches its header; fetching it again");
+                Ok(None)
+            }
+        }
+    }
+
+    /// The verified access list of `head` from the network, with its raw bytes for the archive: other
+    /// participants first when `participants_first` (how gaps are caught up), else Ethereum peers first
+    /// and participants only when those fail. Touches no local store, so it may run as a prefetch that
+    /// is not polled for a while without holding anything the block loop needs.
+    async fn update_from_network(&self, head: Head, expected: B256, participants_first: bool) -> anyhow::Result<(Vec<AccountChanges>, Bytes)> {
+        if participants_first {
+            if let Some(found) = self.update_from_participants(head, expected).await {
+                return Ok(found);
+            }
+        }
+        match self.update_from_ethereum(head, expected).await {
+            Ok(found) => Ok(found),
+            Err(error) if participants_first => Err(error),
+            Err(error) => self.update_from_participants(head, expected).await.ok_or(error),
+        }
+    }
+
+    /// The verified access list of `head`: from this participant's archive, else from the network (then
+    /// archived). Every source is checked against the header's commitment; a block without a verified
+    /// list fails, and nothing is skipped.
+    async fn block_access_list_from(&self, head: Head, expected: B256, participants_first: bool) -> anyhow::Result<Vec<AccountChanges>> {
+        if let Some(bal) = self.update_from_archive(head, expected).await? {
+            return Ok(bal);
+        }
+        let (bal, raw) = self.update_from_network(head, expected, participants_first).await?;
+        self.keep_update(head, &raw).await;
+        Ok(bal)
+    }
+
+    async fn block_access_list(&self, head: Head, expected: B256) -> anyhow::Result<Vec<AccountChanges>> {
+        self.block_access_list_from(head, expected, false).await
+    }
+
+    async fn update_from_ethereum(
         &self,
         head: Head,
         expected: B256,
-    ) -> anyhow::Result<Vec<AccountChanges>> {
+    ) -> anyhow::Result<(Vec<AccountChanges>, Bytes)> {
         let peers = self.bal_peers();
         anyhow::ensure!(
             !peers.is_empty(),
@@ -4040,17 +5352,18 @@ impl BalSync {
         };
         let check = |lists: reth_eth_wire::BlockAccessLists| match lists.0.into_iter().next() {
             Some(Some(raw)) => match verify_bal(&raw, expected) {
-                Ok(bal) => Checked::Valid(bal),
+                Ok(bal) => Checked::Valid((bal, raw)),
                 // Integrity failure: never applied, another peer is asked.
                 Err(error) => Checked::Invalid(error),
             },
             _ => Checked::Lacked("peers do not have the block access list yet"),
         };
-        let (bal, peer) = hedged(&self.good_peers, &self.counters.bals, peers, send, check, |peer| self.peer_failed(peer))
+        let ((bal, raw), peer) = hedged(&self.good_peers, &self.counters.bals, peers, send, check, |peer| self.peer_failed(peer))
             .await
             .map_err(|failure| anyhow::anyhow!("block {}: {failure}", head.number))?;
         self.remember_good_peer(peer).await;
-        Ok(bal)
+        self.updates.ethereum.fetch_add(1, Ordering::Relaxed);
+        Ok((bal, raw))
     }
 
     /// A failed request: penalized in peer order (B2); a saved peer that
@@ -4457,6 +5770,7 @@ mod tests {
         use crate::net::tests::{Behaviour, tor};
         use crate::proof_rpc::{EndpointConfig, ProofRpc, tests as proofs};
 
+        #[cfg_attr(not(feature = "legacy-provider"), ignore = "legacy provider path (plan AB7): runs with --features legacy-provider")]
         #[tokio::test]
         async fn a_baseline_uses_the_watching_wallets_circuit_or_one_of_the_addresss_own() {
             let world = proofs::world();

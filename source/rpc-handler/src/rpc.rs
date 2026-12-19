@@ -22,6 +22,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub struct RpcState {
     would_forward: std::sync::atomic::AtomicU64,
+    /// State requests sent to the configured execution provider (compatibility build only).
+    provider_forwards: std::sync::atomic::AtomicU64,
     /// Block, receipt, log and fee requests answered from peers, and those
     /// peers could not answer that went to the provider.
     peer_answers: std::sync::atomic::AtomicU64,
@@ -32,6 +34,7 @@ pub struct RpcState {
     submission_lock: tokio::sync::Mutex<()>,
     strict_reviews: Option<ReviewBook>,
     strict_registry: Option<Registry>,
+    availability: crate::availability::Availability,
     watch: Mutex<Vec<(Address, TxEip1559)>>,
     watch_state: Mutex<Vec<Value>>,
     review_preparation: tokio::sync::Semaphore,
@@ -92,6 +95,15 @@ const MAX_LEASE: Duration = Duration::from_secs(120);
 /// How long a provider's confirmed chain ID is trusted before reads check it again.
 const CHAIN_CHECK_FOR: Duration = Duration::from_secs(60);
 const WALLET_STABLE_PEER_AGE: Duration = Duration::from_secs(30);
+/// Why a request was refused instead of answered from verified local state:
+/// the reasons that clear by themselves within seconds (peers still
+/// connecting, a proof not acquired in time, the head not yet verified or
+/// current), so a client may ask again. Every other reason (another block,
+/// bad input, quarantine, an unsupported request) will not change.
+const TRANSIENT_REFUSALS: &[&str] = &[
+    "proof_failed", "healing_unknown", "state_lookup_failed", "over_budget", "peer_data_unavailable",
+    "lag", "age", "not_ready", "beacon_unknown",
+];
 /// A log query is answered within this, so clients that wait 10 s get an
 /// answer; peers retry one the provider refused only with MIN_LOG_RETRY left.
 const LOG_ANSWER_LIMIT: Duration = Duration::from_millis(9_500);
@@ -149,7 +161,8 @@ impl RpcState {
         Ok(match strict_transfer::execute_transfer(evm, &prepared) {
             Ok(result) => json!({"state": "ready", "operation": result.operation,
                 "registryVersion": prepared.registry_version(), "blockHash": result.block_hash,
-                "gasUsed": format!("{:#x}", result.gas_used), "gasEstimate": format!("{:#x}", result.estimate)}),
+                "gasUsed": format!("{:#x}", result.gas_used), "gasEstimate": format!("{:#x}", result.estimate),
+                "dependencies": prepared.dependencies().report()}),
             Err(error) => readiness_report(error, registry.version()),
         })
     }
@@ -173,11 +186,13 @@ impl RpcState {
         }
         prepared.validate().map_err(review_error)?;
         let registry_version = prepared.registry_version();
+        let dependencies = prepared.dependencies().report();
         reviews.insert(key, prepared);
         Ok(json!({
             "version": 1, "operation": result.operation, "registryVersion": registry_version, "sender": sender, "draft": draft, "type": "0x2",
             "signingHash": key.1, "blockHash": result.block_hash,
             "gasUsed": format!("{:#x}", result.gas_used), "gasEstimate": format!("{:#x}", result.estimate),
+            "dependencies": dependencies,
         }))
     }
 
@@ -273,6 +288,11 @@ impl RpcState {
                 return Err((-32602, error.to_string()));
             }
         }
+        if crate::net::strict_privacy() {
+            self.relay.unquiet(hash);
+            let _ = self.submissions.strict_unreleased(hash).await;
+            return Err((-32000, format!("delivery_refused: {}; retry when Tor sessions are ready", crate::net::STRICT_PRIVACY_REFUSED)));
+        }
         // Fallback through the main node's relay, which re-checks the review at every release.
         self.relay.unquiet(hash);
         self.direct_broadcasts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -356,6 +376,22 @@ impl RpcState {
         *self.watch_state.lock().unwrap() = report;
     }
 
+    /// One second of availability accounting; called by a background sampler.
+    pub fn sample_availability(&self, dt: Duration) {
+        let snap: std::collections::HashSet<_> = self.bal.snap_peer_ids().into_iter().collect();
+        let shared = self.peers.iter().filter(|peer| snap.contains(peer.key())).count();
+        self.availability.sample(
+            &crate::availability::Inputs {
+                eth_peers: self.peers.len(),
+                snap_peers: snap.len(),
+                freshness: self.bal.serving_state(),
+                consensus_head_fresh: self.bal.consensus_head_fresh(),
+                shared_peers: shared,
+            },
+            dt,
+        );
+    }
+
     pub fn connection_info(&self) -> Value {
         let ready_reviews = self.strict_reviews.as_ref().map(|reviews|
             reviews.lock().unwrap().values().filter(|review| review.validate().is_ok()).count());
@@ -411,6 +447,7 @@ impl RpcState {
         }
         Ok(Self {
             would_forward: Default::default(),
+            provider_forwards: Default::default(),
             peer_answers: Default::default(),
             peer_fallbacks: Default::default(),
             last_peer_failure: Default::default(),
@@ -418,6 +455,7 @@ impl RpcState {
             submission_lock: Default::default(),
             strict_reviews: strict_review_enabled.then(Default::default),
             strict_registry,
+            availability: Default::default(),
             watch: Default::default(),
             watch_state: Default::default(),
             review_preparation: tokio::sync::Semaphore::new(4),
@@ -567,10 +605,11 @@ impl RpcState {
     }
 
     /// Runs eth_call / eth_estimateGas / eth_createAccessList locally when the
-    /// verified state allows it; `None` forwards the request as before.
-    async fn execute_locally(&self, method: &str, params: &Value) -> Option<Result<Value, Failure>> {
-        let evm = self.evm.as_ref()?;
-        Some(match evm.execute(method, params).await? {
+    /// verified state allows it; otherwise the reason it did not, and the
+    /// request takes the usual route.
+    async fn execute_locally(&self, method: &str, params: &Value) -> Result<Result<Value, Failure>, &'static str> {
+        let evm = self.evm.as_ref().ok_or("no_local_execution")?;
+        Ok(match evm.execute_explained(method, params).await? {
             crate::evm::Outcome::Ok(value) => Ok(value),
             crate::evm::Outcome::Revert { message, data } => Err(Failure {
                 code: 3,
@@ -590,11 +629,38 @@ impl RpcState {
             .ok_or_else(|| (-32602, "Expected an address".into()))
     }
 
+    /// The request's answer; a refusal to answer from local state carries
+    /// `data` = {"reason": "unavailable_locally", "detail", "retryable"}, so
+    /// clients decide on the structure, not the message text.
     async fn execute(
         self: &Arc<Self>,
         method: &str,
         params: &Value,
         source: &str,
+        declined_locally: Option<&'static str>,
+    ) -> Result<Value, Failure> {
+        let refusal = Mutex::new(None);
+        self.execute_inner(method, params, source, declined_locally, &refusal).await.map_err(|error| {
+            let mut failure = Failure::from(error);
+            failure.data = refusal.lock().unwrap().take();
+            failure
+        })
+    }
+
+    /// Records why a request is refused for lack of local data.
+    fn refuse_locally(&self, refusal: &Mutex<Option<Value>>, detail: &'static str) {
+        self.would_forward.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *refusal.lock().unwrap() = Some(json!({"reason": "unavailable_locally", "detail": detail,
+            "retryable": TRANSIENT_REFUSALS.contains(&detail)}));
+    }
+
+    async fn execute_inner(
+        self: &Arc<Self>,
+        method: &str,
+        params: &Value,
+        source: &str,
+        declined_locally: Option<&'static str>,
+        refusal: &Mutex<Option<Value>>,
     ) -> Result<Value, (i64, String)> {
         // Counted from the request's arrival, local attempts included.
         let started = crate::budget::current().map_or_else(std::time::Instant::now, |budget| budget.arrival);
@@ -616,7 +682,7 @@ impl RpcState {
                     crate::provenance::note(|record| record.fallback("peer_data_unavailable"));
                     *self.last_peer_failure.lock().unwrap() = Some((method.to_owned(), format!("{error:#}")));
                     if self.state_url.is_none() {
-                        self.would_forward.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.refuse_locally(refusal, "peer_data_unavailable");
                         return Err(request_error(error));
                     }
                     self.peer_fallbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -626,6 +692,13 @@ impl RpcState {
         }
         match method {
             "crawler_snapStatus" => Ok(self.bal.snap_status()),
+            "crawler_footprint" => crate::footprint::sample().ok_or((-32000, "Footprint is not measured".into())),
+            "crawler_availability" => {
+                let mut report = self.availability.status();
+                report["head"] = self.bal.head_report();
+                report["dial_backoff"] = self.bal.snap_status()["sessions"]["dial_backoff"].clone();
+                Ok(report)
+            }
             "crawler_watchedOperations" => Ok(json!(self.watch_state.lock().unwrap().clone())),
             "crawler_operationReadiness" => self.operation_readiness(params).await,
             "crawler_prepareTransfer" | "crawler_prepareOperation" => self.prepare_transfer(params).await,
@@ -676,19 +749,92 @@ impl RpcState {
                 let targets = addresses.into_iter().map(|address| (address, slot)).collect();
                 self.bal.snap_peer_probe(targets).await.map_err(request_error)
             }
-            "crawler_clearQuarantine" => self.bal.clear_quarantine().map_err(request_error),
-            // [address, fromBlock?, toBlock?]: activity history of a watched
-            // address (RPC spec 4.2): covered ranges per class and entries.
+            // [addresses, slots?, depths?]: the B-4a state-acquisition probe (classes A to E).
+            "crawler_evidenceProbe" => {
+                let args = params.as_array().cloned().unwrap_or_default();
+                let addresses: Vec<alloy_primitives::Address> = match args.first() {
+                    Some(Value::Array(list)) => list.iter().map(|raw| raw.as_str().and_then(|s| s.parse().ok())).collect::<Option<_>>(),
+                    Some(Value::String(raw)) => raw.parse().ok().map(|address| vec![address]),
+                    _ => None,
+                }.ok_or_else(|| (-32602, "Expected an address or an array of addresses".to_owned()))?;
+                let slots: Vec<alloy_primitives::U256> = match args.get(1) {
+                    None | Some(Value::Null) => vec![alloy_primitives::U256::ZERO],
+                    Some(Value::Array(list)) => list.iter().map(|raw| raw.as_str().and_then(|s| s.parse().ok())).collect::<Option<_>>()
+                        .ok_or_else(|| (-32602, "invalid storage slot".to_owned()))?,
+                    Some(_) => return Err((-32602, "Expected an array of storage slots".to_owned())),
+                };
+                let depths: Vec<u64> = match args.get(2) {
+                    None | Some(Value::Null) => vec![0, 1, 2, 8, 32, 64, 100, 127],
+                    Some(Value::Array(list)) => list.iter().map(Value::as_u64).collect::<Option<_>>()
+                        .ok_or_else(|| (-32602, "invalid depth".to_owned()))?,
+                    Some(_) => return Err((-32602, "Expected an array of depths".to_owned())),
+                };
+                let targets = addresses.into_iter().map(|address| (address, slots.clone())).collect();
+                self.bal.evidence_probe(targets, depths).await.map_err(request_error)
+            }
+            // Plan A8: the configured Iceberg participants and their sessions.
+            "crawler_participants" => Ok(self.bal.participants_status()),
+            // Plan E-2: [EvidenceRequest] asked of the participants, verified here.
+            "crawler_fetchEvidence" => {
+                let request = params.get(0).cloned().ok_or_else(|| (-32602, "Expected an evidence request".to_owned()))?;
+                let request = serde_json::from_value(request).map_err(|e| (-32602, format!("invalid evidence request: {e}")))?;
+                self.bal.fetch_evidence(request).await.map_err(request_error)
+            }
+            // Plan E-7: [address, "whole" | "point", [slots]?] the request to carry to another participant by file.
+            "crawler_evidenceRequest" => {
+                let address: alloy_primitives::Address = params.get(0).and_then(Value::as_str).and_then(|s| s.parse().ok())
+                    .ok_or_else(|| (-32602, "Expected an address".to_owned()))?;
+                let whole = params.get(1).and_then(Value::as_str) == Some("whole");
+                let slots: Vec<alloy_primitives::U256> = params.get(2).and_then(Value::as_array).map(|slots| slots.iter()
+                    .filter_map(|slot| slot.as_str().and_then(|s| s.parse().ok())).collect()).unwrap_or_default();
+                self.bal.view().evidence_request(address, whole, &slots).map(|request| json!(request))
+                    .ok_or_else(|| (-32000, "No held block to bound the request yet".to_owned()))
+            }
+            // Plan E-7: [{version: 1, entries: [{request, group}]}] verified and recorded like a participant's answer.
+            "crawler_importEvidence" => {
+                let bundle = params.get(0).cloned().ok_or_else(|| (-32602, "Expected an evidence bundle".to_owned()))?;
+                Ok(self.bal.view().import_bundle(&bundle).await)
+            }
+            // Plan C-6: re-runs the startup integrity check now.
+            "crawler_integrityCheck" => self.bal.integrity_check().await.map_err(request_error),
+            // Plan D-8: nonce reservations of strict operations and their states.
+            "crawler_strictOperations" => self.submissions.strict_list(self.chain_id, 200).await.map_err(request_error),
+            // Plan C-5, C-11, E-3: unfinalized data against its limits, and where updates came from.
+            "crawler_storageStatus" => Ok(json!({"retention": self.bal.retention_status().await, "updates": self.bal.updates_status().await})),
+            // Plan 5.8: [address, fromBlock?, toBlock?] activity history of a watched address.
             "crawler_history" => {
                 let address = params.get(0).and_then(Value::as_str).and_then(|s| s.parse().ok())
                     .ok_or_else(|| (-32602, "Expected an address".to_owned()))?;
                 let from = params.get(1).and_then(Value::as_u64).unwrap_or(0);
                 let to = params.get(2).and_then(Value::as_u64).unwrap_or(i64::MAX as u64);
-                if from > to {
-                    return Err((-32602, "fromBlock is above toBlock".to_owned()));
-                }
                 self.bal.activity(address, from, to).await.map_err(request_error)
             }
+            // Plan 5.7: [sender, nonce, candidate hash?] what consumed a nonce.
+            "crawler_nonceConsumption" => {
+                let sender = params.get(0).and_then(Value::as_str).and_then(|s| s.parse().ok())
+                    .ok_or_else(|| (-32602, "Expected a sender address".to_owned()))?;
+                let nonce = params.get(1).and_then(Value::as_u64).ok_or_else(|| (-32602, "Expected a nonce".to_owned()))?;
+                let candidate = match params.get(2) {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_str().and_then(|s| s.parse().ok()).ok_or_else(|| (-32602, "invalid candidate hash".to_owned()))?),
+                };
+                self.bal.nonce_consumption(sender, nonce, candidate).await.map_err(request_error)
+            }
+            // Plan C-4a/C-1: acquire and store evidence at the finalized block now.
+            "crawler_renewEvidence" => self.bal.renew_evidence().await.map_err(request_error),
+            // Plan C-7: [EvidenceRequest] answered from local holdings only.
+            "crawler_exportEvidence" => {
+                let request = params.get(0).cloned().ok_or_else(|| (-32602, "Expected an evidence request".to_owned()))?;
+                let request = serde_json::from_value(request).map_err(|e| (-32602, format!("invalid evidence request: {e}")))?;
+                self.bal.export_evidence(request).await.map_err(request_error)
+            }
+            // Plan C-3: [EvidenceGroup] verified against this participant's own headers.
+            "crawler_verifyEvidence" => {
+                let group = params.get(0).cloned().ok_or_else(|| (-32602, "Expected an evidence group".to_owned()))?;
+                let group = serde_json::from_value(group).map_err(|e| (-32602, format!("invalid evidence group: {e}")))?;
+                Ok(self.bal.verify_evidence(group).await)
+            }
+            "crawler_clearQuarantine" => self.bal.clear_quarantine().map_err(request_error),
             // [blocks back, headers]: what peers send for one old header request.
             "crawler_historyProbe" => {
                 let number = |index: usize, default: u64| params.get(index).and_then(Value::as_u64).unwrap_or(default);
@@ -724,6 +870,7 @@ impl RpcState {
                 let would_forward = self.would_forward.load(std::sync::atomic::Ordering::Relaxed);
                 status["would_be_rpc_fallbacks"] = json!(would_forward);
                 status["provider_free"] = self.provider_free(&status, would_forward);
+                status["provider"] = self.provider_status();
                 status["peer_data"] = json!({
                     "answered": self.peer_answers.load(std::sync::atomic::Ordering::Relaxed),
                     "sent_to_provider": self.peer_fallbacks.load(std::sync::atomic::Ordering::Relaxed),
@@ -748,8 +895,38 @@ impl RpcState {
                     .and_then(|raw|raw.parse::<alloy_primitives::Address>().ok()).ok_or_else(||(-32602,"Expected sender address".into()))?;
                 Ok(self.submissions.next_nonce(self.chain_id,&sender.to_string()).await.map_err(journal_error)?.map(|n|json!(format!("0x{n:x}"))).unwrap_or(Value::Null))
             }
+            // Explicit recovery of an expired anchor (owner decision, 4 December).
+            // Nothing changes until the operator authorizes a candidate.
+            "crawler_checkpointStatus" => match self.bal.beacon() {
+                Some(oracle) => Ok(oracle.anchor_report().await),
+                None => Err((-32000, "No beacon light client in this profile".into())),
+            },
+            "crawler_checkpointFromEndpoints" => {
+                let oracle = self.bal.beacon().ok_or((-32000, "No beacon light client in this profile".to_owned()))?;
+                oracle.candidate_from_endpoints().await.map_err(request_error)
+            }
+            "crawler_checkpointFromRoot" => {
+                let oracle = self.bal.beacon().ok_or((-32000, "No beacon light client in this profile".to_owned()))?;
+                let root = params.get(0).and_then(Value::as_str).and_then(|raw| raw.parse::<B256>().ok())
+                    .ok_or((-32602, "Expected a block root".to_owned()))?;
+                let provenance = params.get(1).and_then(Value::as_str).ok_or((-32602, "Expected the root's provenance".to_owned()))?;
+                oracle.candidate_from_root(root, provenance).await.map_err(request_error)
+            }
+            "crawler_authorizeCheckpoint" => {
+                let oracle = self.bal.beacon().ok_or((-32000, "No beacon light client in this profile".to_owned()))?;
+                let token = params.get(0).and_then(Value::as_str).ok_or((-32602, "Expected the candidate's token".to_owned()))?;
+                oracle.authorize_candidate(token).await.map_err(request_error)
+            }
             "crawler_walletStatus" => {
                 let bal = self.bal.status().await.map_err(bal_error)?;
+                let anchor = match self.bal.beacon() {
+                    Some(oracle) => {
+                        let report = oracle.anchor_report().await;
+                        json!({"state": report["state"], "age_s": report["age_s"], "limit_s": report["limit_s"],
+                            "recovery_available": report["recovery"]["available"]})
+                    }
+                    None => Value::Null,
+                };
                 let stable = self.peers.iter()
                     .filter(|peer| peer.connected_at.elapsed() >= WALLET_STABLE_PEER_AGE)
                     .count();
@@ -763,6 +940,11 @@ impl RpcState {
                     // Their answers are proof-checked, so labelled "verified".
                     "proof_endpoints": self.bal.proof_endpoint_hosts(),
                     "serving_local": bal["serving_local"],
+                    // SNAP peers that can prove state not seen yet (null when proof endpoints
+                    // back lookups). Informational: nothing waits for a number of them.
+                    "proof_peers": self.bal.proof_peers(),
+                    // The consensus anchor: "current", or "expired"/"none" until the operator authorizes a new one.
+                    "anchor": anchor,
                     "served_head": bal["served_head"],
                     "lag_blocks": bal["serving_lag_blocks"],
                     "stable_peers": stable,
@@ -793,7 +975,7 @@ impl RpcState {
                     "layered_state": bal["layered_state"], "proof_rpc": bal["proof_rpc"],
                     "execution": self.local_execution_status(), "snapshot_leases": self.leases.len()});
                 Ok(json!({"chain_id":self.chain_id,"network_id":self.network_id,"state":state,"read_source":self.read_source(),
-                    "local":local,"egress":self.egress.status(),"broadcast":self.broadcast_status(),
+                    "local":local,"egress":self.egress.status(),"broadcast":self.broadcast_status(),"provider":self.provider_status(),
                     "traffic":self.metrics.snapshot(),"signing":"MetaMask signs locally; this server accepts signed transactions only"}))
             }
             "eth_accounts" => Ok(json!([])),
@@ -903,6 +1085,12 @@ impl RpcState {
                             let outcome = self.sent_over_tor(&tx, broadcast, _admission).await;
                             return outcome.map(|()| json!(format!("{:#x}", tx.hash())));
                         }
+                        Ok(None) if crate::net::strict_privacy() => {
+                            self.relay.unquiet(*tx.hash());
+                            let reason = format!("{}; no Tor broadcast session is ready", crate::net::STRICT_PRIVACY_REFUSED);
+                            self.submissions.rejected(self.chain_id,*tx.hash(),&reason).await.map_err(journal_error)?;
+                            return Err((-32000, reason));
+                        }
                         Ok(None) => {
                             // No Tor session: sent through the main node, as configured.
                             self.relay.unquiet(*tx.hash());
@@ -975,19 +1163,27 @@ impl RpcState {
                 // Watched addresses are answered from verified block access lists;
                 // everything else, and any read the local store cannot answer
                 // right now, goes to the provider.
-                let (local, tried) = crate::provenance::attempt(self.bal.read(method, params)).await;
+                let (local, tried) = crate::provenance::attempt(self.bal.read_explained(method, params)).await;
                 let result = match local {
-                    Some(local) => {
+                    Ok(local) => {
                         crate::provenance::merge(&tried);
                         local
                     }
-                    None => {
+                    Err(read_reason) => {
                         crate::provenance::merge_failure(&tried);
                         crate::provenance::note(|record| record.fallback("not_answered_locally"));
                         let url = self.state_url.as_ref().ok_or_else(|| {
-                            self.would_forward.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+                            // A call or estimate says why local execution declined; a read, why it was not local.
+                            let detail = match read_reason {
+                                "not_a_state_read" => declined_locally.unwrap_or("unsupported_request"),
+                                reason => reason,
+                            };
+                            self.refuse_locally(refusal, detail);
                             (-32000, "Requested data is unavailable locally; execution RPC is disabled and the request was not forwarded".into())
                         })?;
+                        // Compatibility build only (a provider is configured): counted and
+                        // shown in crawler_rpcStatus "provider" and in the answer's provenance.
+                        self.provider_forwards.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         // One deadline for the chain check and the request.
                         let forwarded = crate::net::with_deadline(crate::budget::request_end(started, PROVIDER_LIMIT), async {
                             self.check_chain(url).await?;
@@ -1018,7 +1214,11 @@ impl RpcState {
                         }
                     }
                 };
-                if method=="eth_getTransactionCount" && params.get(1).and_then(Value::as_str)==Some("pending") {
+                // Plan NR1, NR3: the Iceberg build answers a pending nonce with the
+                // authenticated nonce itself, never one raised by counting pending
+                // transactions; a second operation on a live reservation is refused
+                // at submission (`nonce_occupied`). The legacy build keeps the raise.
+                if crate::net::PROVIDER_ENABLED && method=="eth_getTransactionCount" && params.get(1).and_then(Value::as_str)==Some("pending") {
                     if let (Some(sender),Some(chain_nonce))=(params.get(0).and_then(Value::as_str),chain_quantity(&result)) {
                         // Raised to this crawler's own submissions, then past
                         // pending transactions of the sender seen in gossip (D2).
@@ -1052,6 +1252,18 @@ impl RpcState {
         json!({"answered_locally": local, "would_need_provider": would_forward,
             "rate": (total > 0).then(|| local as f64 / total as f64),
             "read_reasons": status["fallback_reasons"], "execution_reasons": execution["fallback_reasons"]})
+    }
+
+    /// Which build this is and what, if anything, its execution provider was asked (roadmap 3.1):
+    /// the strict build has none; the compatibility build names the provider's host and counts the
+    /// state requests and peer-data fallbacks it was sent, so its help is never silent.
+    fn provider_status(&self) -> Value {
+        let n = |counter: &std::sync::atomic::AtomicU64| counter.load(std::sync::atomic::Ordering::Relaxed);
+        json!({"build": if crate::net::PROVIDER_ENABLED { "compatibility" } else { "strict" },
+            "configured": self.read_source(), "proof_endpoints": self.bal.proof_endpoint_hosts(),
+            "state_requests_forwarded": n(&self.provider_forwards),
+            "peer_data_sent_to_provider": n(&self.peer_fallbacks),
+            "strict_privacy": crate::net::strict_privacy()})
     }
 
     fn broadcast_status(&self) -> Value {
@@ -1092,6 +1304,12 @@ impl RpcState {
                 });
                 Ok(())
             }
+            Outcome::Failed if crate::net::strict_privacy() => {
+                // Announced over Tor (peers may still pull it), never sent directly.
+                self.relay.unquiet(hash);
+                self.submissions.route(self.chain_id, hash, "tor").await.map_err(journal_error)?;
+                Err((-32000, format!("delivery_unknown: {}; the Tor sessions announced it but none confirmed delivery", crate::net::STRICT_PRIVACY_REFUSED)))
+            }
             Outcome::Failed => {
                 // Announced, but no session delivered it: the main node sends it.
                 self.relay.unquiet(hash);
@@ -1120,6 +1338,41 @@ impl RpcState {
             }
         }
         failure.map_or(Ok(()), Err)
+    }
+
+    /// Reconciles nonce reservations with the authenticated chain (plan D-8, C-9): consumption at
+    /// the served head, finality, and reorganizations. A reservation is closed only when its nonce
+    /// is consumed at the finalized block. One removed by a reorganization stays reserved and needs
+    /// a fresh review before the same bytes are released again. While the sender's account is not
+    /// held, nothing is concluded.
+    pub async fn reconcile_reservations(&self) -> anyhow::Result<()> {
+        use crate::submissions::Consumption;
+        for operation in self.submissions.strict_open(self.chain_id).await? {
+            let Some((at_head, at_finalized)) = self.bal.nonce_consumed(operation.sender, operation.nonce).await else { continue };
+            let detail = if at_head {
+                self.bal.nonce_consumption(operation.sender, operation.nonce, Some(operation.hash)).await.ok()
+                    .filter(|report| report["consumed"] == true)
+            } else {
+                None
+            };
+            let seen = if at_head {
+                Consumption::Consumed {
+                    block: detail.as_ref().and_then(|report| report["block"].as_u64()),
+                    cause: detail.as_ref().and_then(|report| report["cause"].as_str()),
+                    finalized: at_finalized,
+                }
+            } else {
+                Consumption::NotConsumed
+            };
+            match self.submissions.strict_reconcile(self.chain_id, operation.hash, seen).await? {
+                // Final: these bytes can never be included (again), so they are no longer offered.
+                Some("final") => self.relay.retire(operation.hash),
+                Some("reorganized") => tracing::warn!(hash = %operation.hash, sender = %operation.sender, nonce = operation.nonce,
+                    "A reorganization removed a strict transaction's block: its nonce stays reserved, and a fresh review is needed to relay it again"),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     pub async fn refresh_submissions(&self) -> anyhow::Result<()> {
@@ -1611,10 +1864,12 @@ fn readiness_report(error: TransferError, registry_version: u32) -> Value {
         TransferError::Unsupported => ("unsupported", "unsupported_scope"),
         TransferError::Pin(reason) => match *reason {
             "orphaned_pin" => ("stale", "review_orphaned"),
-            "expired_review" | "expired_pin" => ("stale", "review_expired"),
+            "expired_review" | "expired_pin" | "pin_age" => ("stale", "review_expired"),
+            "finality_stall" => ("read_only", "finality_stall"),
             _ => ("stale", "no_fresh_verified_state"),
         },
         TransferError::MissingCoverage => ("missing_coverage", "missing_coverage"),
+        TransferError::Budget(_) => ("missing_coverage", "dependency_budget"),
         TransferError::PeerData(..) => ("missing_coverage", "peer_data_unavailable"),
         TransferError::Execution(crate::evm::Outcome::Revert { .. }) => ("would_fail", "execution_reverted"),
         TransferError::Execution(_) => ("would_fail", "execution_failed"),
@@ -1628,13 +1883,15 @@ fn review_error(error: TransferError) -> (i64, String) {
         TransferError::Unsupported => "unsupported_scope: unsupported strict operation scope".into(),
         TransferError::Pin(reason) => {
             let code = match reason {
-                "expired_review" | "expired_pin" => "review_expired",
+                "expired_review" | "expired_pin" | "pin_age" => "review_expired",
                 "orphaned_pin" => "review_orphaned",
+                "finality_stall" => "finality_stall",
                 _ => "no_fresh_verified_state",
             };
             format!("{code}: invalid strict operation pin: {reason}")
         }
         TransferError::MissingCoverage => "missing_coverage: strict operation state coverage is missing".into(),
+        TransferError::Budget(bound) => format!("dependency_budget: the operation's {bound} bound was exceeded while proving its state"),
         TransferError::PeerData(address, _) => format!("peer_data_unavailable: verified peer data unavailable for {address}"),
         TransferError::Execution(crate::evm::Outcome::Revert { message, .. }) => format!("execution_reverted: {message}"),
         TransferError::Execution(crate::evm::Outcome::Error { message, .. }) => format!("execution_failed: {message}"),
@@ -1684,13 +1941,13 @@ pub(crate) async fn request(state: &Arc<RpcState>, value: &Value, source: &str) 
     } else {
         let (local, tried) = crate::provenance::attempt(state.execute_locally(method, &params)).await;
         match local {
-            Some(local) => {
+            Ok(local) => {
                 crate::provenance::merge(&tried);
                 local
             }
-            None => {
+            Err(declined) => {
                 crate::provenance::merge_failure(&tried);
-                state.execute(method, &params, source).await.map_err(Failure::from)
+                state.execute(method, &params, source, Some(declined)).await
             }
         }
     } }).await;

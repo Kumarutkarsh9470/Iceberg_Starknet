@@ -162,7 +162,6 @@ impl GoodPeers {
         }
     }
 
-    #[cfg(test)]
     pub fn entries(&self) -> Vec<(B512, Entry)> {
         let state = self.state.lock().unwrap();
         state.file.peers.iter().map(|(id, entry)| (*id, entry.clone())).collect()

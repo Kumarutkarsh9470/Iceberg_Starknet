@@ -1,9 +1,22 @@
-/// Updates for the console logger in main.rs (it replaced the terminal UI).
+use crate::analysis::TxAnalysisResult;
+use reth_network_api::PeerId;
+use std::time::Instant;
+
+#[derive(Debug, Clone)]
+pub struct PeerInfo {
+    pub id: PeerId,
+    pub client_version: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PeerUpdateData {
+    pub connected_peers: Vec<PeerInfo>,
+    pub timestamp: Instant,
+}
+
 #[derive(Debug)]
 pub enum UiUpdate {
-    /// A peer finished its handshake: the number of peers now connected.
-    PeerUpdate(usize),
-    /// A transaction was written; the logger only uses this to notice the channel closing.
-    NewTx,
+    PeerUpdate(PeerUpdateData),
+    NewTx(Box<TxAnalysisResult>),
     Shutdown,
 }

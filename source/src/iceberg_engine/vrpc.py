@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-SECTION_DIR = "verified_rpc"                   # the section's folder (its own RPC Handler copy), next to src/
+SECTION_DIR = "rpc-handler"                    # the unified RPC core (roadmap 3.1); this section runs it with its own profile
 DIR_ENV = "ICEBERG_VERIFIED_RPC_DIR"           # overrides the folder (read only: profile, torrc, renewal scripts)
 WORK_DIR_ENV = "ICEBERG_VERIFIED_RPC_WORK_DIR" # where it writes STATE and runs (default: the folder); the installed app
                                               # sets it to <data dir>/verified-rpc because its install folder is read only
@@ -35,7 +35,7 @@ MAX_WAIT_RECEIPT_S = 3
 
 """Verified RPC demo: a separate section of Iceberg, like the cloud key demo (not its core flow).
 
-It runs its own copy of the RPC Handler from verified_rpc/ (its own ports, peers and state), started and stopped
+It runs the unified RPC core from rpc-handler/ with its own profile (its own ports, peers and state), started and stopped
 only from the "Verified RPC · demo" page. Nothing here reads or writes the core flow's handler (rpc-handler/,
 127.0.0.1:8000), its Tor client (9150/9151), its RPC setting, any PolicyWallet, signer, spending rule, ledger or
 audit file. Start first starts this section's own Tor client (TORRC, 9160/9161, its own data folder) and starts the

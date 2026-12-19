@@ -5,6 +5,13 @@
 //! the verified headers of recent blocks (state roots for proofs, and hashes
 //! for BLOCKHASH), and the history archive: a contiguous run of final headers
 //! that log queries read instead of asking peers for them again.
+//!
+//! It also keeps the update archive (plan C-6, C-11, E-3): the raw block
+//! access lists of recent blocks, as received. They are checked against the
+//! header's commitment again whenever they are read, so a stored list is
+//! never trusted for being stored.
+//!
+//! TUNABLE PARAMETERS: UPDATE_ARCHIVE_BLOCKS, UPDATE_ARCHIVE_BYTES (below).
 use alloy_primitives::{Address, B256, U256};
 use serde_json::{Value, json};
 use sqlx::{
@@ -18,6 +25,11 @@ use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 // 3: baselines are Merkle-proof verified; earlier ones were provider-trusted.
 // 4: layered verified state (flat_* tables) replaces bal_state and bal_undo.
 const SCHEMA_VERSION: i64 = 4;
+/// Blocks whose access lists are kept (older ones are pruned). Covers the
+/// 512-block unfinalized span plus the blocks back to a stored anchor.
+pub const UPDATE_ARCHIVE_BLOCKS: u64 = 1_024;
+/// Bytes of access lists kept; the oldest go first.
+pub const UPDATE_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Storage values are kept as 32-byte words, as `eth_getStorageAt` returns them.
 pub fn word(value: U256) -> String {
@@ -116,6 +128,11 @@ impl StateStore {
             "CREATE TABLE IF NOT EXISTS bal_heads (chain TEXT NOT NULL, number INTEGER NOT NULL, hash TEXT NOT NULL, parent TEXT NOT NULL, header BLOB NOT NULL, PRIMARY KEY(chain,number))",
             // Not tied to the state schema: final headers stay valid across state rebuilds.
             "CREATE TABLE IF NOT EXISTS history_headers (chain TEXT NOT NULL, number INTEGER NOT NULL, header BLOB NOT NULL, PRIMARY KEY(chain,number))",
+            // Evidence groups (plan C-1) anchored at finalized blocks: self-verifying,
+            // so also independent of the state schema.
+            "CREATE TABLE IF NOT EXISTS evidence_groups (chain TEXT NOT NULL, account TEXT NOT NULL, anchor_hash TEXT NOT NULL, anchor_number INTEGER NOT NULL, anchor_unix INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(chain,account,anchor_hash))",
+            // Raw block access lists (update archive): self-verifying against the header's commitment.
+            "CREATE TABLE IF NOT EXISTS update_archive (chain TEXT NOT NULL, number INTEGER NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(chain,number))",
         ] {
             sqlx::query(statement).execute(&pool).await?;
         }
@@ -221,14 +238,19 @@ impl StateStore {
         Ok(())
     }
 
-    /// Forgets headers above `number` (after a reorg).
+    /// Forgets headers and archived access lists above `number` (after a reorg), in one transaction:
+    /// neither is left describing the abandoned branch without the other (plan C-9).
     pub async fn truncate_heads(&self, number: u64) -> anyhow::Result<()> {
         let _guard = self.writer.lock().await;
-        sqlx::query("DELETE FROM bal_heads WHERE chain=? AND number>?")
-            .bind(&self.chain)
-            .bind(i64::try_from(number)?)
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        for table in ["bal_heads", "update_archive"] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE chain=? AND number>?"))
+                .bind(&self.chain)
+                .bind(i64::try_from(number)?)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -327,6 +349,124 @@ impl StateStore {
             .collect()
     }
 
+    /// Startup integrity of the buffered heads (plan C-6): every stored
+    /// header hashes to its recorded hash, carries its recorded number and
+    /// parent, and links to the next lower stored head. Returns the problems.
+    pub async fn check_heads(&self) -> anyhow::Result<Vec<String>> {
+        use alloy_rlp::Decodable;
+        let rows = sqlx::query("SELECT number, hash, parent, header FROM bal_heads WHERE chain=? ORDER BY number")
+            .bind(&self.chain)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut problems = Vec::new();
+        let mut previous: Option<(u64, B256)> = None;
+        for row in &rows {
+            let number = u64::try_from(row.get::<i64, _>("number"))?;
+            let hash: B256 = row.get::<String, _>("hash").parse()?;
+            let parent: B256 = row.get::<String, _>("parent").parse()?;
+            let raw: Vec<u8> = row.get("header");
+            match alloy_consensus::Header::decode(&mut raw.as_slice()) {
+                Ok(header) => {
+                    if header.hash_slow() != hash || header.number != number || header.parent_hash != parent {
+                        problems.push(format!("stored head {number} does not match its header"));
+                    }
+                }
+                Err(error) => problems.push(format!("stored head {number} does not decode: {error}")),
+            }
+            if let Some((below, below_hash)) = previous {
+                if below + 1 == number && below_hash != parent {
+                    problems.push(format!("stored head {number} does not link to {below}"));
+                }
+            }
+            previous = Some((number, hash));
+        }
+        Ok(problems)
+    }
+
+    /// Every stored evidence group (plan C-6), for re-verification at startup.
+    pub async fn all_evidence(&self) -> anyhow::Result<Vec<(u64, B256, String)>> {
+        let rows = sqlx::query("SELECT anchor_number, anchor_hash, body FROM evidence_groups WHERE chain=?")
+            .bind(&self.chain)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| Ok((u64::try_from(row.get::<i64, _>("anchor_number"))?, row.get::<String, _>("anchor_hash").parse()?, row.get("body"))))
+            .collect()
+    }
+
+    /// Stores a verified evidence group (plan C-1) under its account and anchor.
+    pub async fn save_evidence(&self, account: B256, anchor_hash: B256, anchor_number: u64, anchor_unix: u64, body: &str) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO evidence_groups(chain,account,anchor_hash,anchor_number,anchor_unix,body) VALUES(?,?,?,?,?,?) ON CONFLICT(chain,account,anchor_hash) DO UPDATE SET body=excluded.body")
+            .bind(&self.chain)
+            .bind(account.to_string())
+            .bind(anchor_hash.to_string())
+            .bind(i64::try_from(anchor_number)?)
+            .bind(i64::try_from(anchor_unix)?)
+            .bind(body)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Stored evidence for `account`, newest anchor first: (number, hash, unix time, body).
+    pub async fn evidence(&self, account: B256) -> anyhow::Result<Vec<(u64, B256, u64, String)>> {
+        let rows = sqlx::query("SELECT anchor_number, anchor_hash, anchor_unix, body FROM evidence_groups WHERE chain=? AND account=? ORDER BY anchor_number DESC")
+            .bind(&self.chain)
+            .bind(account.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| Ok((
+                u64::try_from(row.get::<i64, _>("anchor_number"))?,
+                row.get::<String, _>("anchor_hash").parse()?,
+                u64::try_from(row.get::<i64, _>("anchor_unix"))?,
+                row.get("body"),
+            )))
+            .collect()
+    }
+
+    /// Accounts with stored evidence, and how many groups.
+    pub async fn evidence_summary(&self) -> anyhow::Result<(i64, i64)> {
+        let row = sqlx::query("SELECT count(DISTINCT account) AS accounts, count(*) AS groups FROM evidence_groups WHERE chain=?")
+            .bind(&self.chain)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok((row.get("accounts"), row.get("groups")))
+    }
+
+    /// Drops evidence anchored before `oldest_unix` (retention, `MAX_ANCHOR_AGE`).
+    pub async fn prune_evidence(&self, oldest_unix: u64) -> anyhow::Result<u64> {
+        Ok(sqlx::query("DELETE FROM evidence_groups WHERE chain=? AND anchor_unix < ?")
+            .bind(&self.chain)
+            .bind(i64::try_from(oldest_unix)?)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
+    /// The canonical header at `number` this store holds: a recent buffered
+    /// head, or a final header of the history archive. Hash-linked by the
+    /// sync, so its hash is authenticated by hash and ancestry.
+    pub async fn canonical_header(&self, number: u64) -> anyhow::Result<Option<alloy_consensus::Header>> {
+        let recent: Option<Vec<u8>> = sqlx::query_scalar("SELECT header FROM bal_heads WHERE chain=? AND number=?")
+            .bind(&self.chain)
+            .bind(i64::try_from(number)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        let raw = match recent {
+            Some(raw) => Some(raw),
+            None => sqlx::query_scalar("SELECT header FROM history_headers WHERE chain=? AND number=?")
+                .bind(&self.chain)
+                .bind(i64::try_from(number)?)
+                .fetch_optional(&self.pool)
+                .await?,
+        };
+        raw.map(|raw| {
+            use alloy_rlp::Decodable;
+            alloy_consensus::Header::decode(&mut raw.as_slice()).map_err(anyhow::Error::from)
+        }).transpose()
+    }
+
     /// Adds headers to the history archive in one transaction. The caller
     /// keeps the archive one hash-linked run.
     pub async fn add_history(&self, rows: &[(u64, Vec<u8>)]) -> anyhow::Result<()> {
@@ -351,6 +491,103 @@ impl StateStore {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// Keeps the raw access list of block `head` (the caller verified it against the header). A block at
+    /// the same height on another branch is replaced. Then prunes to the block and byte bounds.
+    pub async fn save_update(&self, head: Head, raw: &[u8]) -> anyhow::Result<()> {
+        let _guard = self.writer.lock().await;
+        sqlx::query("INSERT OR REPLACE INTO update_archive(chain,number,hash,bytes,body) VALUES(?,?,?,?,?)")
+            .bind(&self.chain)
+            .bind(i64::try_from(head.number)?)
+            .bind(head.hash.to_string())
+            .bind(i64::try_from(raw.len())?)
+            .bind(raw)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("DELETE FROM update_archive WHERE chain=?1 AND number <= (SELECT max(number) FROM update_archive WHERE chain=?1) - ?2")
+            .bind(&self.chain)
+            .bind(i64::try_from(UPDATE_ARCHIVE_BLOCKS)?)
+            .execute(&self.pool)
+            .await?;
+        // Over the byte bound: the oldest lists go until it holds (the newest list always stays).
+        loop {
+            let (count, bytes, lowest): (i64, Option<i64>, Option<i64>) =
+                sqlx::query_as("SELECT count(*), sum(bytes), min(number) FROM update_archive WHERE chain=?")
+                    .bind(&self.chain)
+                    .fetch_one(&self.pool)
+                    .await?;
+            let (Some(bytes), Some(lowest)) = (bytes, lowest) else { break };
+            if count <= 1 || u64::try_from(bytes)? <= UPDATE_ARCHIVE_BYTES {
+                break;
+            }
+            sqlx::query("DELETE FROM update_archive WHERE chain=? AND number=?")
+                .bind(&self.chain)
+                .bind(lowest)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Hashes of the blocks from `from` to `to` whose access lists are archived.
+    pub async fn updates_held(&self, from: u64, to: u64) -> anyhow::Result<HashSet<B256>> {
+        let rows: Vec<String> = sqlx::query_scalar("SELECT hash FROM update_archive WHERE chain=? AND number BETWEEN ? AND ?")
+            .bind(&self.chain)
+            .bind(i64::try_from(from)?)
+            .bind(i64::try_from(to)?)
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter().map(|hash| Ok(hash.parse()?)).collect()
+    }
+
+    /// The stored raw access list of the block with this hash, unverified.
+    pub async fn update(&self, hash: B256) -> anyhow::Result<Option<Vec<u8>>> {
+        Ok(sqlx::query_scalar("SELECT body FROM update_archive WHERE chain=? AND hash=?")
+            .bind(&self.chain)
+            .bind(hash.to_string())
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// The stored raw access list at `number` with the hash of the block it was stored for, unverified.
+    pub async fn update_at(&self, number: u64) -> anyhow::Result<Option<(B256, Vec<u8>)>> {
+        let row = sqlx::query("SELECT hash, body FROM update_archive WHERE chain=? AND number=?")
+            .bind(&self.chain)
+            .bind(i64::try_from(number)?)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|row| Ok((row.get::<String, _>("hash").parse()?, row.get("body")))).transpose()
+    }
+
+    /// The update archive: (lists, bytes, lowest block, highest block).
+    pub async fn update_summary(&self) -> anyhow::Result<(u64, u64, Option<u64>, Option<u64>)> {
+        let (count, bytes, lowest, highest): (i64, Option<i64>, Option<i64>, Option<i64>) =
+            sqlx::query_as("SELECT count(*), sum(bytes), min(number), max(number) FROM update_archive WHERE chain=?")
+                .bind(&self.chain)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok((u64::try_from(count)?, u64::try_from(bytes.unwrap_or(0))?,
+            lowest.map(u64::try_from).transpose()?, highest.map(u64::try_from).transpose()?))
+    }
+
+    /// Bytes of archived access lists above block `number` (the unfinalized part, for plan C-5).
+    pub async fn update_bytes_above(&self, number: u64) -> anyhow::Result<u64> {
+        let bytes: Option<i64> = sqlx::query_scalar("SELECT sum(bytes) FROM update_archive WHERE chain=? AND number>?")
+            .bind(&self.chain)
+            .bind(i64::try_from(number)?)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(u64::try_from(bytes.unwrap_or(0))?)
+    }
+
+    /// Bytes of every evidence group's body.
+    pub async fn evidence_bytes(&self) -> anyhow::Result<u64> {
+        let bytes: Option<i64> = sqlx::query_scalar("SELECT sum(length(body)) FROM evidence_groups WHERE chain=?")
+            .bind(&self.chain)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(u64::try_from(bytes.unwrap_or(0))?)
     }
 
     pub async fn summary(&self) -> anyhow::Result<Value> {
@@ -394,6 +631,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_integrity_finds_tampered_and_unlinked_heads() {
+        let (store, path) = temp().await;
+        // A real chain of three headers.
+        let mut parent = B256::ZERO;
+        for number in 1..=3u64 {
+            let header = alloy_consensus::Header { number, parent_hash: parent, ..Default::default() };
+            let hash = header.hash_slow();
+            store.record_head(Head { number, hash, parent }, &alloy_rlp::encode(&header)).await.unwrap();
+            parent = hash;
+        }
+        assert!(store.check_heads().await.unwrap().is_empty());
+        // A header whose recorded hash does not match it.
+        let forged = alloy_consensus::Header { number: 4, parent_hash: parent, gas_limit: 1, ..Default::default() };
+        store.record_head(Head { number: 4, hash: B256::repeat_byte(4), parent }, &alloy_rlp::encode(&forged)).await.unwrap();
+        // A header that does not link to the one below it.
+        let unlinked = alloy_consensus::Header { number: 5, parent_hash: B256::repeat_byte(9), ..Default::default() };
+        store.record_head(Head { number: 5, hash: unlinked.hash_slow(), parent: B256::repeat_byte(9) }, &alloy_rlp::encode(&unlinked)).await.unwrap();
+        let problems = store.check_heads().await.unwrap();
+        assert!(problems.iter().any(|p| p.contains("stored head 4 does not match")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("stored head 5 does not link")), "{problems:?}");
+        cleanup(store, path).await;
+    }
+
+    #[tokio::test]
     async fn watches_are_added_once_and_removed() {
         let (store, path) = temp().await;
         let account = Address::repeat_byte(0xaa);
@@ -433,6 +694,35 @@ mod tests {
         store.reset_heads(head(500, 3), b"anchor").await.unwrap();
         assert_eq!(store.heads().await.unwrap(), vec![head(500, 3)]);
         cleanup(store, path).await;
+    }
+
+    #[tokio::test]
+    async fn the_update_archive_is_bounded_follows_reorganizations_and_survives_a_reopen() {
+        let (store, path) = temp().await;
+        assert_eq!(store.update_summary().await.unwrap(), (0, 0, None, None));
+        for number in 100..=104 {
+            store.save_update(head(number, 1), &vec![number as u8; 10]).await.unwrap();
+        }
+        assert_eq!(store.update_summary().await.unwrap(), (5, 50, Some(100), Some(104)));
+        assert_eq!(store.update(head(102, 1).hash).await.unwrap(), Some(vec![102u8; 10]));
+        assert_eq!(store.update_at(103).await.unwrap(), Some((head(103, 1).hash, vec![103u8; 10])));
+        assert_eq!(store.update_bytes_above(102).await.unwrap(), 20);
+        // A reorganization to block 102: the abandoned branch's lists and headers go together.
+        store.record_head(head(103, 1), b"h").await.unwrap();
+        store.truncate_heads(102).await.unwrap();
+        assert_eq!(store.update_summary().await.unwrap().3, Some(102));
+        assert_eq!(store.update(head(103, 1).hash).await.unwrap(), None);
+        assert_eq!(store.head_at(103).await.unwrap(), None);
+        // The new branch's block at the same height replaces nothing it should not.
+        store.save_update(head(103, 2), b"fork").await.unwrap();
+        assert_eq!(store.update_at(103).await.unwrap(), Some((head(103, 2).hash, b"fork".to_vec())));
+        // Older than the block bound: pruned when a newer list arrives.
+        store.save_update(head(100 + UPDATE_ARCHIVE_BLOCKS, 2), b"new").await.unwrap();
+        assert_eq!(store.update_summary().await.unwrap().2, Some(101));
+        store.close().await;
+        let reopened = StateStore::open(&path, 11155111).await.unwrap();
+        assert_eq!(reopened.update(head(103, 2).hash).await.unwrap(), Some(b"fork".to_vec()));
+        cleanup(reopened, path).await;
     }
 
     #[tokio::test]

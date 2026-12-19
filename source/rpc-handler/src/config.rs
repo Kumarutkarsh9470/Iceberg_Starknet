@@ -60,9 +60,20 @@ struct CliArgs {
     tor_enabled: Option<bool>,
     #[clap(
         long,
+        value_enum,
+        help = "Override privacy_mode from config: direct, private, strict or advanced (roadmap 5.1)"
+    )]
+    privacy_mode: Option<PrivacyMode>,
+    #[clap(
+        long,
         help = "Shut down, as on Ctrl-C, when this process is gone (the Iceberg app passes its own pid)"
     )]
     owner_pid: Option<u32>,
+    #[clap(
+        long,
+        help = "Renew the saved beacon checkpoint once and exit (the scheduled background renewal)"
+    )]
+    renew_checkpoint: bool,
     #[clap(
         long,
         default_value = "config.toml",
@@ -76,6 +87,9 @@ pub struct Config {
     /// Set only by `--owner-pid`: the process whose exit shuts the crawler down (owner.rs).
     #[serde(skip)]
     pub owner_pid: Option<u32>,
+    /// Set only by `--renew-checkpoint`: renew the saved beacon checkpoint once and exit.
+    #[serde(skip)]
+    pub renew_checkpoint: bool,
     /// Send execution-provider requests over a local Tor client, and by
     /// default the Beacon API requests and peer-list downloads too. Peer
     /// traffic is not affected.
@@ -118,6 +132,10 @@ pub struct Config {
     /// standby Tor sessions before the main node's direct SNAP peers.
     #[serde(default = "relay_default")]
     pub tor_snap_reads: bool,
+    /// Privacy mode (roadmap 5.1). `advanced` (the default) uses the Tor keys
+    /// above as written; the others set them (see `apply_privacy_mode`).
+    #[serde(default)]
+    pub privacy_mode: PrivacyMode,
     /// Origins of web pages and extensions allowed to call the local RPC.
     /// Requests without an Origin header (scripts, the app) are not affected.
     #[serde(default = "allowed_origins_default")]
@@ -139,6 +157,11 @@ pub struct Config {
     /// these addresses is refused.
     #[serde(default)]
     pub strict_policy_wallets: Vec<String>,
+    /// More approved deployments, read from this JSON file (`{"chainId", "wallets"}`)
+    /// and read again whenever it changes. Iceberg writes its recorded PolicyWallets
+    /// here. A file that is missing, unreadable or for another chain approves nothing.
+    #[serde(default)]
+    pub strict_policy_wallets_file: Option<String>,
     /// Operations kept prepared in advance. `to` is the payee of a plain transfer, or the
     /// approved wallet when `recipient` is set.
     #[serde(default)]
@@ -180,6 +203,14 @@ pub struct Config {
     /// (default 300, about 12 an hour); 0 disables them.
     #[serde(default = "audit_default")]
     pub audit_interval_secs: u64,
+    /// Iceberg participants (plan A8): `enode://<node id>@<ip>:<port>` of each
+    /// other participant, spoken to over the `icb/1` RLPx subprotocol.
+    #[serde(default)]
+    pub iceberg_participants: Vec<String>,
+    /// Finalized blocks between evidence renewals (plan C-4a); 0 disables.
+    /// A performance target until checkpoint DC-8 freezes the period.
+    #[serde(default = "evidence_renewal_default")]
+    pub evidence_renewal_blocks: u64,
     #[serde(default = "bal_store_default")]
     pub bal_store_path: PathBuf,
     /// Beacon API serving light-client updates (Sepolia only). When set, the
@@ -189,10 +220,21 @@ pub struct Config {
     #[serde(default)]
     pub beacon_api_fallback_urls: Vec<String>,
     /// Weak-subjectivity checkpoint (finalized beacon block root). Without it
-    /// the saved checkpoint is used, or the API's finalized root on first start.
+    /// the saved checkpoint is used, or, only with `beacon_checkpoint_first_use`,
+    /// the primary API's finalized root.
     pub beacon_checkpoint: Option<String>,
     #[serde(default = "beacon_checkpoint_default")]
     pub beacon_checkpoint_path: PathBuf,
+    /// Allow trusting the primary Beacon API's finalized block when there is
+    /// no configured or usable saved checkpoint. Off by default (plan R7: the
+    /// participant's own checkpoint); its use is recorded as provenance.
+    #[serde(default)]
+    pub beacon_checkpoint_first_use: bool,
+    /// Declared consensus endpoints for explicit recovery of an expired anchor:
+    /// `[{operator, url}]`. Contacted only when the operator asks for a
+    /// candidate; all must agree, and at least three operators are needed.
+    #[serde(default)]
+    pub beacon_recovery_endpoints: Vec<crate::beacon::RecoveryEndpoint>,
     /// Keyless endpoints for proof-verified state lookups. Empty: state_rpc_url.
     #[serde(default)]
     pub proof_rpc_pool: Vec<String>,
@@ -364,6 +406,31 @@ pub struct StrictWatch {
 }
 
 impl Config {
+    /// The Iceberg build (plan R5, AB7) has no execution provider: provider
+    /// endpoints are refused at startup and every provider route is off. The
+    /// legacy build keeps the `execution_rpc_enabled` switch.
+    pub fn apply_execution_rpc_policy(&mut self) -> Result<()> {
+        if !crate::net::PROVIDER_ENABLED {
+            anyhow::ensure!(
+                self.state_rpc_url.is_none() && self.proof_rpc_pool.is_empty() && self.simulation_rpc_url.is_none(),
+                "{}: remove state_rpc_url, proof_rpc_pool and simulation_rpc_url from the profile",
+                crate::net::PROVIDER_REFUSED
+            );
+            self.execution_rpc_enabled = false;
+            // Plan R9, LI4: no raw transaction reaches a peer without a live
+            // local review; there is no path around the checks.
+            anyhow::ensure!(self.strict_review_enabled,
+                "this build relays only reviewed transactions (plan R9, LI4): set strict_review_enabled = true");
+        }
+        if !self.execution_rpc_enabled {
+            self.state_rpc_url = None;
+            self.proof_rpc_pool.clear();
+            self.provisional_tip = false;
+            self.forward_over_budget = false;
+        }
+        Ok(())
+    }
+
     /// The Tor settings, or `None` with Tor off. With it on, the SOCKS and
     /// control ports must be local, and an upstream URL routed over Tor must
     /// be HTTPS (an exit relay could read or change plain HTTP) unless it is
@@ -402,15 +469,6 @@ impl Config {
             discovery: self.tor_for_discovery,
             prewarm: self.tor_prewarm,
         }))
-    }
-
-    pub fn apply_execution_rpc_policy(&mut self) {
-        if !self.execution_rpc_enabled {
-            self.state_rpc_url = None;
-            self.proof_rpc_pool.clear();
-            self.provisional_tip = false;
-            self.forward_over_budget = false;
-        }
     }
 
     pub fn serving_lag(&self) -> crate::bal::ServingLag {
@@ -467,6 +525,10 @@ fn jitter_default() -> [u64; 2] {
     [0, 0]
 }
 
+fn evidence_renewal_default() -> u64 {
+    300
+}
+
 fn beacon_checkpoint_default() -> PathBuf {
     PathBuf::from(".state/beacon_checkpoint")
 }
@@ -491,6 +553,62 @@ fn override_tor(
         Some(false) => builder.set_override("tor_enabled", false)?.set_override("tor_broadcast", false)?,
         None => builder,
     })
+}
+
+/// How much this computer's IP address is shown to the services and peers a
+/// wallet uses (roadmap 5.1). Ethereum peer traffic of the main node (blocks,
+/// access lists, gossip) is direct in every mode: it names no wallet.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyMode {
+    /// No Tor: endpoints, SNAP peers and the peers that first receive a
+    /// transaction see this computer's IP.
+    Direct,
+    /// Tor for endpoints, peer lists, wallet SNAP reads and broadcasts; while
+    /// Tor is unusable these go out directly (and say so).
+    Private,
+    /// As `private`, but fails closed: never direct. Without Tor the handler
+    /// does not start; a wallet read or a transaction that Tor cannot carry
+    /// is refused instead of sent directly.
+    Strict,
+    /// The individual `tor_*` keys of the profile, as written.
+    #[default]
+    Advanced,
+}
+
+impl Config {
+    /// Sets the Tor keys for `privacy_mode`. `tor_override` is `--tor-enabled`
+    /// (the app passes `false` when no Tor client is usable): strict privacy
+    /// refuses to start then, private privacy runs direct.
+    pub fn apply_privacy_mode(&mut self, tor_override: Option<bool>) -> Result<()> {
+        match self.privacy_mode {
+            PrivacyMode::Advanced => {}
+            PrivacyMode::Direct => {
+                self.tor_enabled = false;
+                self.tor_broadcast = false;
+                self.tor_snap_reads = false;
+                self.tor_prewarm = false;
+            }
+            PrivacyMode::Private | PrivacyMode::Strict => {
+                let strict = self.privacy_mode == PrivacyMode::Strict;
+                anyhow::ensure!(!(strict && tor_override == Some(false)),
+                    "privacy_mode = strict needs Tor and fails closed: not starting without a usable Tor client \
+                     (choose privacy_mode = private to allow direct connections while Tor is down)");
+                self.tor_enabled = tor_override.unwrap_or(true);
+                if self.tor_enabled {
+                    self.tor_fallback_direct = !strict;
+                    self.tor_for_beacon = true;
+                    self.tor_for_discovery = true;
+                    self.tor_broadcast = true;
+                    self.tor_snap_reads = self.snap_enabled;
+                } else {
+                    self.tor_broadcast = false;
+                    self.tor_snap_reads = false;
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn load_config() -> Result<Config> {
@@ -542,6 +660,11 @@ pub fn load_config() -> Result<Config> {
     }
 
     app_config.owner_pid = cli_args.owner_pid;
+    app_config.renew_checkpoint = cli_args.renew_checkpoint;
+    if let Some(mode) = cli_args.privacy_mode {
+        app_config.privacy_mode = mode;
+    }
+    app_config.apply_privacy_mode(cli_args.tor_enabled)?;
     if cli_args.node_key_file.is_some() {
         app_config.node_key_file = cli_args.node_key_file;
     }
@@ -696,9 +819,10 @@ state_rpc_url = \"http://127.0.0.1:9\"
             .try_deserialize()
             .unwrap();
         assert!(config.strict_review_enabled && !config.execution_rpc_enabled);
-        config.apply_execution_rpc_policy();
+        config.apply_execution_rpc_policy().unwrap();
         assert!(config.state_rpc_url.is_none() && config.proof_rpc_pool.is_empty());
         assert!(!config.provisional_tip && !config.forward_over_budget);
+        assert_eq!(config.strict_policy_wallets_file.as_deref(), Some(".state/iceberg-sepolia-strict/policy_wallets.json"));
         for path in [&config.transaction_journal_path, &config.bal_store_path, &config.layers_journal_path,
             &config.known_peers_path, &config.good_peers_path, &config.beacon_checkpoint_path] {
             assert!(path.starts_with(".state/iceberg-sepolia-strict"), "{path:?}");
@@ -846,6 +970,36 @@ state_rpc_url = \"http://127.0.0.1:9\"
         assert!(with(&|c| c.tor_enabled = false).is_err(), "tor_broadcast needs Tor");
         assert!(with(&|c| { c.tor_enabled = false; c.tor_broadcast = false; }).unwrap().is_none());
         assert!(with(&|c| c.tor_broadcast_sessions = 1).is_err());
+    }
+
+    #[test]
+    fn privacy_modes_set_tor_and_strict_fails_closed() {
+        let profile = include_str!("../config.iceberg.sepolia.toml");
+        let load = |mode: PrivacyMode, tor: Option<bool>| -> Result<Config> {
+            let builder = AppConfig::builder()
+                .add_source(ConfigFile::from_str(profile, config::FileFormat::Toml))
+                .set_default("database_url", "postgres://localhost/unused")
+                .unwrap();
+            let mut config: Config = override_tor(builder, tor).unwrap().build().unwrap().try_deserialize().unwrap();
+            config.privacy_mode = mode;
+            config.apply_privacy_mode(tor)?;
+            Ok(config)
+        };
+        let direct = load(PrivacyMode::Direct, None).unwrap();
+        assert!(!direct.tor_enabled && !direct.tor_broadcast && !direct.tor_snap_reads);
+        assert!(direct.tor().unwrap().is_none());
+        let private = load(PrivacyMode::Private, None).unwrap();
+        assert!(private.tor_enabled && private.tor_fallback_direct && private.tor_broadcast && private.tor_snap_reads);
+        let private_no_tor = load(PrivacyMode::Private, Some(false)).unwrap();
+        assert!(!private_no_tor.tor_enabled && !private_no_tor.tor_broadcast);
+        let strict = load(PrivacyMode::Strict, None).unwrap();
+        let tor = strict.tor().unwrap().expect("Tor on");
+        assert!(!tor.fallback_direct && tor.beacon && tor.discovery && strict.tor_broadcast && strict.tor_snap_reads);
+        let refused = load(PrivacyMode::Strict, Some(false)).unwrap_err().to_string();
+        assert!(refused.contains("fails closed"), "{refused}");
+        // Advanced: the profile as written (this one enables Tor with fallback).
+        let advanced = load(PrivacyMode::Advanced, None).unwrap();
+        assert!(advanced.tor_enabled && advanced.tor_fallback_direct);
     }
 
     #[test]

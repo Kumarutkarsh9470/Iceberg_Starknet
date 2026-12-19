@@ -2,17 +2,17 @@
 
 A separate section of Iceberg, like the cloud key demo (`unlinkable_api/`). It is not part of the main flow.
 
-It is a copy of the RPC Handler (RPC_Handler repository, branch `rev2`, 4 December 2026) with strict review, explicit consensus-anchor recovery and background renewal. The app's **Verified RPC · demo** page drives it.
+It was a separate copy of the RPC Handler (RPC_Handler repository, branch `rev2`, 4 December 2026) in `verified_rpc/`; since roadmap 3.1 it is the base of the one RPC core in `rpc-handler/`, and this page runs that core's **strict build** with its own profile. The app's **Verified RPC · demo** page drives it.
 
 ## What stays separate
 
 | | The core flow | This section |
 | --- | --- | --- |
-| Handler folder | `rpc-handler/` | `verified_rpc/` (this folder) |
+| Handler | `rpc-handler/`, compatibility build | `rpc-handler/`, strict build (`bin/verified-rpc-handler` when installed) |
 | Profile | `config.iceberg.sepolia.strict.toml` | `config.verified.sepolia.toml` |
 | RPC address | 127.0.0.1:8000 | 127.0.0.1:8020 |
 | P2P ports | 30303, 30304 | 30323, 30324 |
-| State | `rpc-handler/.state/iceberg-sepolia-strict/` | `verified_rpc/.state/verified-sepolia/` |
+| State | `rpc-handler/.state/iceberg-sepolia/` | `rpc-handler/.state/verified-sepolia/` |
 | Started by | the app, at launch | the page's **start** button only |
 | Wallets, signer, spending rules, ledgers, audit files | used | never read or written |
 | The real transfer | from your PolicyWallet | from this section's own demo key (`.state/verified-sepolia/demo_key.json`, encrypted with its password) |
@@ -49,12 +49,12 @@ Status, the handler and the no-key checks are open to everyone, like the cloud k
 ## Build and run
 
 ```sh
-cd verified_rpc
+cd rpc-handler
 cargo build --release --locked                     # once; then the page's "start" runs it
 cargo run --release --locked -- --config-path config.verified.sepolia.toml   # or by hand
 ```
 
-The app looks for `verified_rpc/target/release/eth-p2p-crawler[.exe]`. To use another binary, set `ICEBERG_VERIFIED_RPC_BIN`. On a Windows machine without a native build, set `ICEBERG_VERIFIED_RPC_WSL_BIN` to a WSL build's Linux path and the page runs it through `wsl.exe`.
+The app looks for `rpc-handler/target/release/eth-p2p-crawler[.exe]`. To use another binary, set `ICEBERG_VERIFIED_RPC_BIN`. On a Windows machine without a native build, set `ICEBERG_VERIFIED_RPC_WSL_BIN` to a WSL build's Linux path and the page runs it through `wsl.exe`.
 
 The handler started by the page stops with the app. Natively it is given the engine's process id (`--owner-pid`); under WSL the engine stops it on exit.
 

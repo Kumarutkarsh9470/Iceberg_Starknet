@@ -118,6 +118,7 @@ async fn serve_strict_endpoint_for_an_external_wallet() {
             Some(registry),
             &journal_path,
             crate::net::Egress::direct(),
+            None,
         )
         .await
         .unwrap(),

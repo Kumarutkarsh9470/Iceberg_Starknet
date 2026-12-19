@@ -66,6 +66,9 @@ watched_addresses = []
 bal_head_buffer = 32
 flat_state_budget_bytes = 1073741824
 beacon_api_url = "https://lodestar-sepolia.chainsafe.io"
+# No configured checkpoint: trust the Beacon API's finalized block on first start.
+# Recorded as "first use" provenance; set beacon_checkpoint to a root you checked instead.
+beacon_checkpoint_first_use = true
 miss_jitter_ms_range = [0, 0]
 proof_rpc_pool = ["https://rpc.sepolia.ethpandaops.io", "https://api.zan.top/eth-sepolia", "https://ethereum-sepolia-rpc.publicnode.com"]
 provisional_tip = true

@@ -126,7 +126,7 @@ impl Handler {
         let status = self.child.as_mut()?.try_wait().ok().flatten()?;
         self.child = None;
         let log = self.log.as_ref().map(|l| format!(" Its output: {}.", l.display())).unwrap_or_default();
-        let why = format!("it stopped by itself ({status}).{log} If it was built before the app, rebuild it: `cargo build --release --locked` in {HANDLER_DIR}/.");
+        let why = format!("it stopped by itself ({status}).{log} If it was built before the app, rebuild it: `cargo build --release --locked --features legacy-provider` in {HANDLER_DIR}/ (the compatibility build this profile needs).");
         self.status = Status::Unavailable(why.clone());
         Some(why)
     }
@@ -306,7 +306,7 @@ fn locate() -> Result<(PathBuf, PathBuf), String> {
     }
     let bin = std::env::var_os(ENV_BIN).map(PathBuf::from).unwrap_or_else(|| dir.join("target").join("release").join(exe_name()));
     if !bin.is_file() {
-        return Err(format!("it is not built. Run `cargo build --release --locked` in {} (or `make rpc-handler-build`).", dir.display()));
+        return Err(format!("it is not built. Run `cargo build --release --locked --features legacy-provider` in {} (or `make rpc-handler-build`).", dir.display()));
     }
     Ok((dir, bin))
 }

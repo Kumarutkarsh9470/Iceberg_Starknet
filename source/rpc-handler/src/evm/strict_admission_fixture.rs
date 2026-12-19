@@ -187,6 +187,7 @@ async fn admission(wallet: bool) {
             Some(registry.clone()),
             &journal_path,
             crate::net::Egress::direct(),
+            None,
         )
         .await
         .unwrap(),
@@ -430,6 +431,7 @@ async fn admission(wallet: bool) {
             Some(registry.clone()),
             &journal_path,
             crate::net::Egress::direct(),
+            None,
         )
         .await
         .unwrap(),
@@ -466,6 +468,7 @@ async fn admission(wallet: bool) {
             Some(registry.clone()),
             &journal_path,
             crate::net::Egress::direct(),
+            None,
         )
         .await
         .unwrap(),

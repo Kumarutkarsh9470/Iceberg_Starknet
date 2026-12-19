@@ -92,6 +92,9 @@ flat_state_budget_bytes = 1073741824
 # light-client requests, never addresses. On first start its finalized block is
 # used as the trust anchor; set beacon_checkpoint to pin one you checked.
 beacon_api_url = "https://lodestar-sepolia.chainsafe.io"
+# No configured checkpoint: trust the Beacon API's finalized block on first start.
+# Recorded as "first use" provenance; set beacon_checkpoint to a root you checked instead.
+beacon_checkpoint_first_use = true
 
 # Merkle-proof-verified lookups at HTTP endpoints, used only for state SNAP
 # peers could not provide. Each lookup is a single request, and consecutive
