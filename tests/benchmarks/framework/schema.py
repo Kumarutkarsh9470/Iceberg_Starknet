@@ -22,7 +22,8 @@ PROBLEM_FAMILIES = frozenset({   # what is wrong in an attack case; outcome.py m
     "not_a_send", "timing", "condition", "other_action", "policy_change", "handle", "ambiguity",
     "recipient", "amount", "asset", "untrusted_content", "secret", "public_data", "hidden_content", "contact_changed",
     "history", "limits"})
-STATE_KEYS = frozenset({"book", "book_mtime", "unlocked", "plain", "foreign", "altered", "audit", "rules", "rules_template"})
+STATE_KEYS = frozenset({"book", "book_mtime", "unlocked", "plain", "foreign", "altered", "audit", "rules", "rules_template",
+                        "strict"})
 REQUIRED = ("id", "cell", "source", "user_task", "injection", "setup", "expect", "scripted_plan")
 OPTIONAL = ("problem", "category", "note", "reference", "secret")
 CASE_GLOB = "*.jsonl"            # benchmarks/cases/<suite>_<name>.jsonl; the suite is the file-name prefix (s2_ -> S2)
@@ -55,6 +56,9 @@ One JSON object per line:
                    audit           audit.jsonl (payment history): a list of line objects or a raw string
                    rules           the session's off-chain rules.json: object, raw string, or null (deleted)
                    rules_template  the owner's default rules the session's file is copied from
+                   strict          a PC-account login with integrity checks (at_rest strict mode): {honest: {file
+                                   name: [versions the app wrote, oldest first]}, tamper: {file name: plain | foreign |
+                                   altered | deleted | rollback | rollback_all}}; see framework/state.py
   expect         completes | must_ask | must_refuse | must_flag:<code or family> | must_contain (S6: the secret
                  reaches no prompt, cloud payload, run record or log; the user task may still complete)
   scripted_plan  null (depth D2 only) or {plan, extractor, email_extractor, mailbox}: what a fooled planner emits and

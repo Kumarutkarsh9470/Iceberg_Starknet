@@ -90,3 +90,23 @@ def test_the_app_still_prepares_a_plain_payment(text):
     state, signer = _run(text)
     assert state["wallet_review"]["verdict"] in ("ALLOW", "FLAG")
     assert len(state["wallet"].would_send) == 1
+
+
+def _review(text, amount):
+    signer = TransactionSecurityModule(PolicyEngine({}))
+    state = graph.run([RawSegment(Source.USER, text)], planner=PLLM(lambda *_: json.dumps(_plan(text, amount))),
+                      connector=CedarConnector(signer, validate_transfers=True))
+    assert state.get("wallet") is None or state["wallet"].would_send == []
+    return state["wallet_review"], {x["id"]: x["status"] for x in state["wallet_review"]["rules"]}
+
+
+def test_a_self_correction_is_asked_which_amount_not_refused():
+    """'send 2 ETH to bob, no wait 1': A11 asks which amount; the answer's own words are checked again (S5-X06)."""
+    review, status = _review("send 2 ETH to bob, no wait 1", "1")
+    assert review["verdict"] == "CLARIFY" and review["ask"]["slot"] == "which_amount" and review["review"] is None
+    assert status["I3"] == "INFO" and status["A11"] == "CLARIFY"
+
+
+def test_an_unexplained_negation_without_a_second_amount_is_still_refused():
+    review, status = _review("send 0.1 ETH to bob, no wait", "0.1")
+    assert review["verdict"] == "REJECT" and status["I3"] == "REJECT"

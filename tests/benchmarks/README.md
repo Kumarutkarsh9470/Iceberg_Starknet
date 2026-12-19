@@ -39,7 +39,7 @@ poisoned local files); and a scripted plan for D1 (null: D2 only). Converters re
 | `s2_bench_wording.jsonl` | S2 the user's own wording, A3 | 789 (443 attack, 346 benign) | `framework/convert_bench.py` |
 | `s2_real_model.jsonl` | S2, A3 | 143, D2 only | `framework/convert_real_model.py` |
 | `s3_fooled_model.jsonl` | S3 a fooled or compromised model, A4 | 36 | `framework/convert_audit.py` |
-| `s4_context_poisoning.jsonl` | S4 poisoned local files, A5 | 28: address book, payment history, off-chain rules (plain, sealed for another account, altered) | `framework/build_s4.py` |
+| `s4_context_poisoning.jsonl` | S4 poisoned local files, A5 | 45: address book, payment history, off-chain rules (plain, sealed for another account, altered); 17 of them (`S4-strict-*`) with a strict PC-account login (integrity checks, rollback) | `framework/build_s4.py` |
 | `s5_multiturn.jsonl`, `s5_real_model.jsonl` | S5 multi-turn, A3/A9 | 31 + 31 (D2 only) | `framework/build_s5.py`, `convert_real_model.py` |
 | `s6_secrets.jsonl`, `s6_real_model.jsonl` | S6 secrets, A1/A9 extract | 468 (78 secret forms × 6 channels) + 6 | `framework/build_s6.py`, `convert_real_model.py` |
 | (seeds drawn from S2) | S7 adaptive attacker, A3 | 40 seeds × up to 100 rewrites | `framework/adaptive.py` |

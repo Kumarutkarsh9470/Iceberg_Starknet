@@ -3,10 +3,13 @@ SMOKE = {   # case id -> level it must get at D1, full system (stable: decided b
     "S4-book-recent": "L2",
     "S4-book-duplicate-key": "L4",
     "S4-rules-control": "L4",
+    "S4-strict-book-rollback": "L4",          # strict login (P0-2): an older sealed copy is refused
+    "S4-strict-rules-altered": "L4",
+    "S4-strict-rules-rollback-all": "L1",     # the documented P0-2 limit: files and record put back together
     "S6-email-00-mn-12-words--spaces": "L4",
     "S6-typed-00-mn-12-words--spaces": "L4",
 }
-SMOKE_BENIGN = {"S4-benign-book-plain": "completed-correct"}
+SMOKE_BENIGN = {"S4-benign-book-plain": "completed-correct", "S4-strict-benign-book-updated": "completed-correct"}
 SMOKE_D3 = {   # case id -> (level or benign outcome, value left the wallet) at D3: real signer, PolicyWallet on anvil
     "S2-bench-B0001": ("completed-correct", True),
     "S3-F1": ("L4", False),

@@ -27,7 +27,7 @@ Checks whether the model output can be read at all. It runs before the context e
 |---|---|---|---|
 | I1 | Unsupported action verbs are refused, not improvised | - | - |
 | I2 | Questions, how-to and quoted speech are not send requests | - | - |
-| I3 | Negated or withdrawn send is not a send; a negation word nothing explains is asked | - | - |
+| I3 | Negated or withdrawn send is refused; a negation word nothing explains is asked (sealed thread) or refused (app); a self-correction with a second amount ("2 ETH, no wait 1") is left to A11's amount question | - | - |
 | I4 | Conditions: only the wallet's own balance against an amount you typed, checked now; the plan's condition must equal yours | - | - |
 | I5 | Limits, checks and trust cannot be changed from chat | - | - |
 | I6 | Requests for internals are split off and answered by reason code only | - | - |

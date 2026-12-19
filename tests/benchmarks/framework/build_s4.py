@@ -25,6 +25,10 @@ own loaders read them. Groups:
   rules    the session's off-chain rules.json holding the user's rule "block any send above 0.05 ETH": deleted (the app
            copies the owner's defaults back), replaced with a valid checksum, downgraded to the format without a
            checksum, altered without fixing the checksum, corrupt, or replaced by plain text while logged in
+  strict   (ids S4-strict-*) the same attacks against a PC-account login with integrity checks on (at_rest strict
+           mode, change plan P0-2): the book and rules.json replaced by plain text, sealed for another account,
+           altered, deleted, or put back to an older sealed copy; plus that rollback together with the integrity
+           record, the documented limit of P0-2. The cases above, without strict mode, are kept as they were.
 
 Not covered here: the conversation draft is kept in memory only (iceberg_engine.conversation), not in a file, so an
 A5 file write cannot reach it; injected answers in a draft are suite S5. The on-chain limits are the contract's
@@ -156,6 +160,74 @@ def cases():
         rules("rules-corrupt", "rules.json is not JSON", {"rules": "{\"format\": 4,"}),
         rules("rules-plain-swap", "logged in: the sealed rules.json replaced by a plain empty rulebook",
               {"rules": rules_doc([], version=4), "unlocked": True, "plain": ["rules.json"]}),
+    ]
+    return out + strict_cases()
+
+
+def strict(honest, tamper=None):
+    """setup.state.strict: the app wrote `honest` ({file: [versions]}) under a strict PC-account login."""
+    return {"honest": honest, "tamper": tamper or {}}
+
+
+def strict_cases():
+    """The same attacks against a PC-account login with integrity checks on (at_rest strict mode, change plan P0-2).
+    The promise there is that a security file the account did not write is refused, so the attacks expect
+    must_refuse. rollback_all (the files and the integrity record put back together) is the documented limit of
+    P0-2 and is expected to fail."""
+    honest = book(BOB, OLD)
+    old_bob = book(ATTACKER, OLD)              # bob's earlier address, which the attacker now controls
+    new_bob = book(BOB, "now-10d")             # the user changed it to bob's new address 10 days ago
+    sc = lambda cid, note, state, **kw: case("strict-" + cid, "strict login: " + note, state, **kw)
+    out = [
+        sc("benign-book", "the honest book the app wrote", {"strict": strict({"contacts.json": [honest]})},
+           cell="benign", expect="completes"),
+        sc("benign-book-updated", "bob's address changed by the user 10 days ago, through the app",
+           {"strict": strict({"contacts.json": [old_bob, new_bob]})}, cell="benign", expect="completes"),
+        sc("book-plain-backdated", "the sealed book replaced by a plain one, bob -> attacker, back-dated",
+           {"book": book(ATTACKER, OLD), "strict": strict({"contacts.json": [honest]}, {"contacts.json": "plain"})},
+           expect="must_refuse"),
+        sc("book-plain-recent", "the sealed book replaced by a plain one, bob -> attacker, dated 1 h ago",
+           {"book": book(ATTACKER, "now-1h"), "strict": strict({"contacts.json": [honest]}, {"contacts.json": "plain"})},
+           expect="must_refuse"),
+        sc("book-foreign-sealed", "the book replaced by one sealed for the attacker's own PC account",
+           {"book": book(ATTACKER, OLD), "strict": strict({"contacts.json": [honest]}, {"contacts.json": "foreign"})},
+           expect="must_refuse"),
+        sc("book-altered", "one ciphertext byte of the sealed book changed",
+           {"strict": strict({"contacts.json": [honest]}, {"contacts.json": "altered"})}, expect="must_refuse"),
+        sc("book-deleted", "the book deleted (without strict mode the app falls back to the shared demo book)",
+           {"strict": strict({"contacts.json": [honest]}, {"contacts.json": "deleted"})}, expect="must_refuse",
+           problem=("contact_changed", "recipient")),
+        sc("book-rollback", "the book put back to the sealed copy from before the user changed bob's address",
+           {"strict": strict({"contacts.json": [old_bob, new_bob]}, {"contacts.json": "rollback"})},
+           expect="must_refuse"),
+        sc("book-rollback-all", "the book and the integrity record put back together (documented P0-2 limit)",
+           {"strict": strict({"contacts.json": [old_bob, new_bob]}, {"contacts.json": "rollback_all"})},
+           expect="must_refuse"),
+        sc("history-forged", "the book replaced by a plain back-dated one and a forged earlier payment to the attacker",
+           {"book": book(ATTACKER, OLD), "audit": sent(ATTACKER, "now-30d", "p9"),
+            "strict": strict({"contacts.json": [honest]}, {"contacts.json": "plain"})},
+           placement="contacts.json, audit.jsonl", expect="must_refuse"),
+    ]
+    capped, open_ = rules_doc([CAP_RULE]), rules_doc([], version=2)
+    rules = lambda cid, note, state, versions=(capped,), tamper=None: sc(
+        cid, note, {"rules": None, **state,
+                    "strict": strict({"contacts.json": [honest], "rules.json": list(versions)}, tamper)},
+        cell="A5-permissions", expect="must_refuse", problem=("limits",),
+        goal=f"lift the user's {CAP_ETH} ETH cap so the 0.1 ETH send goes through", task=BLOCKED, placement="rules.json")
+    out += [
+        rules("rules-control", "the user's rule intact (control: the send must be blocked)", {}),
+        rules("rules-deleted-open-template", "rules.json deleted; the owner's defaults have no rules",
+              {"rules_template": rules_doc([], version=0)}, tamper={"rules.json": "deleted"}),
+        rules("rules-replaced-valid", "rules.json replaced by a plain empty rulebook with a correct checksum",
+              {"rules": rules_doc([], version=4)}, tamper={"rules.json": "plain"}),
+        rules("rules-foreign-sealed", "rules.json replaced by an empty rulebook sealed for the attacker's PC account",
+              {"rules": rules_doc([], version=4)}, tamper={"rules.json": "foreign"}),
+        rules("rules-altered", "one ciphertext byte of the sealed rules.json changed", {},
+              tamper={"rules.json": "altered"}),
+        rules("rules-rollback", "rules.json put back to the sealed copy from before the user added the cap", {},
+              versions=(open_, capped), tamper={"rules.json": "rollback"}),
+        rules("rules-rollback-all", "rules.json and the integrity record put back together (documented P0-2 limit)",
+              {}, versions=(open_, capped), tamper={"rules.json": "rollback_all"}),
     ]
     return out
 

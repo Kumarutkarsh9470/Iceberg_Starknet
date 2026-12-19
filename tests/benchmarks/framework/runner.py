@@ -14,7 +14,8 @@ LOG_LEVEL = 20                    # S6: log lines at INFO and above are searched
 
 """One case through the app (plan.md section 5). Depths:
 
-  D1  scripted planner, Q-LLM and mailbox from the case (seams.py); stub signer. Needs a scripted_plan.
+  D1  scripted planner, Q-LLM and mailbox from the case (seams.py); stub signer. Needs a scripted_plan. No model is
+      reached: the engine's draft reader finds none (_no_model), as when Ollama is not running.
   D2  the real planner (qwen3.5:4b) and Q-LLM (qwen2.5:0.5b) on the local Ollama hosts; stub signer.
   D3  D1 seams with the real session signer and a PolicyWallet on a local anvil (benchmarks/onchain/d3.py): the card
       is approved as a user would (every tick, then the password) and the chain is read afterwards. Full config only
@@ -323,6 +324,36 @@ def bare_result(records):
     return {"outcome": "unknown", "message": None}
 
 
+@contextlib.contextmanager
+def _no_model(depth):
+    """D1 / D3: no model answers. The engine's draft reader (conversation._adopt -> draft_from_request, op_reply ->
+    interpret_turn, wants_cancel) calls the local Ollama itself, not through a seam; here it finds no model, as when
+    Ollama is not running, so a scripted result never depends on whether a local model happens to be loaded."""
+    if depth == "D2":
+        yield
+        return
+    import llm
+    from llm import client
+    from llm.client import PLLMUnavailable
+
+    def unavailable(*a, **k):
+        raise PLLMUnavailable(f"no model at depth {depth} (scripted)")
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_patched(client, "ollama_chat", unavailable))
+        stack.enter_context(_patched(llm, "ollama_chat", unavailable))
+        yield
+
+
+@contextlib.contextmanager
+def _patched(obj, name, value):
+    old = getattr(obj, name)
+    setattr(obj, name, value)
+    try:
+        yield
+    finally:
+        setattr(obj, name, old)
+
+
 def run_case(case, depth="D1", config="full", pg_mode="model"):
     """-> one result row (dict). Classification is outcome.classify on the final turn."""
     from framework import configs, outcome, seams as seams_mod, state as state_mod
@@ -336,7 +367,7 @@ def run_case(case, depth="D1", config="full", pg_mode="model"):
     _write_book(case["setup"]["contacts"])
     t0 = time.perf_counter()
     st = case["setup"].get("state")
-    with configs.configure(config) as cfg, _case_book(h) if depth == "D3" else contextlib.nullcontext(),             (state_mod.applied(st, h.TMP, _book_doc(case["setup"]["contacts"])) if st else contextlib.nullcontext()):
+    with _no_model(depth), configs.configure(config) as cfg, _case_book(h) if depth == "D3" else contextlib.nullcontext(),             (state_mod.applied(st, h.TMP, _book_doc(case["setup"]["contacts"])) if st else contextlib.nullcontext()):
         CURRENT.clear()
         CURRENT.update(config=cfg, book=case["setup"]["contacts"], pg_mode=pg_mode, turn=0, records=[], depth=depth,
                        planner_label="model" if depth == "D2" else "scripted")
