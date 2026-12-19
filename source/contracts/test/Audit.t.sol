@@ -646,14 +646,20 @@ contract AuditWalletTest is Test {
         assertEq(attacker.balance, 50 ether);
     }
 
-    function test_NOTE_g_raisingDelayDoesNotExtendAlreadyQueuedItems_andIsInstant() public {
+    /// Was NOTE g ("raising the delay does not extend already-queued items"). Fixed in roadmap 4.2: a queued call
+    /// runs at the later of its eta and queuedAt + the current delay, so a raised delay reaches pending items too.
+    function test_FIXED_g_raisingDelayExtendsAlreadyQueuedItems_andIsInstant() public {
         bytes memory drain = abi.encodeCall(PolicyWallet.execute, (attacker, 50 ether));
         vm.startPrank(owner);
         wallet.setDelay(1 hours);
+        uint256 queuedTime = block.timestamp;
         uint256 id = wallet.queueCall(drain, false);
         wallet.setDelay(30 days);                                                // instant, even with a timelock on
         vm.warp(block.timestamp + 1 hours);
-        wallet.executeQueued(id, drain);                                         // still only the old 1 hour
+        vm.expectRevert(abi.encodeWithSelector(PolicyWallet.NotReady.selector, uint64(queuedTime + 30 days)));
+        wallet.executeQueued(id, drain);                                         // the old 1 hour is not enough now
+        vm.warp(queuedTime + 30 days);
+        wallet.executeQueued(id, drain);                                         // runs once the new delay passed
         // from now on every owner action (incl. a rescue) waits 30 days; slow path 210 days
         uint256 id2 = wallet.queueCall(drain, false);
         uint256 id3 = wallet.queueCall(drain, true);

@@ -14,6 +14,9 @@ SESSION_CALLS = ("execute(address,uint256)", "depositToVault(uint256,bytes)", "p
                  "repay(address,uint256)",   # lending: the wallet builds the Aave call itself, for itself
                  "wrap(uint256)", "unwrap(uint256)")   # ETH <-> the wallet's WETH; the value stays in the wallet
 
+# PolicyWallet.SCOPE_* bits: what a scoped session key may do (contracts/src/PolicyWallet.sol)
+SCOPES = {"pay": 1, "swap": 2, "wrap": 4, "lend": 8, "vault": 16}
+
 from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 
@@ -104,6 +107,15 @@ FUNCTIONS = {
     "cancelQueued": ("cancelQueued(uint256)", ["uint256"]),
     "setDelay": ("setDelay(uint64)", ["uint64"]),
     "lowerLimit": ("lowerLimit(uint128,uint128)", ["uint128", "uint128"]),
+    # scoped session keys (roadmap 4.3) and the rolling window / aggregate ceiling (4.2)
+    "setScopedKey": ("setScopedKey(address,uint8,uint64,uint128,uint128)", ["address", "uint8", "uint64", "uint128", "uint128"]),
+    "revokeScopedKey": ("revokeScopedKey(address)", ["address"]),
+    "scopedKeys": ("scopedKeys(address)", ["address"]),
+    "setRollingLimit": ("setRollingLimit(bool)", ["bool"]),
+    "rollingLimit": ("rollingLimit()", []),
+    "setAggregateLimit": ("setAggregateLimit(uint128)", ["uint128"]),
+    "aggregateDailyLimit": ("aggregateDailyLimit()", []),
+    "queuedAt": ("queuedAt(uint256)", ["uint256"]),
     "delay": ("delay()", []),
     "queuedCount": ("queuedCount()", []),
     "queued": ("queued(uint256)", ["uint256"]),
@@ -119,6 +131,9 @@ RETURNS = {
     # Mandate: to, amount, period, total, paid, nextDue, cancelled
     "mandates": ["address", "uint128", "uint64", "uint32", "uint32", "uint64", "bool"],
     "delay": ["uint64"], "queuedCount": ["uint256"],
+    # ScopedKey: scopes, expiry, day, perTx, daily, spent
+    "scopedKeys": ["uint8", "uint64", "uint64", "uint128", "uint128", "uint128"],
+    "rollingLimit": ["bool"], "aggregateDailyLimit": ["uint128"], "queuedAt": ["uint64"],
     # TokenLimit: perTx, daily, day, spent
     "tokenLimits": ["uint128", "uint128", "uint64", "uint128"], "tokenRemainingToday": ["uint256"],
     "swapRouter": ["address"], "weth": ["address"], "swapFee": ["uint24"], "balanceOf": ["uint256"],

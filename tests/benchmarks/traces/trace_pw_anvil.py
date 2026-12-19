@@ -85,7 +85,7 @@ try:
     from test_session_signer import Owner as _Owner, bare_ctor, OUT
 
     class Owner(_Owner):
-        def send(self, to, data="0x", value=0, gas=5_000_000):
+        def send(self, to, data="0x", value=0, gas=8_000_000):   # PolicyWallet with scoped keys: ~5.6M to deploy
             tx = {"type": 2, "chainId": CHAIN, "nonce": self.rpc.nonce(self.acct.address), "to": to, "value": value,
                   "gas": gas, "maxFeePerGas": 10 ** 10, "maxPriorityFeePerGas": 10 ** 9, "data": data}
             if to is None:

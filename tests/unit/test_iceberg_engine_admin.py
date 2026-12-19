@@ -498,6 +498,35 @@ def test_owner_action_needs_wallet_and_valid_args(node):
     assert g.tx["to"] == p["session_address"] and int(g.tx["value"], 16) == 10 ** 16 and g.tx["owner"] is None
 
 
+def test_scoped_key_rolling_and_aggregate_owner_actions(node):
+    """Roadmap 4.3 / 4.2: the owner page builds setScopedKey, revokeScopedKey, setRollingLimit, setAggregateLimit."""
+    p = new_wallet()
+    pid = p["id"]
+    call("admin.wallet.use", id=pid, address=WALLET)
+    KEY = "0x" + "5c" * 20
+    bad = [("scoped_key", {"address": KEY, "scopes": ["teleport"], "per_tx": "0.1", "daily": "0.2", "days": 3}),
+           ("scoped_key", {"address": KEY, "scopes": [], "per_tx": "0.1", "daily": "0.2", "days": 3}),
+           ("scoped_key", {"address": KEY, "scopes": ["pay"], "per_tx": "0.3", "daily": "0.2", "days": 3}),
+           ("scoped_key", {"address": KEY, "scopes": ["pay"], "per_tx": "0.1", "daily": "0.2", "days": 0}),
+           ("scoped_key", {"address": p["session_address"], "scopes": ["pay"], "per_tx": "0.1", "daily": "0.2", "days": 3}),
+           ("rolling_limit", {"on": "yes"})]
+    for action, args in bad:
+        assert "error" in call("admin.chain.begin", id=pid, action=action, args=args), (action, args)
+
+    out = call("admin.chain.begin", id=pid, action="scoped_key",
+               args={"address": KEY, "scopes": ["pay", "vault"], "per_tx": "0.1", "daily": "0.2", "days": 3})
+    name, (key, scopes, expiry, per, day) = abi.decode_call(BRIDGE.get(out["token"]).tx["data"])
+    assert name == "setScopedKey" and key.lower() == KEY and scopes == 1 | 16
+    assert (per, day) == (10 ** 17, 2 * 10 ** 17) and abs(expiry - (time.time() + 3 * 86400)) < 60
+
+    out = call("admin.chain.begin", id=pid, action="revoke_scoped_key", args={"address": KEY})
+    assert abi.decode_call(BRIDGE.get(out["token"]).tx["data"])[0] == "revokeScopedKey"
+    out = call("admin.chain.begin", id=pid, action="rolling_limit", args={"on": True})
+    assert abi.decode_call(BRIDGE.get(out["token"]).tx["data"]) == ("setRollingLimit", (True,))
+    out = call("admin.chain.begin", id=pid, action="aggregate_limit", args={"limit": "0.5"})
+    assert abi.decode_call(BRIDGE.get(out["token"]).tx["data"]) == ("setAggregateLimit", (5 * 10 ** 17,))
+
+
 def test_deploy_without_bytecode_is_refused(node, monkeypatch):
     pid = new_wallet()["id"]
     monkeypatch.setattr(admin, "BYTECODE_SOURCES", ("contracts/out/no-such-build.json",))   # no artifact, no forge build

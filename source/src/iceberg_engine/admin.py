@@ -1248,6 +1248,8 @@ def _build(pid: str, action: str, args: dict) -> tuple[str, list[str], dict]:
     if action == "revoke_session":
         tx["data"] = abi.encode_call("revokeSession")
         return "Revoke session key", ["The session key can no longer pay from this wallet until a new session is set."], tx
+    if action in ("scoped_key", "revoke_scoped_key", "rolling_limit", "aggregate_limit"):
+        return _scope_action(abi, signer_policy, info, action, args, tx, eth)
     if action in ("allow", "disallow"):
         a = _addr(args.get("address"), "the recipient")
         tx["data"] = abi.encode_call("setRecipient", a, action == "allow")
@@ -1295,6 +1297,54 @@ def _build(pid: str, action: str, args: dict) -> tuple[str, list[str], dict]:
         return ("Fund wallet" if action == "fund" else "Send gas to session key"), [
             f"Send {eth(value)} from your MetaMask account to " + ("the PolicyWallet" if action == "fund" else "the session key, which pays gas for every payment") + f" ({to})."], tx
     raise EngineError("bad_request", f"unknown owner action {action!r}")
+
+
+def _scope_action(abi, signer_policy, info: dict, action: str, args: dict, tx: dict, eth) -> tuple[str, list[str], dict]:
+    """Scoped session keys (roadmap 4.3) and the rolling 24-hour limit / aggregate ceiling (4.2). Installing a key,
+    switching rolling off and raising or removing the ceiling add power, so they wait for the timelock once a delay
+    is set; revoking a key, switching rolling on and lowering the ceiling are instant."""
+    if action == "scoped_key":
+        key = _addr(args.get("address"), "the scoped key")
+        if key.lower() in {str(info.get("owner") or "").lower(), str(info.get("session_address") or "").lower()}:
+            raise EngineError("refused", "A scoped key must be a key of its own: not the owner and not the session key.")
+        names = args.get("scopes")
+        if not isinstance(names, list) or not names or any(n not in abi.SCOPES for n in names):
+            raise EngineError("refused", f"Choose what the key may do: one or more of {', '.join(abi.SCOPES)}.")
+        bits = 0
+        for n in names:
+            bits |= abi.SCOPES[n]
+        per = _eth(signer_policy, args.get("per_tx"), "the key's per-operation budget")
+        day = _eth(signer_policy, args.get("daily"), "the key's daily budget")
+        if per > day:
+            raise EngineError("refused", "The per-operation budget cannot be above the daily budget.")
+        days = args.get("days")
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= MAX_SESSION_DAYS:
+            raise EngineError("refused", f"A scoped key lasts 1 to {MAX_SESSION_DAYS} whole days.")
+        expiry = int(time.time()) + days * 86400
+        tx["data"] = abi.encode_call("setScopedKey", key, bits, expiry, per, day)
+        return "Set scoped key", [
+            f"Key {key} may only: {', '.join(names)}.",
+            f"At most {eth(per)} per operation and {eth(day)} per day, on top of every wallet-wide limit.",
+            f"Valid until {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(expiry))}. You, the guardian or the key itself can revoke it at once."], tx
+    if action == "revoke_scoped_key":
+        key = _addr(args.get("address"), "the scoped key")
+        tx["data"] = abi.encode_call("revokeScopedKey", key)
+        return "Revoke scoped key", [f"Key {key} can no longer do anything from this wallet."], tx
+    if action == "rolling_limit":
+        on = args.get("on")
+        if not isinstance(on, bool):
+            raise EngineError("bad_request", "on must be true or false")
+        tx["data"] = abi.encode_call("setRollingLimit", on)
+        return ("Rolling daily limit on" if on else "Daily limit by calendar day"), [
+            "The daily ETH limit covers the last 24 hours (counted in whole hours) instead of resetting at 00:00 UTC."
+            if on else "The daily ETH limit resets at 00:00 UTC again; what was spent in the last 24 hours counts as spent today.",
+            "Takes effect immediately." if on else "Waits for the timelock when one is set."], tx
+    limit = _eth(signer_policy, args.get("limit", "0"), "the aggregate ceiling", allow_zero=True)
+    tx["data"] = abi.encode_call("setAggregateLimit", limit)
+    return "Set aggregate ceiling", [
+        f"Payments, ETH swapped or supplied, and private-vault notes together: at most {eth(limit)} in 24 hours."
+        if limit else "Remove the aggregate ceiling (each limit still applies on its own).",
+        "Lowering takes effect immediately; raising or removing it waits for the timelock when one is set."], tx
 
 
 def _check_multicall(rpc, info: dict, owner, wallet, abi) -> None:

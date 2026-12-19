@@ -65,7 +65,7 @@ class Owner:
     def __init__(self, rpc, key=OWNER_KEY):
         self.rpc, self.acct = rpc, Account.from_key(key)
 
-    def send(self, to, data="0x", value=0, gas=5_000_000):
+    def send(self, to, data="0x", value=0, gas=8_000_000):   # PolicyWallet with scoped keys: ~5.6M to deploy
         tx = {"type": 2, "chainId": 31337, "nonce": self.rpc.nonce(self.acct.address), "to": to, "value": value,
               "gas": gas, "maxFeePerGas": 10 ** 10, "maxPriorityFeePerGas": 10 ** 9, "data": data}
         if to is None:

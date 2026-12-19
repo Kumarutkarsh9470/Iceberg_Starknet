@@ -30,6 +30,21 @@ Three independent limits apply to every payment: the agent's Cedar rules, the si
 contract. Even with a stolen key and password, the contract still enforces the expiry, the allowlist and the
 daily limit.
 
+Contract options added in Phase 3 (roadmap 4.2 and 4.3; owner actions `scoped_key`, `revoke_scoped_key`,
+`rolling_limit`, `aggregate_limit` in `iceberg_engine/admin.py`, not yet buttons on the Admin page):
+
+- **Scoped keys** (`setScopedKey`): a key for some operations only (`pay`, `swap`, `wrap`, `lend`, `vault`), with its
+  own expiry and ETH budget, revocable at once by the owner, the guardian or the key itself. It is bound by every
+  wallet-wide rule as well; its budget can only narrow them. The session key keeps every scope, as before.
+- **Rolling daily limit** (`setRollingLimit`): off by default (the ETH daily limit resets at 00:00 UTC). On, it covers
+  the last 24 hours in whole hours. Switching on is instant; switching off waits for the timelock.
+- **Aggregate ceiling** (`setAggregateLimit`): one cap over the last 24 hours on payments, ETH swapped or supplied,
+  private-vault notes and subscriptions together (0 = none). Lowering is instant; raising or removing waits.
+- **Pending owner actions follow a raised delay**: a queued call runs at the later of its own eta and the time it
+  was queued plus the current delay (audit note g, now fixed).
+- Rolling mode costs about 50k more gas per key payment (25 hourly buckets are read). Deploying the wallet now
+  costs about 5.6M gas (it was about 4.9M).
+
 Who can be paid: the agent turns names into addresses with the active wallet's address book
 (`<profile folder>/contacts.json`, edited by that session in its Wallet tab; a wallet without one uses the shared sample book
 `fixtures/dummydata/contacts.json` until its first edit copies it),

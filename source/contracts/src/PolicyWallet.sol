@@ -4,7 +4,8 @@ pragma solidity 0.8.24;
 // TUNABLE PARAMETERS
 // The tunables are the `constant`s inside the contract (they are part of the deployed bytecode):
 //   MAX_DELAY, SLOW_FACTOR (owner timelock); MAX_ACTIVE_MANDATES, MAX_PAYMENTS, MAX_PERIOD, MIN_PERIOD,
-//   COOLING_OFF (subscriptions); MIN_HEALTH_FLOOR (lowest health-factor floor the owner may set, 1.0).
+//   COOLING_OFF (subscriptions); MIN_HEALTH_FLOOR (lowest health-factor floor the owner may set, 1.0);
+//   WINDOW_BUCKETS (rolling-limit buckets of one hour: a spend stays counted for at least 24 h).
 //   Tokens, token limits, the swap router, swap pairs, the lending pool and its health-factor floor are set by the owner.
 
 /// The private vault (see the private-vault project): fixed-size notes, deposit(commitment, ciphertext).
@@ -114,6 +115,27 @@ contract PolicyWallet {
         uint128 dailyLimit; // max wei per UTC day
     }
 
+    /// A key for some operations only (roadmap 4.3), with its own expiry, revocation and ETH budget. It is bound
+    /// by every wallet-wide rule as well (recipients, the session's ETH limits, token limits, the vault limit, the
+    /// aggregate ceiling, the health-factor floor): its budget can only narrow them. Revoking the session revokes
+    /// its limits, so scoped keys can then move no ETH either.
+    struct ScopedKey {
+        uint8 scopes;      // SCOPE_* bits; 0 = not a scoped key
+        uint64 expiry;
+        uint64 day;        // UTC day of `spent`
+        uint128 perTx;     // max wei per operation (ETH value: sends, ETH swapped / supplied, vault notes)
+        uint128 daily;     // max wei per UTC day
+        uint128 spent;
+    }
+
+    /// One hour of spending, for the rolling window: ETH by the session limits, and everything the aggregate
+    /// ceiling counts (ETH plus private-vault notes).
+    struct Bucket {
+        uint64 hour;
+        uint96 eth;
+        uint96 total;
+    }
+
     // ---------------------------------------------------------------- state
     address public owner;
     Session public session;
@@ -180,6 +202,29 @@ contract PolicyWallet {
     address public lendingWeth;        // the WETH reserve of that pool; ETH is wrapped into it to supply
     uint96 public constant MIN_HEALTH_FLOOR = 1e18;
 
+    // ---- scoped session keys (roadmap 4.3) ----
+    uint8 internal constant SCOPE_PAY = 1;    // execute (ETH) and transferToken, to allowlisted recipients
+    uint8 internal constant SCOPE_SWAP = 2;   // swap through the owner's router and pairs
+    uint8 internal constant SCOPE_WRAP = 4;   // wrap / unwrap
+    uint8 internal constant SCOPE_LEND = 8;   // supply / withdraw / borrow / repay on the owner's pool
+    uint8 internal constant SCOPE_VAULT = 16; // private-vault notes
+    mapping(address => ScopedKey) public scopedKeys;
+
+    // ---- rolling window and aggregate ceiling (roadmap 4.2) ----
+    // Every key spend is also counted in hourly buckets. rollingLimit false (default): the ETH daily limit resets
+    // at 00:00 UTC. rollingLimit true: it covers the last 24 hours, counted in whole hours (a spend leaves the
+    // window 24 to 25 hours later, never sooner). The aggregate ceiling always covers the last 24 hours. Token,
+    // vault and scoped-key budgets stay per UTC day.
+    bool public rollingLimit;
+    uint8 internal constant WINDOW_BUCKETS = 25;
+    Bucket[25] private buckets;
+    // aggregateDailyLimit: the most ETH value the session and scoped keys may move in 24 hours across sends, ETH
+    // swapped or supplied, and private-vault notes together (0 = no ceiling). Subscriptions count too.
+    uint128 public aggregateDailyLimit;
+    // When each queued call was queued: a delay raised later applies to it as well (stricter rules reach pending
+    // privileged operations), so it runs at the later of its eta and queuedAt + the current delay.
+    mapping(uint256 => uint64) public queuedAt;
+
     // ---------------------------------------------------------------- events (on-chain audit trail)
     event Deposited(address indexed from, uint256 value);
     event Executed(address indexed by, address indexed to, uint256 value, bool viaSession);
@@ -211,6 +256,10 @@ contract PolicyWallet {
     event Lent(address indexed by, uint8 indexed action, address indexed asset, uint256 amount, bool viaSession);
     event LendingPoolSet(address indexed pool, address indexed weth);
     event MinHealthFactorSet(uint96 minHealthFactor);
+    event ScopedKeySet(address indexed key, uint8 scopes, uint64 expiry, uint128 perTx, uint128 daily);
+    event ScopedKeyRevoked(address indexed key, address indexed by);
+    event RollingLimitSet(bool rolling);
+    event AggregateLimitSet(uint128 limit);
 
     // ---------------------------------------------------------------- errors
     error NotOwner();
@@ -254,6 +303,7 @@ contract PolicyWallet {
     error WrapDisabled();
     error LendingDisabled();
     error HealthFactorTooLow(uint256 healthFactor, uint256 floor);
+    error AggregateLimitExceeded(uint256 wouldSpend, uint256 limit);
 
     // ---------------------------------------------------------------- modifiers
     modifier onlyOwner() {
@@ -376,12 +426,11 @@ contract PolicyWallet {
             // The owner can move any amount, but only through the timelock once it is on.
             _ownerTimelocked();
             viaSession = false;
-        } else if (msg.sender == session.key && session.key != address(0)) {
-            if (paused) revert WalletPaused();
-            viaSession = true;
-            _checkAndRecordSessionSpend(to, value);
         } else {
-            revert NotAuthorized();
+            viaSession = true;
+            _keyFor(SCOPE_PAY);
+            _checkRecipientAndRecordSpend(to, value);
+            _scopedSpend(value);
         }
 
         // State is updated before the external call (checks-effects-interactions).
@@ -390,10 +439,30 @@ contract PolicyWallet {
         emit Executed(msg.sender, to, value, viaSession);
     }
 
-    function _checkAndRecordSessionSpend(address to, uint256 value) internal {
-        Session memory s = session;
-        if (block.timestamp >= s.expiry) revert SessionExpired();
-        _checkRecipientAndRecordSpend(to, value);
+    /// The caller is the session key (every scope) or a scoped key holding `scope`; then: not paused, not expired.
+    function _keyFor(uint8 scope) internal view {
+        uint64 expiry;
+        if (msg.sender == session.key && session.key != address(0)) {
+            expiry = session.expiry;
+        } else {
+            ScopedKey storage k = scopedKeys[msg.sender];
+            if (k.scopes & scope == 0) revert NotAuthorized();
+            expiry = k.expiry;
+        }
+        if (paused) revert WalletPaused();
+        if (block.timestamp >= expiry) revert SessionExpired();
+    }
+
+    /// A scoped key's own ETH-value budget (nothing for the session key or the owner).
+    function _scopedSpend(uint256 value) internal {
+        ScopedKey storage k = scopedKeys[msg.sender];
+        if (k.scopes == 0 || msg.sender == session.key) return;
+        if (value > k.perTx) revert PerTxLimitExceeded(value, k.perTx);
+        uint64 today = uint64(block.timestamp / 1 days);
+        uint256 wouldSpend = (today == k.day ? k.spent : 0) + value;
+        if (wouldSpend > k.daily) revert DailyLimitExceeded(wouldSpend, k.daily);
+        k.day = today;
+        k.spent = uint128(wouldSpend);
     }
 
     /// Recipient allowlist, per-transaction limit and daily limit, WITHOUT the session expiry.
@@ -409,27 +478,53 @@ contract PolicyWallet {
         Session memory s = session;
         if (value > s.perTxLimit) revert PerTxLimitExceeded(value, s.perTxLimit);
 
-        uint64 today = uint64(block.timestamp / 1 days);
-        uint256 spent = today == spendDay ? spentToday : 0;
-        uint256 wouldSpend = spent + value;
+        uint256 wouldSpend;
+        if (rollingLimit) {
+            (wouldSpend,) = _window();
+            wouldSpend += value;
+        } else {
+            uint64 today = uint64(block.timestamp / 1 days);
+            wouldSpend = (today == spendDay ? spentToday : 0) + value;
+            spendDay = today;
+            spentToday = uint128(wouldSpend); // safe once checked below: wouldSpend <= dailyLimit (uint128)
+        }
         if (wouldSpend > s.dailyLimit) revert DailyLimitExceeded(wouldSpend, s.dailyLimit);
+        _recordAggregate(value, true);
+    }
 
-        spendDay = today;
-        spentToday = uint128(wouldSpend); // safe: wouldSpend <= dailyLimit (uint128)
+    /// Count `value` in this hour's bucket (`eth`: for the ETH limits too) and against the aggregate ceiling.
+    function _recordAggregate(uint256 value, bool eth) internal {
+        uint128 lim = aggregateDailyLimit;
+        if (lim != 0) {
+            (, uint256 total) = _window();
+            if (total + value > lim) revert AggregateLimitExceeded(total + value, lim);
+        }
+        uint64 hour = uint64(block.timestamp / 1 hours);
+        Bucket storage b = buckets[hour % WINDOW_BUCKETS];
+        if (b.hour != hour) { b.hour = hour; b.eth = 0; b.total = 0; }
+        if (eth) b.eth += uint96(value);
+        b.total += uint96(value);
+    }
+
+    /// The rolling window's sums: buckets of this hour and the 24 before it.
+    function _window() internal view returns (uint256 eth, uint256 total) {
+        uint64 hour = uint64(block.timestamp / 1 hours);
+        for (uint256 i; i < WINDOW_BUCKETS; ++i) {
+            Bucket memory b = buckets[i];
+            if (b.hour + 24 >= hour && b.hour <= hour) { eth += b.eth; total += b.total; }
+        }
     }
 
     // ---------------------------------------------------------------- tokens and swaps
 
     /// Who may move value: the owner (timelocked once the timelock is on, no limits) or the session key
     /// (not paused, not expired; the caller then applies the limits). Returns true for the session key.
-    function _spender() internal view returns (bool viaSession) {
+    function _spender(uint8 scope) internal view returns (bool viaSession) {
         if (msg.sender == owner || msg.sender == address(this)) {
             _ownerTimelocked();
             return false;
         }
-        if (msg.sender != session.key || session.key == address(0)) revert NotAuthorized();
-        if (paused) revert WalletPaused();
-        if (block.timestamp >= session.expiry) revert SessionExpired();
+        _keyFor(scope);
         return true;
     }
 
@@ -449,7 +544,7 @@ contract PolicyWallet {
     function transferToken(address token, address to, uint256 amount) external nonReentrant {
         if (token == address(0) || to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroValue();
-        bool viaSession = _spender();
+        bool viaSession = _spender(SCOPE_PAY);
         if (viaSession) {
             if (!isAllowedRecipient[to]) revert RecipientNotAllowed(to);
             _recordTokenSpend(token, amount);
@@ -478,9 +573,9 @@ contract PolicyWallet {
         uint24 fee = pairFee[_pairKey(inT, outT)];
         if (fee == 0) revert PairNotAllowed(inT, outT);
 
-        bool viaSession = _spender();
+        bool viaSession = _spender(SCOPE_SWAP);
         if (viaSession) {
-            if (tokenIn == address(0)) _recordEthSpend(amountIn);
+            if (tokenIn == address(0)) { _recordEthSpend(amountIn); _scopedSpend(amountIn); }
             else _recordTokenSpend(tokenIn, amountIn);
         }
 
@@ -505,7 +600,7 @@ contract PolicyWallet {
         address w = weth;
         if (w == address(0)) revert WrapDisabled();
         if (amount == 0) revert ZeroValue();
-        bool viaSession = _spender();
+        bool viaSession = _spender(SCOPE_WRAP);
         IWETH(w).deposit{value: amount}();
         emit Wrapped(msg.sender, amount, viaSession);
     }
@@ -516,7 +611,7 @@ contract PolicyWallet {
         address w = weth;
         if (w == address(0)) revert WrapDisabled();
         if (amount == 0) revert ZeroValue();
-        bool viaSession = _spender();
+        bool viaSession = _spender(SCOPE_WRAP);
         IWETH(w).withdraw(amount);
         emit Unwrapped(msg.sender, amount, viaSession);
     }
@@ -556,9 +651,9 @@ contract PolicyWallet {
         if (asset == address(0) && action > 1) revert ZeroAddress();   // ETH is collateral only here
         address t = asset == address(0) ? lendingWeth : asset;
 
-        bool viaSession = _spender();
+        bool viaSession = _spender(SCOPE_LEND);
         if (viaSession && action != 1 && action != 3) {   // supply, borrow
-            if (asset == address(0)) _recordEthSpend(amount);
+            if (asset == address(0)) { _recordEthSpend(amount); _scopedSpend(amount); }
             else _recordTokenSpend(asset, amount);
         }
 
@@ -623,7 +718,9 @@ contract PolicyWallet {
     function remainingToday() external view returns (uint256) {
         Session memory s = session;
         if (paused || s.key == address(0) || block.timestamp >= s.expiry) return 0;
-        uint256 spent = uint64(block.timestamp / 1 days) == spendDay ? spentToday : 0;
+        uint256 spent;
+        if (rollingLimit) (spent,) = _window();
+        else spent = uint64(block.timestamp / 1 days) == spendDay ? spentToday : 0;
         return spent >= s.dailyLimit ? 0 : s.dailyLimit - spent;
     }
 
@@ -642,18 +739,17 @@ contract PolicyWallet {
         if (msg.sender == owner || msg.sender == address(this)) {
             _ownerTimelocked();
             viaSession = false;
-        } else if (msg.sender == session.key && session.key != address(0)) {
-            if (paused) revert WalletPaused();
+        } else {
             viaSession = true;
-            if (block.timestamp >= session.expiry) revert SessionExpired();
+            _keyFor(SCOPE_VAULT);
+            _scopedSpend(value);
+            _recordAggregate(value, false);
             uint64 today = uint64(block.timestamp / 1 days);
             uint256 spent = today == vaultSpendDay ? vaultSpentToday : 0;
             uint256 wouldSpend = spent + value;
             if (wouldSpend > vaultDailyLimit) revert VaultDailyLimitExceeded(wouldSpend, vaultDailyLimit);
             vaultSpendDay = today;
             vaultSpentToday = uint128(wouldSpend);
-        } else {
-            revert NotAuthorized();
         }
 
         IPrivateVault(vault).deposit{value: value}(commitment, ciphertext);
@@ -784,6 +880,7 @@ contract PolicyWallet {
         uint64 eta = uint64(block.timestamp) + (slow ? delay * SLOW_FACTOR : delay);
         id = queued.length;
         queued.push(QueuedCall(keccak256(data), eta, slow, false, false));
+        queuedAt[id] = uint64(block.timestamp);
         emit CallQueued(id, data, eta, slow);
     }
 
@@ -793,7 +890,9 @@ contract PolicyWallet {
         QueuedCall storage q = queued[id];
         if (q.executed || q.cancelled) revert AlreadyDone();
         if (keccak256(data) != q.dataHash) revert DataMismatch();
-        if (block.timestamp < q.eta) revert NotReady(q.eta);
+        uint64 eta = queuedAt[id] + (q.slow ? delay * SLOW_FACTOR : delay);
+        if (eta < q.eta) eta = q.eta;
+        if (block.timestamp < eta) revert NotReady(eta);
         q.executed = true; // effects before the call
         (bool ok, bytes memory ret) = address(this).call(data);
         if (!ok) assembly { revert(add(ret, 32), mload(ret)) } // bubble up the real error
@@ -871,7 +970,8 @@ contract PolicyWallet {
 
     function _setSession(address key, uint64 expiry, uint128 perTxLimit, uint128 dailyLimit) internal {
         if (key == address(0)) revert ZeroAddress();
-        if (key == owner) revert NotAuthorized(); // the owner key must not double as a session key
+        // the owner key must not double as a session key, nor a scoped key as the all-scope one
+        if (key == owner || scopedKeys[key].scopes != 0) revert NotAuthorized();
         session = Session(key, expiry, perTxLimit, dailyLimit);
         emit SessionSet(key, expiry, perTxLimit, dailyLimit);
     }
@@ -882,6 +982,54 @@ contract PolicyWallet {
         address old = session.key;
         delete session;
         emit SessionRevoked(old, msg.sender);
+    }
+
+    /// @notice Install or replace a scoped key (SCOPE_* bits), with its expiry and ETH budget. Timelocked: it adds
+    ///         power. It is never the owner or the session key.
+    function setScopedKey(address key, uint8 scopes, uint64 expiry, uint128 perTx, uint128 daily) external {
+        _ownerTimelocked();
+        if (key == address(0)) revert ZeroAddress();
+        if (key == owner || key == session.key) revert NotAuthorized();
+        if (scopes == 0 || scopes >= 32 || perTx == 0 || perTx > daily) revert BadSetup();
+        ScopedKey storage k = scopedKeys[key];
+        k.scopes = scopes;
+        k.expiry = expiry;
+        k.perTx = perTx;
+        k.daily = daily;
+        emit ScopedKeySet(key, scopes, expiry, perTx, daily);
+    }
+
+    /// @notice Revoke a scoped key: instant, by the owner, the guardian or the key itself.
+    function revokeScopedKey(address key) external {
+        if (msg.sender != owner && msg.sender != address(this) && msg.sender != key
+            && (msg.sender != guardian || guardian == address(0))) revert NotAuthorized();
+        delete scopedKeys[key];
+        emit ScopedKeyRevoked(key, msg.sender);
+    }
+
+    /// @notice Rolling 24-hour ETH limit on (instant: stricter) or back to UTC days (timelocked). The buckets
+    ///         always count, so switching on covers the last 24 hours at once; switching off counts what is in the
+    ///         window as spent today. Neither switch frees any spending.
+    function setRollingLimit(bool rolling) external {
+        if (rolling) {
+            _ownerOrSelf();
+        } else {
+            _ownerTimelocked();
+            (uint256 eth,) = _window();
+            spendDay = uint64(block.timestamp / 1 days);
+            spentToday = uint128(eth);
+        }
+        rollingLimit = rolling;
+        emit RollingLimitSet(rolling);
+    }
+
+    /// @notice The aggregate ceiling. Lowering it is instant; raising it or removing it (0) is timelocked.
+    function setAggregateLimit(uint128 limit) external {
+        uint128 old = aggregateDailyLimit;
+        if (limit != 0 && (old == 0 || limit <= old)) _ownerOrSelf();
+        else _ownerTimelocked();
+        aggregateDailyLimit = limit;
+        emit AggregateLimitSet(limit);
     }
 
     function setRecipient(address recipient, bool allowed) external {
@@ -989,7 +1137,7 @@ contract PolicyWallet {
     function transferOwnership(address newOwner) external {
         _ownerTimelocked();
         if (newOwner == address(0)) revert ZeroAddress();
-        if (newOwner == session.key) revert NotAuthorized();
+        if (newOwner == session.key || scopedKeys[newOwner].scopes != 0) revert NotAuthorized();
         emit OwnershipTransferred(owner, newOwner);
         owner = newOwner;
     }
