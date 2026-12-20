@@ -667,7 +667,9 @@ pub struct Session {
 
 /// Whether a read that did not come back over Tor must stop instead of going to the direct SNAP peers: in strict
 /// privacy, every peer read about an address. Proof endpoints go through egress, which never falls back to direct
-/// in strict mode; `fresh` reads are the integrity audit, whose subjects are taken from public block data.
+/// in strict mode. `fresh` sessions have one user, the audit of BAL candidates (addresses recent blocks wrote,
+/// minus the watched ones), which runs inside `net::with_public_subject`; the audits of held rows and regions do not
+/// use sessions, and in strict privacy they are not run (bal.rs audit_once) and the direct client refuses them.
 fn strict_refuses_direct(strict: bool, endpoints: bool, fresh: bool, has_snap_peers: bool) -> bool {
     strict && !endpoints && !fresh && has_snap_peers
 }
@@ -775,9 +777,11 @@ impl Session {
             }
         }
         // Strict privacy: the block above is the only way an address read reaches SNAP peers over Tor. A read with no
-        // wallet that may lease Tor SNAP sessions (the strict_watch readiness worker, background work keyed by an
-        // address) or with no Tor SNAP transport would otherwise fall through to the direct peers below and name the
-        // address from this IP (found live on Sepolia, 2026-12-20: 21 direct SNAP proofs in a strict run).
+        // wallet that may lease Tor SNAP sessions (background work keyed by an address, such as baselines no wallet
+        // claims) or with no Tor SNAP transport would otherwise fall through to the direct peers below and name the
+        // address from this IP (live Sepolia, 2026-12-20: the readiness worker, then unleased, made 21 direct SNAP
+        // proofs in a strict run). The direct SNAP client refuses such requests too (Snap::strict_refusal); this
+        // check gives the clearer error.
         if strict_refuses_direct(crate::net::strict_privacy(), self.endpoints, self.fresh, self.rpc.snap.is_some()) {
             anyhow::bail!("no Tor SNAP session may carry this read; {}", crate::net::STRICT_PRIVACY_REFUSED);
         }

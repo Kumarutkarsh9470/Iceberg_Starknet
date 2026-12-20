@@ -511,6 +511,8 @@ struct Counters {
     shared: u64,
     cache_hits: u64,
     no_peers: u64,
+    /// Requests not sent: strict privacy, and the subject was not public chain data.
+    strict_refused: u64,
     first_usable_s: Option<f64>,
     /// Masked account reads that ended with an exact-key request.
     exact_after_buckets: u64,
@@ -544,6 +546,12 @@ pub struct Snap {
     default_hedge: Duration,
     /// Account reads name a range around the account, not its key.
     masked: bool,
+    /// This client reaches peers directly (not over Tor): in strict privacy it
+    /// sends only requests made inside `net::with_public_subject`.
+    strict_guarded: bool,
+    /// Tests: strict privacy is a process-wide setting made once, so a test turns it on for one client here.
+    #[cfg(test)]
+    force_strict: bool,
     bucket_bits: std::sync::atomic::AtomicU32,
 }
 
@@ -565,7 +573,9 @@ impl Snap {
             inflight_accounts: Default::default(), inflight_codes: Default::default(),
             counters: Default::default(), probe_depths: Default::default(), sessions: Default::default(),
             started: Instant::now(), unanswered: Default::default(), paused_until: Default::default(),
-            timeout: TIMEOUT, default_hedge: DEFAULT_HEDGE, masked: false,
+            timeout: TIMEOUT, default_hedge: DEFAULT_HEDGE, masked: false, strict_guarded: false,
+            #[cfg(test)]
+            force_strict: false,
             bucket_bits: std::sync::atomic::AtomicU32::new(INITIAL_BUCKET_BITS),
         }
     }
@@ -576,6 +586,30 @@ impl Snap {
     pub fn masking_accounts(mut self) -> Self {
         self.masked = true;
         self
+    }
+
+    /// Marks the client that reaches peers directly from this IP (main.rs builds
+    /// it; the Tor SNAP client is a separate instance and is never guarded).
+    pub fn strict_guarded(mut self) -> Self {
+        self.strict_guarded = true;
+        self
+    }
+
+    /// The refusal for a request this client must not send now: strict privacy
+    /// is on, this client is direct, and the caller is not reading public chain
+    /// data. Every SNAP request names an account, a storage trie or a code hash,
+    /// so a direct one would tie that subject to this IP (live Sepolia,
+    /// 2026-12-20). Counted as `strict_refused`; no peer is charged for it.
+    fn strict_refusal(&self) -> Option<Failure> {
+        #[cfg(test)]
+        let strict = self.force_strict || crate::net::strict_privacy();
+        #[cfg(not(test))]
+        let strict = crate::net::strict_privacy();
+        if !self.strict_guarded || !strict || crate::net::public_subject() {
+            return None;
+        }
+        self.counters.lock().unwrap().strict_refused += 1;
+        Some(Failure::Transport(format!("direct SNAP request not sent; {}", crate::net::STRICT_PRIVACY_REFUSED)))
     }
 
     /// Request time and first hedge for peers reached over Tor.
@@ -632,7 +666,7 @@ impl Snap {
             "excluded_for_invalid_proofs": peers.values().filter(|s| s.excluded_until.is_some_and(|u| u > now)).count(),
             "requests": c.requests, "verified": c.all.verified, "invalid": c.all.invalid,
             "unavailable": c.all.unavailable, "timeouts": c.all.timeouts, "transport_failures": c.all.transport,
-            "no_usable_peers": c.no_peers, "response_bytes": c.bytes, "hedges": c.hedges,
+            "no_usable_peers": c.no_peers, "strict_refused": c.strict_refused, "response_bytes": c.bytes, "hedges": c.hedges,
             "shared_in_flight": c.shared, "account_cache_hits": c.cache_hits,
             "masked_account_reads": self.masked, "account_bucket_bits": self.bucket_bits.load(Ordering::Relaxed),
             "exact_after_buckets": c.exact_after_buckets,
@@ -723,6 +757,10 @@ impl Snap {
     /// One request to one peer, bounded by TIMEOUT once it is sent.
     async fn exchange(&self, peer: PeerId, mut request: SnapProtocolMessage, _peer_permit: OwnedSemaphorePermit)
         -> Result<SnapProtocolMessage, Failure> {
+        // Callers check first (acquire, probe_once); this keeps any new caller strict too.
+        if let Some(refused) = self.strict_refusal() {
+            return Err(refused);
+        }
         let _permit = self.permits.clone().acquire_owned().await.map_err(|_| Failure::Transport("SNAP stopped".into()))?;
         request.set_request_id(self.ids.fetch_add(1, Ordering::Relaxed));
         let expected = request.message_id().response();
@@ -819,6 +857,10 @@ impl Snap {
     /// The first answer that verifies wins.
     async fn acquire<T: Send + 'static>(self: &Arc<Self>, request: SnapProtocolMessage,
         verify: impl Fn(SnapProtocolMessage) -> Result<T, Failure> + Send + Sync + 'static) -> Result<T, Failure> {
+        // Before any peer is chosen, so a refusal never counts against a peer.
+        if let Some(refused) = self.strict_refusal() {
+            return Err(refused);
+        }
         let order = self.scores.order(self.peers());
         if order.is_empty() {
             self.counters.lock().unwrap().no_peers += 1;
@@ -1184,6 +1226,9 @@ impl Snap {
     /// depth. Used only by availability probes.
     async fn probe_once<T: Send + 'static>(self: &Arc<Self>, peer: PeerId, depth: u64, request: SnapProtocolMessage,
         verify: impl FnOnce(SnapProtocolMessage) -> Result<T, Failure> + Send + 'static) -> (Result<T, Failure>, Duration) {
+        if let Some(refused) = self.strict_refusal() {
+            return (Err(refused), Duration::ZERO);
+        }
         let started = Instant::now();
         let result = match tokio::time::timeout(TIMEOUT, self.peer_permits(peer).acquire_owned()).await {
             Ok(Ok(permit)) => match self.exchange(peer, request, permit).await {
@@ -1542,6 +1587,50 @@ pub mod tests {
         // Without a peer there is nobody to ask.
         let (snap, _) = snap_with(vec![], Arc::new(|_, _| (Duration::ZERO, Err(Failure::Timeout))));
         assert!(!snap.responsive());
+    }
+
+    /// A client like main.rs's direct one (`guarded`) or like the Tor one, with strict privacy on.
+    fn strict_snap(guarded: bool, behaviour: Behaviour) -> (Arc<Snap>, Arc<MockTransport>) {
+        let transport = Arc::new(MockTransport { peers: vec![(peer(1), 2), (peer(2), 2)], behaviour,
+            log: Default::default(), forgotten: Default::default() });
+        let path = std::env::temp_dir().join(format!("snap-scores-{}.json", rand::random::<u64>()));
+        let mut snap = Snap::new(transport.clone(), &path);
+        if guarded { snap = snap.strict_guarded(); }
+        snap.force_strict = true;
+        (Arc::new(snap), transport)
+    }
+
+    #[tokio::test]
+    async fn strict_privacy_sends_nothing_from_the_direct_client_except_public_subjects() {
+        let server = Arc::new(Server::new(TOKEN, slots(2), 9));
+        let honest = server.clone();
+        let behaviour: Behaviour = Arc::new(move |_, request| (Duration::ZERO, honest.answer(request, 64)));
+        let (snap, transport) = strict_snap(true, behaviour.clone());
+        let block = server.block;
+
+        let error = snap.fresh_account(TOKEN, block).await.unwrap_err();
+        assert!(error.to_string().contains(crate::net::STRICT_PRIVACY_REFUSED), "{error}");
+        assert!(snap.storage(TOKEN, U256::from(1), block).await.is_err());
+        assert!(snap.account_proof(TOKEN, block).await.is_err(), "eth_getProof");
+        assert!(snap.complete_storage_at(server.key, server.account.storage_root, block, 16).await.is_err(), "coverage, region audits");
+        let probe = snap.probe_peers(vec![(TOKEN, U256::from(1))], vec![(0, block)]).await;
+        assert!(probe.to_string().contains("strict privacy"), "{probe}");
+        assert!(transport.log.lock().unwrap().is_empty(), "no request reached a peer");
+        assert!(snap.status()["strict_refused"].as_u64().unwrap() >= 5);
+        assert_eq!(snap.peers().len(), 2, "a refusal is not charged to any peer");
+        assert!(snap.scores.stats(peer(1)).is_none_or(|s| s.failures == 0));
+
+        // The integrity audit of BAL candidates: subjects from public chain data.
+        let found = crate::net::with_public_subject(snap.fresh_account(TOKEN, block)).await.unwrap();
+        assert_eq!(found, server.account);
+        assert!(!transport.log.lock().unwrap().is_empty());
+        assert!(!crate::net::public_subject(), "the scope ends with its future");
+
+        // The Tor SNAP client is a separate, unguarded instance: its requests go out.
+        let (tor, tor_transport) = strict_snap(false, behaviour);
+        assert_eq!(tor.fresh_account(TOKEN, block).await.unwrap(), server.account);
+        assert!(!tor_transport.log.lock().unwrap().is_empty());
+        assert_eq!(tor.status()["strict_refused"], 0);
     }
 
     pub fn snap_with(peers: Vec<(PeerId, u8)>, behaviour: Behaviour) -> (Arc<Snap>, Arc<MockTransport>) {

@@ -2372,6 +2372,8 @@ struct Coverage {
     too_large: AtomicU64,
     failed: AtomicU64,
     skipped: AtomicU64,
+    /// Jobs dropped in strict privacy: complete storage would come from direct SNAP peers.
+    skipped_strict: AtomicU64,
     pivot_moves: AtomicU64,
     recent: Mutex<VecDeque<Value>>,
 }
@@ -3069,6 +3071,8 @@ impl BalSync {
     /// Probe only roots whose headers connect to the authenticated beacon head.
     /// Caller-supplied roots are never promoted to trusted commitments.
     pub async fn snap_probe(&self, address: Address, slot: U256, depth: u64) -> anyhow::Result<Value> {
+        // Operator diagnostics that ask direct SNAP peers about the given addresses.
+        anyhow::ensure!(!crate::net::strict_privacy(), "{}", crate::net::STRICT_PRIVACY_REFUSED);
         anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "SNAP probe needs a beacon-authenticated head");
         anyhow::ensure!(depth <= 127, "probe depth exceeds 127");
         let target = self.head_target().await?;
@@ -3916,6 +3920,11 @@ impl BalSync {
                 self.coverage.skipped.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
+            // GetStorageRanges names the contract; only direct SNAP peers could answer it.
+            if crate::net::strict_privacy() {
+                self.coverage.skipped_strict.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let Some(published) = self.view.fresh() else { continue };
             if published.snapshot.is_complete(account_key(job.address)).await.unwrap_or(false) {
                 continue;
@@ -4005,6 +4014,11 @@ impl BalSync {
     /// storage), verified offline before it is stored. Evidence anchored
     /// longer ago than `MAX_ANCHOR_AGE` is dropped.
     pub async fn renew_evidence(&self) -> anyhow::Result<Value> {
+        // Its targets are the watched addresses (the wallet, its session key) and preloaded contracts, and only
+        // direct SNAP peers answer them: nothing is renewed in strict privacy.
+        if crate::net::strict_privacy() {
+            return Ok(json!({"skipped": crate::net::STRICT_PRIVACY_REFUSED, "stored": 0, "failed": []}));
+        }
         anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "evidence renewal needs a beacon-authenticated head");
         let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("SNAP disabled"))?.clone();
         let finalized = self.final_head().await.ok_or_else(|| anyhow::anyhow!("no authenticated finalized block yet"))?;
@@ -4079,6 +4093,10 @@ impl BalSync {
                 continue;
             }
             match self.renew_evidence().await {
+                Ok(report) if report.get("skipped").is_some() => {
+                    tracing::info!(reason = %report["skipped"], "Evidence renewal skipped");
+                    last = Some(finalized.number);
+                }
                 Ok(report) => {
                     tracing::info!(anchor = finalized.number, stored = %report["stored"], failed = report["failed"].as_array().map_or(0, Vec::len), "Evidence renewed");
                     last = Some(finalized.number);
@@ -4191,6 +4209,8 @@ impl BalSync {
     }
 
     pub async fn snap_peer_probe(&self, targets: Vec<(Address, U256)>) -> anyhow::Result<Value> {
+        // Operator diagnostics that ask direct SNAP peers about the given addresses.
+        anyhow::ensure!(!crate::net::strict_privacy(), "{}", crate::net::STRICT_PRIVACY_REFUSED);
         anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "SNAP probe needs a beacon-authenticated head");
         anyhow::ensure!(!targets.is_empty() && targets.len() <= 4, "between 1 and 4 probe targets");
         let snap = self.view.proofs.snap().ok_or_else(|| anyhow::anyhow!("SNAP disabled"))?.clone();
@@ -4215,6 +4235,8 @@ impl BalSync {
     /// observations next to it. Nothing is cached or published.
     pub async fn evidence_probe(&self, targets: Vec<(Address, Vec<U256>)>, depths: Vec<u64>) -> anyhow::Result<Value> {
         use crate::evidence::{conformance::VectorFile, probe::Block};
+        // Operator diagnostics that ask direct SNAP peers about the given addresses.
+        anyhow::ensure!(!crate::net::strict_privacy(), "{}", crate::net::STRICT_PRIVACY_REFUSED);
         anyhow::ensure!(matches!(self.head_source, HeadSource::Beacon(_)), "the evidence probe needs a beacon-authenticated head");
         anyhow::ensure!(!targets.is_empty() && targets.len() <= 4, "between 1 and 4 probe targets");
         anyhow::ensure!(targets.iter().all(|(_, slots)| slots.len() <= 4), "at most 4 slots per target");
@@ -4330,6 +4352,7 @@ impl BalSync {
                 "configured": self.coverage.preload.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
                 "acquired": count(&self.coverage.acquired), "too_large": count(&self.coverage.too_large),
                 "failed": count(&self.coverage.failed), "skipped_recent": count(&self.coverage.skipped),
+                "skipped_strict_privacy": count(&self.coverage.skipped_strict),
                 "pivot_moves": count(&self.coverage.pivot_moves),
                 "recent": self.coverage.recent.lock().unwrap().iter().cloned().collect::<Vec<_>>()},
             "eth71_peers": self.bal_peers().len(),
@@ -4939,7 +4962,9 @@ impl BalSync {
             return Ok(());
         }
         let round = self.audits.rounds.fetch_add(1, Ordering::Relaxed);
-        let kind = if self.view.proofs.snap().is_none() { 0 } else { round % 4 };
+        // Held rows and regions include what wallet reads stored, and only direct SNAP peers answer the audit:
+        // in strict privacy only BAL candidates (addresses written by recent blocks) are audited.
+        let kind = if self.view.proofs.snap().is_none() || crate::net::strict_privacy() { 0 } else { round % 4 };
         let audited = match kind {
             1 => self.audit_held_account().await?,
             2 => self.audit_held_slot().await?,
@@ -5097,13 +5122,16 @@ impl BalSync {
             // One proof request: a storage proof carries the account too.
             let session = self.view.proofs.audit_session();
             let subject = format!("address {address}");
+            // The candidates are addresses recent blocks wrote, minus the watched ones: public chain data, the only
+            // subjects the direct SNAP client still asks about in strict privacy.
             let proven = match slot {
                 Some((slot, local)) => {
-                    let (proven_account, proven) = session.storage(address, slot, &block).await?;
+                    let (proven_account, proven) =
+                        crate::net::with_public_subject(session.storage(address, slot, &block)).await?;
                     self.audit_result(&subject, "slot", local == proven, format!("slot {slot}: {local} vs proven {proven}"), &block);
                     proven_account
                 }
-                None => session.account(address, &block).await?,
+                None => crate::net::with_public_subject(session.account(address, &block)).await?,
             };
             if let Some(local) = account {
                 let truth = Account {

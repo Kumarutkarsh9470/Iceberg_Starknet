@@ -31,9 +31,28 @@ Set `privacy_mode` in the profile, or pass `--privacy-mode`.
 
 In every mode, the main node's own Ethereum peer traffic is direct: blocks, block access lists and transaction gossip
 that names no wallet. In `strict`, background baselines of addresses that no wallet claims also go unanswered
-rather than going direct. The enforcement lives in the networking code (`net::strict_privacy`, `Egress`) and in the
-two places that used to fall back to direct: the Tor SNAP read path in `proof_rpc.rs` and both broadcast paths in
-`rpc.rs`. Tests: `config::tests::privacy_modes_set_tor_and_strict_fails_closed`.
+rather than going direct.
+
+`strict` turns off everything that only direct SNAP peers could answer, because each such request names an account,
+a contract's storage or a code hash from this IP:
+
+- evidence renewal (`renewEvidence` reports `skipped`; its targets are the watched addresses and preloaded contracts);
+- complete-storage coverage, automatic and configured (`coverage.skipped_strict_privacy` in the status);
+- the integrity audit of held rows and regions (only the audit of BAL candidates runs: addresses that recent blocks
+  wrote, minus the watched ones);
+- `eth_getProof`, `crawler_preloadStorage`, and the SNAP and evidence probes (refused with the strict message).
+
+The direct SNAP client itself refuses every request outside the BAL-candidate audit (`Snap::strict_refusal`, counted
+as `strict_refused` in the SNAP status), so a path missed above fails closed too. The `strict_watch` readiness worker
+leases Tor SNAP sessions as the default wallet. Reads now depend on the Tor session pool: on Sepolia (2026-12-20) it
+held at most one session, and a wallet read needs more than the two kept for broadcasts, so strict reads can stay
+unanswered (`missing_coverage`) for long stretches.
+
+The enforcement lives in the networking code (`net::strict_privacy`, `Egress`), in the direct SNAP client
+(`snap.rs`), in the Tor SNAP read path in `proof_rpc.rs` and in both broadcast paths in `rpc.rs`. Tests:
+`config::tests::privacy_modes_set_tor_and_strict_fails_closed`,
+`snap::tests::strict_privacy_sends_nothing_from_the_direct_client_except_public_subjects`,
+`proof_rpc::tests::strict_privacy_refuses_every_direct_snap_read`.
 
 
 Broadcast locally signed transactions directly to connected Ethereum execution peers,

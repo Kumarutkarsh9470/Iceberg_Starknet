@@ -581,8 +581,9 @@ async fn main() -> Result<()> {
             peers: peers.clone(),
             v1: snap1_sessions,
         });
-        // Account reads ask for a ~256-account range, not the account's key.
-        let snap = Arc::new(snap::Snap::new(transport, &app_config.good_peers_path).masking_accounts());
+        // Account reads ask for a ~256-account range, not the account's key. Peers reached directly: in strict
+        // privacy this client sends only the integrity audit's public-data requests (Snap::strict_refusal).
+        let snap = Arc::new(snap::Snap::new(transport, &app_config.good_peers_path).masking_accounts().strict_guarded());
         // Session lifetimes, outages and recovery for the availability tests,
         // and redials of saved SNAP peers when too few sessions are up.
         executor.spawn_task(snap::track_sessions(snap.clone(), network_handle.clone()));

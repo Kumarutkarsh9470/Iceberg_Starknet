@@ -363,7 +363,11 @@ impl RpcState {
         let mut report = Vec::new();
         for (sender, draft) in operations {
             let to = draft.to.to().copied();
-            let mut entry = match strict_transfer::prepare_operation(evm, registry, sender, draft).await {
+            // As the default wallet's work (the same key as a request without a wallet header): its reads may lease
+            // Tor SNAP sessions. Without a wallet they had none and went to direct peers, even in strict privacy.
+            let prepared = crate::net::with_wallet(crate::net::wallet_key(None),
+                strict_transfer::prepare_operation(evm, registry, sender, draft)).await;
+            let mut entry = match prepared {
                 Ok(prepared) => json!({"state": "ready", "operation": prepared.operation(),
                     "registryVersion": prepared.registry_version(), "blockHash": prepared.block_hash()}),
                 Err(error) => readiness_report(error, registry.version()),

@@ -183,9 +183,28 @@ pub fn set_strict_privacy(strict: bool) {
 
 /// Strict privacy: nothing wallet-specific leaves this computer except over
 /// Tor. Egress already refuses direct fallback (`fallback_direct = false`);
-/// the wallet-read and broadcast paths check this before any direct route.
+/// the wallet-read and broadcast paths check this before any direct route,
+/// and the direct SNAP client refuses every request outside [`with_public_subject`].
 pub fn strict_privacy() -> bool {
     STRICT_PRIVACY.get().copied().unwrap_or(false)
+}
+
+tokio::task_local! {
+    /// Set around reads whose subjects come from public chain data only.
+    static PUBLIC_SUBJECT: ();
+}
+
+/// Runs `future` as work whose subjects were taken from public chain data
+/// (the integrity audit's addresses written by recent blocks): the only
+/// requests the direct SNAP client still sends in strict privacy. Not carried
+/// by `spawn`.
+pub async fn with_public_subject<F: Future>(future: F) -> F::Output {
+    PUBLIC_SUBJECT.scope((), future).await
+}
+
+/// Whether the current task runs inside [`with_public_subject`].
+pub fn public_subject() -> bool {
+    PUBLIC_SUBJECT.try_with(|_| ()).is_ok()
 }
 
 // ------------------------------------------------------------------ egress
