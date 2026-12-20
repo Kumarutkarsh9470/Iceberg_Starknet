@@ -860,7 +860,7 @@ impl RpcState {
                     None => 0,
                     Some(value) => value.as_u64().ok_or_else(|| (-32602, "invalid root depth".to_owned()))?,
                 };
-                self.bal.snap_probe(address, slot, depth).await.map_err(bal_error)
+                self.bal.snap_probe(address, slot, depth).await.map_err(request_error)
             }
             "crawler_externalTransactions" => {
                 let args=params.as_array().cloned().unwrap_or_default();
