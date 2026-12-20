@@ -351,7 +351,13 @@ async fn prepare_at(
     }
     check()?;
     let mut state = state.with_ancestors(pin.exec.head.number, |number| pin.snapshot.block_hash(number));
-    if plan.kind.dynamic() {
+    // `execute` on a runtime that reads beyond the declared slots is prepared by discovery too.
+    let execute_discovers = plan.kind == OperationKind::PolicyWalletExecuteV1
+        && plan
+            .wallet
+            .and_then(|wallet| state.accounts.get(&wallet).cloned().flatten())
+            .is_some_and(|account| super::operations::execute_by_discovery(account.code_hash));
+    if plan.kind.dynamic() || execute_discovers {
         let private = shared.private([sender].into_iter().chain(plan.wallet).chain(crate::registry::calldata_addresses(&tx.input)));
         discover(evm, shared, &private, &tiered, &pin, sender, tx, deadline, &mut state, &mut dependencies).await?;
         check()?;

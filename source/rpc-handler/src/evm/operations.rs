@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 /// Bumped whenever an entry, its resolver, or its declared dependencies change.
 /// 2: the W-1 (lending) and token/swap PolicyWallet runtimes were approved.
 /// 3: token transfer, swap, supply, borrow, repay and withdraw; dynamic dependencies.
-pub(crate) const REGISTRY_VERSION: u32 = 3;
+/// 4: the scoped-key runtime (roadmap 4.2/4.3) was approved; its `execute` is prepared by discovery.
+pub(crate) const REGISTRY_VERSION: u32 = 4;
 /// The PolicyWallet's plain storage slots (0 to this), prefetched for the
 /// operations with dynamic dependencies. The integrated W-1 layout ends at 17.
 const WALLET_PLAIN_SLOTS: u64 = 17;
@@ -23,16 +24,31 @@ const WALLET_PLAIN_SLOTS: u64 = 17;
 /// of one Iceberg version built with the pinned solc 0.8.24. Every one keeps
 /// the storage that `execute` reads in slots 0 to 6 (see [`Plan::slots`]), and
 /// each is exercised by `policy_wallet_fixture`. An execution that reads any
-/// undeclared slot fails as unprepared storage.
-pub(crate) const POLICY_WALLET_CODE_HASHES: [(B256, &str); 3] = [
+/// undeclared slot fails as unprepared storage, unless the runtime is listed
+/// in [`EXECUTE_BY_DISCOVERY`].
+pub(crate) const POLICY_WALLET_CODE_HASHES: [(B256, &str); 4] = [
     (b256!("f14725951a3e67212d9bf5f18225ae40760f9cd1564cd64d3001cf2b62e85551"), "rpc 90d2687"),
     (b256!("9f3f7ebe807d1852fdf032b150c803ed1ed220d2420ab347b23310b76faf9783"), "tokens and swaps (ui_experimental)"),
     (b256!("5e18d6ed0ca2d34ce6a8691c7f103567a7bb55e5da87c74d5bcfd7498dd68414"), "W-1 lending"),
+    (b256!("b9fe4e1481c0e64aa0f58ee82d2586edc3bb9a615eb3634dfbeb87c5b20fb1fa"), "scoped keys, rolling and aggregate limits (55ecac6)"),
 ];
+
+/// Approved runtimes whose `execute` reads more than the slots [`Plan::slots`]
+/// declares: the scoped-key entry of the caller (a mapping keyed by the sender),
+/// the rolling-limit flag, the hourly buckets and the aggregate ceiling. Their
+/// `execute` is prepared like the dynamic operations: run, prove what was
+/// missing at the same pin, run again.
+pub(crate) const EXECUTE_BY_DISCOVERY: [B256; 1] =
+    [b256!("b9fe4e1481c0e64aa0f58ee82d2586edc3bb9a615eb3634dfbeb87c5b20fb1fa")];
 
 /// Whether `hash` is the runtime code of an approved PolicyWallet version.
 pub(crate) fn approved_policy_wallet_code(hash: B256) -> bool {
     POLICY_WALLET_CODE_HASHES.iter().any(|(approved, _)| *approved == hash)
+}
+
+/// Whether `execute` on the runtime `hash` needs dependency discovery.
+pub(crate) fn execute_by_discovery(hash: B256) -> bool {
+    EXECUTE_BY_DISCOVERY.contains(&hash)
 }
 /// `execute(address,uint256)`.
 pub(crate) const POLICY_WALLET_EXECUTE: [u8; 4] = [0x3b, 0x89, 0xbb, 0x86];

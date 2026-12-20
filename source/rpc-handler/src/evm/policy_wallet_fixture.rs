@@ -64,10 +64,13 @@ fn calldata(recipient: Address) -> Bytes {
 }
 
 /// The approved runtimes (see `operations::POLICY_WALLET_CODE_HASHES`).
-const RUNTIMES: [&str; 3] = [
+const RUNTIMES: [&str; 4] = [
     include_str!("../testdata/policy_wallet_iceberg_90d2687.hex"),
     include_str!("../testdata/policy_wallet_iceberg_ui_9f3f7eb.hex"),
     include_str!("../testdata/policy_wallet_iceberg_w1_5e18d6e.hex"),
+    // Scoped keys, rolling and aggregate limits: `execute` also reads slots 17 (mapping), 18, 19-43 and 44,
+    // which the review proves by discovery (`operations::EXECUTE_BY_DISCOVERY`).
+    include_str!("../testdata/policy_wallet_iceberg_scoped_b9fe4e1.hex"),
 ];
 
 async fn exercise(case: Case) {
