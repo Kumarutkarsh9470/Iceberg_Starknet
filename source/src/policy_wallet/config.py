@@ -11,7 +11,11 @@ DEFAULT_RPC_URL = LOCAL_RPC_HANDLER_URL               # every chain call goes th
 ANVIL_CHAIN_ID = 31337             # local tests
 SEPOLIA_CHAIN_ID = 11155111
 ALLOWED_CHAIN_IDS = frozenset({ANVIL_CHAIN_ID, SEPOLIA_CHAIN_ID})
-MAX_GAS_EXECUTE = 200_000          # PolicyWallet.execute; more means something unexpected happened
+MAX_GAS_EXECUTE = 750_000          # PolicyWallet.execute; more means something unexpected happened. Sepolia, 2026-12-20,
+                                   # runtime b9fe4e14, first payments (storage slots still empty): 274,626 to an allowlisted
+                                   # EOA, 459,514 to a never-used address (eth_estimateGas, matched by the strict handler's
+                                   # gasUsed). A scoped key's first payment writes one more empty slot. Was 200,000, which
+                                   # refused every one of these; the anvil suites (--hardfork osaka) never saw it
 MAX_GAS_PRIVATE = 3_000_000        # depositToVault (~1.1M on a 20-level vault)
 MAX_PRIVATE_NOTES = 10             # notes in one private payment (one approval, one password, one transaction each)
 PRIVATE_BATCH_GAS_PCT = 125        # gas of each note in a batch: this % of the first note's estimate (later notes
@@ -46,7 +50,7 @@ ACTIVE_FILE = "active.json"        # names the profile the agent signs with
 RPC_FILE = "rpc.json"              # RPC URL saved before accounts had their own: still the fallback, never written now
 RPC_DIR = "rpc"                    # one RPC file per account address (under root(); may hold an API key)
 
-import json
+import json
 
 import app_paths
 import at_rest
