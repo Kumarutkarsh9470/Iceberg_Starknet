@@ -665,6 +665,13 @@ pub struct Session {
     rpc: Arc<ProofRpc>,
 }
 
+/// Whether a read that did not come back over Tor must stop instead of going to the direct SNAP peers: in strict
+/// privacy, every peer read about an address. Proof endpoints go through egress, which never falls back to direct
+/// in strict mode; `fresh` reads are the integrity audit, whose subjects are taken from public block data.
+fn strict_refuses_direct(strict: bool, endpoints: bool, fresh: bool, has_snap_peers: bool) -> bool {
+    strict && !endpoints && !fresh && has_snap_peers
+}
+
 /// Whether a failed lookup can succeed if it is made again: not when the
 /// budget is spent, the block left the verified state, or the request itself
 /// cannot be served by peers.
@@ -766,6 +773,13 @@ impl Session {
                     anyhow::bail!("Tor SNAP peers did not answer; direct SNAP is skipped for wallet reads");
                 }
             }
+        }
+        // Strict privacy: the block above is the only way an address read reaches SNAP peers over Tor. A read with no
+        // wallet that may lease Tor SNAP sessions (the strict_watch readiness worker, background work keyed by an
+        // address) or with no Tor SNAP transport would otherwise fall through to the direct peers below and name the
+        // address from this IP (found live on Sepolia, 2026-12-20: 21 direct SNAP proofs in a strict run).
+        if strict_refuses_direct(crate::net::strict_privacy(), self.endpoints, self.fresh, self.rpc.snap.is_some()) {
+            anyhow::bail!("no Tor SNAP session may carry this read; {}", crate::net::STRICT_PRIVACY_REFUSED);
         }
         // Jitter spaces out requests to endpoints; peers are not delayed.
         let to_peers = self.rpc.snap.is_some() && !self.endpoints;
@@ -1267,6 +1281,17 @@ pub mod tests {
     pub fn rpc(urls: &[String]) -> Arc<ProofRpc> {
         let endpoints = urls.iter().map(|url| EndpointConfig { url: url.clone() }).collect();
         Arc::new(ProofRpc::new(endpoints, test_client(), 11155111, (0, 0)).unwrap())
+    }
+
+    #[test]
+    fn strict_privacy_refuses_every_direct_snap_read() {
+        use super::strict_refuses_direct as refuses;
+        // (strict, endpoints, fresh, snap peers): only a strict peer read that is not the audit stops.
+        assert!(refuses(true, false, false, true));
+        assert!(!refuses(false, false, false, true), "standard mode keeps the direct fallback");
+        assert!(!refuses(true, true, false, true), "proof endpoints go through egress, never direct in strict mode");
+        assert!(!refuses(true, false, true, true), "the integrity audit reads addresses from public block data");
+        assert!(!refuses(true, false, false, false), "no SNAP peers: there is no direct route to refuse");
     }
 
     #[test]
