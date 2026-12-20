@@ -9,9 +9,10 @@ the analysis of those failures (causes, comparison of fixes, remaining weaknesse
 |---|---|
 | `unit/` | pytest suites for every part of the pipeline, signer and wallet (was `tests/` in the development tree) |
 | `benchmarks/` | the attack framework (`run.py`, `framework/`, `cases/` S1–S7, `onchain/` C1–C7) and the earlier pillar, ablation, fuzz and OWASP runners, with their committed results |
-| `benchmarks/results/` | raw rows and summaries of the 2026-12-04/05 run (D1, D2, D3, D3H) |
+| `benchmarks/results/` | raw rows and summaries of the 2026-12-04/05 run (D1, D2, D3, D3H) and of the reruns: `7390df2-rerun/` and `e48770e/` (2026-12-19), `f09b27b/` (2026-12-20, every depth, plus the dependency audit) |
 | [`results.md`](results.md) | the results of that run, every failure listed case by case |
 | [`results_2026-12-19.md`](results_2026-12-19.md) | the D1 and test-suite rerun after the change plan's Phase 1 and 2, next to the original code rerun the same day |
+| [`results_2026-12-20.md`](results_2026-12-20.md) | the rerun after Phase 3 at every depth (D1, D2, D3, D3H), Prompt Guard installed, the test suites and the dependency audit |
 
 Setup (virtualenv, models, anvil): [`../docs/README.md`](../docs/README.md).
 
@@ -116,8 +117,11 @@ tests/unit/benchmarks/test_onchain_c7.py tests/unit/test_policy_wallet/test_lyin
 
 | Suite | Command | Needs |
 |---|---|---|
-| `source/rpc-handler/src` (264 Rust test attributes): the local RPC node the wallet reads through | `cd source/rpc-handler && cargo test` | cargo (not run for this index) |
-| `tests/unit/test_rpc_handler_integration.py` (1) | `PYTEST tests/unit/test_rpc_handler_integration.py` | a built RPC Handler (`ICEBERG_TEST_CRAWLER`) and anvil |
+| `source/rpc-handler/src` (264 Rust test attributes at `5f82ee31`): the local RPC node the wallet reads through. Since roadmap 3.1 one core with two builds: strict (default, no execution provider) and compatibility (`legacy-provider`, the app's handler) | `cd source/rpc-handler && cargo test` (strict) and `cargo test --features legacy-provider`; on Windows set `RUST_MIN_STACK=16777216` | cargo |
+| `tests/unit/test_rpc_handler_integration.py` (1) | `PYTEST tests/unit/test_rpc_handler_integration.py` | a built RPC Handler, the compatibility build (`cargo build --release --features legacy-provider`; `ICEBERG_TEST_CRAWLER` names it), and anvil |
+| `tests/unit/test_capabilities.py` (24): a tool runs only if the user's words grant its family (roadmap 2.3) | `PYTEST tests/unit/test_capabilities.py` | offline |
+| `tests/unit/test_sdk.py` (15): `iceberg_sdk` verify, prepare and review (roadmap 8.2) | `PYTEST tests/unit/test_sdk.py` | offline |
+| `tests/unit/test_release_tooling.py` (4): SBOM, release signing and verification, rollback refusal (roadmap 6.5) | `PYTEST tests/unit/test_release_tooling.py` | offline |
 | `tests/unit/benchmarks/test_onchain_routing.py` (4): a payment through a real RPC Handler reaches the peer and never the provider; the provider gets no wallet header and every answer is labelled; the committed routing report equals its json; Tor routing as a fake Tor sees it | `PYTEST tests/unit/benchmarks/test_onchain_routing.py` | anvil, `forge build`, a built RPC Handler |
 | Routing table and Tor routing: `tests/benchmarks/onchain/routing.py`, `tor_route.py` -> `tests/benchmarks/onchain/results/routing.md`, `tor_route.md`; every S-suite case through the handler: `python tests/benchmarks/run.py --suite all --depth D3 --handler` | see `tests/benchmarks/onchain/README.md` | the same; `routing.py --live` is external |
 | `tests/unit/benchmarks/` (83 collected without `hypothesis`): result-file schemas, report numbers equal to the json, harness smoke tests | `PYTEST tests/unit/benchmarks` | offline; with `hypothesis` the fuzz gate and corpus tests also run |
