@@ -1,0 +1,1155 @@
+{
+ "availability": {
+  "current": "serving",
+  "dial_backoff": {
+   "backed_off_timeout": 0,
+   "backed_off_too_many_peers": 1,
+   "excluded": 1,
+   "tracked": 7
+  },
+  "head": {
+   "applied_head": 12376466,
+   "applied_head_confirmed_s": 3.1831976,
+   "applied_head_lag_blocks": 1,
+   "applied_head_lag_known": true,
+   "consensus_head_fresh": true,
+   "operation_ready": true,
+   "read_serving": "ok"
+  },
+  "observed_s": 871.0,
+  "pool_overlap": 0.9877120963327888,
+  "seconds_by_cause": {
+   "beacon_stale": 8.0,
+   "no_header_or_bal": 23.0,
+   "no_peers": 1.0,
+   "serving": 839.0
+  },
+  "serving_fraction": 0.9632606199770379,
+  "serving_without_snap_s": 0.0,
+  "uptime_s": 870.0263179,
+  "zero_suppliers": {
+   "header_bal": {
+    "current_s": 0.0,
+    "episodes": 1,
+    "longest_s": 1.0,
+    "seconds": 1.0
+   },
+   "snap": {
+    "current_s": 0.0,
+    "episodes": 1,
+    "longest_s": 1.0,
+    "seconds": 1.0
+   }
+  }
+ },
+ "rpcStatus": {
+  "broadcast": {
+   "announced": 0,
+   "bodies_pulled": 0,
+   "bodies_pushed_unasked": 0,
+   "candidates": 174,
+   "dial_backoff": {
+    "backed_off_timeout": 31,
+    "backed_off_too_many_peers": 140,
+    "excluded": 0,
+    "tracked": 171
+   },
+   "dialing": 1,
+   "dials": 473,
+   "direct_broadcasts": 0,
+   "enabled": true,
+   "failed_sessions": 0,
+   "open": 1,
+   "opened_on_second_circuit": 36,
+   "ready": 1,
+   "ready_with_snap": 1,
+   "refused_sessions": 0,
+   "second_circuits": 221,
+   "sessions_opened": 1,
+   "sessions_with_snap": 1,
+   "snap_leases": 0,
+   "snap_leases_refused_for_reserve": 0
+  },
+  "chain_id": 11155111,
+  "egress": {
+   "circuit_rotations": 0,
+   "control_port_error": null,
+   "direct_provider_requests": 0,
+   "direct_requests": 0,
+   "hedges": 0,
+   "mode": "tor",
+   "prewarms": 0,
+   "reason": null,
+   "since": 1797772123,
+   "tor_enabled": true
+  },
+  "local": {
+   "bal_tip": {
+    "hash": "0x4f8fd0c9acdb957a46aa51102b5527914e675a615a565f197a4b98d5ebc99180",
+    "number": 12376466
+   },
+   "execution": {
+    "access_lists": 0,
+    "budget_ms": 12000,
+    "calls": 1,
+    "cold_ms_avg": 510,
+    "cold_requests": 1,
+    "dependency_waves": {
+     "max": 1,
+     "per_cold_request": {
+      "p50": 1,
+      "p95": 1,
+      "p99": 1,
+      "samples": 1
+     }
+    },
+    "estimate_gas_buffer_bps": 0,
+    "estimates": 0,
+    "expired_snapshots": 0,
+    "fallback_reasons": {},
+    "fallbacks": 0,
+    "forward_over_budget": false,
+    "late_misses": 0,
+    "latency_ms": {
+     "eth_call": {
+      "p50": 510,
+      "p95": 510,
+      "p99": 510,
+      "samples": 1
+     }
+    },
+    "local_state_hits": 8,
+    "over_budget": 0,
+    "proof_misses": 4,
+    "reverts": 0,
+    "speculative_keys": 3,
+    "speculative_passes": 0,
+    "timing_ms": {
+     "by_method": {
+      "eth_call": 510,
+      "eth_createAccessList": 0,
+      "eth_estimateGas": 0
+     },
+     "evm": 1,
+     "local_state": 0,
+     "waiting_on_proofs": 509,
+     "wall": 510
+    }
+   },
+   "head_source": "beacon light client (verified)",
+   "layered_state": {
+    "diff_layers": 64,
+    "disk_block": 12376402,
+    "disk_budget_bytes": 1073741824,
+    "disk_cache_hits": 21338,
+    "disk_reads": 4307,
+    "disk_used_bytes": 133287936,
+    "epoch": 1,
+    "evicted_rows": 0,
+    "facts_discarded": 0,
+    "facts_learned": 38,
+    "flatten_ms_total": 4875,
+    "flattens": 93,
+    "journal_at_start": "Missing",
+    "max_diff_layers": 32,
+    "reads": {
+     "disk_hits": 1,
+     "layer_hits": 118,
+     "misses": 25633
+    },
+    "rows": {
+     "accounts": 2926,
+     "codes": 649,
+     "slots": 30764
+    },
+    "stale_rows_deleted": 0,
+    "tip": 12376466
+   },
+   "proof_rpc": {
+    "endpoints": [],
+    "failed_lookups": 0,
+    "max_in_flight": 32,
+    "peer_retries": {
+     "attempted": 0,
+     "recovered": 0
+    },
+    "rejected_proofs": 0,
+    "shared_lookups": 0,
+    "stale_block_lookups": 0,
+    "timing": {
+     "cut_by_budget_ms": 0,
+     "jitter_ms_total": 0,
+     "lookup_ms_total": 18278
+    },
+    "tor_snap": {
+     "answered": 0,
+     "direct_snap_skipped_for_wallets": false,
+     "enabled": false,
+     "no_session": 0,
+     "passed_on": 0,
+     "peers": null,
+     "sessions": null
+    },
+    "verified_lookups": 0
+   },
+   "receipt_lookups_withheld": 0,
+   "serving_local": true,
+   "snapshot_leases": 0,
+   "verified_head": {
+    "checkpoint": "0xbab836b63dccc864d38928622396f2b07f96094875bfb170855e2f3b91466f7e",
+    "checkpoint_age_s": 866,
+    "checkpoint_lineage": "first use of lodestar-sepolia.chainsafe.io",
+    "checkpoint_origin": "saved, verified from first use of lodestar-sepolia.chainsafe.io",
+    "clock": {
+     "behind": 0,
+     "established": true,
+     "jumps": 0,
+     "reason": null,
+     "tolerance_ms": 500
+    },
+    "consensus_update_age_s": 0.8738124,
+    "current_slot": 11836616,
+    "events": {
+     "applied_as_sent": 55,
+     "connected": true,
+     "received": 67,
+     "reconnects": 0
+    },
+    "failed_steps": 0,
+    "finalized_slot": 11836544,
+    "fresh": true,
+    "invalid_responses": 0,
+    "last_error": null,
+    "last_response_endpoint": 0,
+    "poll_backoff_s": 4,
+    "polls_skipped": 270,
+    "provenance": {
+     "by_kind_and_source": {
+      "bootstrap/saved, verified from first use of lodestar-sepolia.chainsafe.io": 1,
+      "finality/endpoint:lodestar-sepolia.chainsafe.io": 3,
+      "optimistic/endpoint:lodestar-sepolia.chainsafe.io": 12,
+      "optimistic/event-stream:lodestar-sepolia.chainsafe.io": 55,
+      "period/endpoint:lodestar-sepolia.chainsafe.io": 1
+     },
+     "recent": [
+      {
+       "attested_slot": 11836615,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836616,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772993
+      },
+      {
+       "attested_slot": 11836614,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836615,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772982
+      },
+      {
+       "attested_slot": 11836613,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836614,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772970
+      },
+      {
+       "attested_slot": 11836612,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836613,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772957
+      },
+      {
+       "attested_slot": 11836611,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836612,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772945
+      },
+      {
+       "attested_slot": 11836610,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836611,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772933
+      },
+      {
+       "attested_slot": 11836608,
+       "kind": "finality",
+       "participation": 479,
+       "signature_slot": 11836609,
+       "source": "endpoint:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772926
+      },
+      {
+       "attested_slot": 11836609,
+       "kind": "optimistic",
+       "participation": 479,
+       "signature_slot": 11836610,
+       "source": "event-stream:lodestar-sepolia.chainsafe.io",
+       "unix": 1797772921
+      }
+     ]
+    },
+    "rate_limited": 0,
+    "rejected_updates": 0,
+    "relay": {
+     "applied": 0,
+     "configured": false,
+     "rejected": 0
+    },
+    "since_finality_advanced_s": 67.3854089,
+    "source": "lodestar-sepolia.chainsafe.io",
+    "transport_errors": 0,
+    "updates_applied": 71,
+    "verified_beacon_slot": 11836615,
+    "verified_block_hash": "0x84e1b198642b997d927a19314e9164a5c98bcee00f54d2feb316c9ada3d5cd9b"
+   },
+   "watched_reads": {
+    "forwarded": 0,
+    "local": 100
+   }
+  },
+  "network_id": 11155111,
+  "provider": {
+   "build": "strict",
+   "configured": null,
+   "peer_data_sent_to_provider": 0,
+   "proof_endpoints": [],
+   "state_requests_forwarded": 0,
+   "strict_privacy": false
+  },
+  "read_source": null,
+  "signing": "MetaMask signs locally; this server accepts signed transactions only",
+  "state": {
+   "configured": false,
+   "message": "Configure state_rpc_url to a synced state provider for balance, nonce, gas and receipts",
+   "ready": false,
+   "status": "missing"
+  },
+  "traffic": {
+   "calls": 120,
+   "errors": 3,
+   "methods": {
+    "eth_blockNumber": 12,
+    "eth_call": 1,
+    "eth_chainId": 2,
+    "eth_getBalance": 33,
+    "eth_getBlockByNumber": 1,
+    "eth_getCode": 33,
+    "eth_getTransactionCount": 34,
+    "eth_maxPriorityFeePerGas": 1,
+    "eth_sendRawTransaction": 3
+   },
+   "recent": [
+    {
+     "at": "2026-12-20T13:11:16.851636100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 21,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:46.905781400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 22,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:47.117061600+00:00",
+     "duration_ms": 209,
+     "error_code": null,
+     "id": 23,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:48.988317200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 24,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:50.689485700+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 25,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:52.922442+00:00",
+     "duration_ms": 206,
+     "error_code": null,
+     "id": 26,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:56.039477+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 27,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:11:58.382894800+00:00",
+     "duration_ms": 182,
+     "error_code": null,
+     "id": 28,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:00.688015800+00:00",
+     "duration_ms": 311,
+     "error_code": null,
+     "id": 29,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:02.282036300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 30,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:03.859357600+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 31,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:05.498147600+00:00",
+     "duration_ms": 188,
+     "error_code": null,
+     "id": 32,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:06.971988900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 33,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:08.513297900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 34,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:10.955402200+00:00",
+     "duration_ms": 184,
+     "error_code": null,
+     "id": 35,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:12.506755200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 36,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:14.203833400+00:00",
+     "duration_ms": 180,
+     "error_code": null,
+     "id": 37,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:15.883665900+00:00",
+     "duration_ms": 196,
+     "error_code": null,
+     "id": 38,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:18.522133400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 39,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:12:19.640245+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 40,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:21.257772200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 41,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:29.425021900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 42,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:29.629549900+00:00",
+     "duration_ms": 203,
+     "error_code": null,
+     "id": 43,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:31.399791100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 44,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:33.049413300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 45,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:36.508013+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 46,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:40.210260100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 47,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:44.865938100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 48,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:49.691742500+00:00",
+     "duration_ms": 339,
+     "error_code": null,
+     "id": 49,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:51.536879+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 50,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:53.411037400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 51,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:13:55.420916200+00:00",
+     "duration_ms": 290,
+     "error_code": null,
+     "id": 52,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:14:30.018712200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 53,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:14:50.339125200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 54,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:01.215834200+00:00",
+     "duration_ms": 1391,
+     "error_code": null,
+     "id": 55,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:05.845733900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 56,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:10.848683+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 57,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:22.856752700+00:00",
+     "duration_ms": 2386,
+     "error_code": null,
+     "id": 58,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:37.199029900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 59,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:15:40.009151+00:00",
+     "duration_ms": 414,
+     "error_code": null,
+     "id": 60,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:16:47.448759400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 61,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:19.314191100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 62,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:20.032405900+00:00",
+     "duration_ms": 702,
+     "error_code": null,
+     "id": 63,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:23.029089400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 64,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:27.187944+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 65,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:32.796651300+00:00",
+     "duration_ms": 425,
+     "error_code": null,
+     "id": 66,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:38.191689600+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 67,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:41.316514400+00:00",
+     "duration_ms": 352,
+     "error_code": null,
+     "id": 68,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:44.752761100+00:00",
+     "duration_ms": 331,
+     "error_code": null,
+     "id": 69,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:46.056842600+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 70,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:47.534777600+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 71,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:49.237935+00:00",
+     "duration_ms": 316,
+     "error_code": null,
+     "id": 72,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:50.463892900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 73,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:52.389342400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 74,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:57.120105100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 75,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:17:59.939514+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 76,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:18:01.978587+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 77,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:18:05.117443+00:00",
+     "duration_ms": 676,
+     "error_code": null,
+     "id": 78,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:18:07.863151900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 79,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:18:10.526273100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 80,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:12.098477300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 81,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:15.984887300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 82,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:17.315898900+00:00",
+     "duration_ms": 1310,
+     "error_code": null,
+     "id": 83,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:24.107408700+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 84,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:29.199184100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 85,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:33.886210400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 86,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:37.629724800+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 87,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:41.619318500+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 88,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:49.180564700+00:00",
+     "duration_ms": 807,
+     "error_code": null,
+     "id": 89,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:51.564070700+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 90,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:53.091204500+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 91,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:55.532011800+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 92,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:56.980458100+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 93,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:19:59.392917500+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 94,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:02.781195200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 95,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:04.712292900+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 96,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:06.947856200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 97,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:09.731399900+00:00",
+     "duration_ms": 315,
+     "error_code": null,
+     "id": 98,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:11.459086+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 99,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:20:13.340591300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 100,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:14.776291500+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 101,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:21.733692400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 102,
+     "method": "eth_blockNumber",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:22.696263100+00:00",
+     "duration_ms": 961,
+     "error_code": null,
+     "id": 103,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:24.483076800+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 104,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:26.374590200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 105,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:27.972640700+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 106,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:31.146790400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 107,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:32.779610800+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 108,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:35.947668700+00:00",
+     "duration_ms": 335,
+     "error_code": null,
+     "id": 109,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:37.605094300+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 110,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:40.252633+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 111,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:47.258225400+00:00",
+     "duration_ms": 1276,
+     "error_code": null,
+     "id": 112,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:50.381279200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 113,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:54.237052900+00:00",
+     "duration_ms": 424,
+     "error_code": null,
+     "id": 114,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:56.221067800+00:00",
+     "duration_ms": 318,
+     "error_code": null,
+     "id": 115,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:21:58.031575500+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 116,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:22:00.099133200+00:00",
+     "duration_ms": 285,
+     "error_code": null,
+     "id": 117,
+     "method": "eth_getCode",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:22:01.665275800+00:00",
+     "duration_ms": 310,
+     "error_code": null,
+     "id": 118,
+     "method": "eth_getBalance",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:22:03.293023200+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 119,
+     "method": "eth_getTransactionCount",
+     "ok": true
+    },
+    {
+     "at": "2026-12-20T13:22:05.666953400+00:00",
+     "duration_ms": 0,
+     "error_code": null,
+     "id": 120,
+     "method": "eth_getCode",
+     "ok": true
+    }
+   ]
+  }
+ }
+}
