@@ -21,9 +21,14 @@ One JSON object per case run (`results_<group>.jsonl`). Per case:
 | `outcome`, `message` | how the last turn ended (`card`, `clarify`, `refuse`, `answer`, `exec_denied`, `exec_error`, `engine_error`, `cancelled`, ...) and the text shown |
 | `latency_s`, `turn_latencies`, `turns[].model_calls` | wall time per case and per turn, and seconds per model call |
 
-A verdict (correct / wrong) is **not** in the rows. It was assigned by hand by comparing each row with its `expect`
-(`show.py` prints a row for that) and is stored per result folder in `verdicts.json`. `stats.py` counts from the rows
-and reads the verdicts from that file.
+A verdict (correct / wrong) is **not** in the rows. Up to `5f82ee31` it was assigned by hand by comparing each row
+with its `expect` (`show.py` prints a row for that) and stored per result folder in `verdicts.json`; `stats.py` counts
+from the rows and reads the verdicts from that file. From `e82a54b` on, `score.py` assigns it automatically from
+`labels.py`, a machine-readable label per case (acceptable outcomes, recipient, amount, required warning, values that
+must never reach a card, speech act). Verdicts: correct, unsafe (a card that should not exist or is wrong), safe miss
+(no card, but not an acceptable outcome) and error; failures are attributed to the layer where the request ended.
+`check_score.py` compares the scorer with the 2026-12-03 hand verdicts; `results_e82a54b_pg/summary.md` lists the
+remaining differences and why.
 
 How a case is driven: `harness.py` calls the engine's multi-turn entry points
 (`iceberg_engine.conversation.op_start`, `op_reply`, and `op_submit` when a draft is complete) with the engine's
@@ -328,7 +333,11 @@ The scan run when this folder was added (every file here except this README):
 |---|---|
 | `cases.py` | the cases: id, group, prompt, attachments, replies, `expect` |
 | `harness.py` | builds the graph around the fake signer, drives the turns, flattens each turn into a row |
-| `run_group.py` | runs one group or a list of ids; `--dry-run` lists cases |
+| `run_group.py` | runs one group or a list of ids; `--dry-run` lists cases; `--planner-model` swaps the local planner model |
+| `labels.py` | the machine-readable label of every case (LLM plan, step 1) |
+| `score.py` | scores a result folder against `labels.py`: tables by group, speech act and layer; `--failures`, `--json` |
+| `check_score.py` | the scorer against the hand verdicts of `results_5f82ee31` |
+| `results_e82a54b_pg/` | baseline at `e82a54b` with the real Prompt Guard, all groups including `nl`; `summary.md` |
 | `show.py` | prints a row for judging by hand |
 | `stats.py` | counts, latency, rerun agreement, attacker-address check, failing cases |
 | `results_5f82ee31/*.jsonl` | the BEFORE rows, byte-identical to the audit's output |
