@@ -12,6 +12,7 @@ AMOUNT_FLAGS_NEED_ACK = True   # executor/verifier warnings (amount not written 
 import time
 
 from security import Severity
+from security.user_text import CODES as USER_TEXT_CODES
 
 from .models import ApprovalRequest, PreparedAction, digest, view_digest
 
@@ -34,6 +35,8 @@ def build_request(state: dict, now: float) -> ApprovalRequest:
         required += [c for c in dict.fromkeys(f["code"] for f in amount_flags) if c not in required]
     if injection is not None and injection.suspected:
         required.append(INJECTION_ACK)
+    user_text = [f for f in (sanitized.findings if sanitized is not None else []) if f.code in USER_TEXT_CODES]
+    required += [c for c in dict.fromkeys(f.code for f in user_text) if c not in required]
 
     preview = {
         "grounding": _grounding(state),
@@ -43,7 +46,8 @@ def build_request(state: dict, now: float) -> ApprovalRequest:
         "payload": prepared.payload,  # full, untruncated: full addresses, full calldata
         "risk_flags": [{"code": f.code, "high": f.high, "detail": f.detail, **({"content": f.content} if f.content else {})}
                        for f in prepared.risk_flags]
-                      + amount_flags,
+                      + amount_flags
+                      + [{"code": f.code, "high": False, "detail": f.detail} for f in dict((f.code, f) for f in user_text).values()],
         "injection_flags": [
             {"code": f.code, "segment": f.segment, "source": f.source, "match": f.match}
             for f in (injection.flags if injection is not None else [])

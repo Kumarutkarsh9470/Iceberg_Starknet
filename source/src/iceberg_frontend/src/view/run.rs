@@ -544,6 +544,7 @@ fn context(app: &App) -> El<'_> {
             DocBody::Text(_) => "text",
             DocBody::Bytes(_) => "bytes",
             DocBody::Pdf(_) => "PDF",
+            DocBody::Pasted(_) => "quoted paste",
         };
         row![
             icon(ic::DOC, SIZE_M, p.faint),
@@ -571,6 +572,12 @@ fn context(app: &App) -> El<'_> {
 
     let tools = row![
         action("add file", Some(Message::AttachPick), theme::secondary(p)),
+        crate::widget::tip(
+            p,
+            action("paste as quoted", Some(Message::PasteQuoted), theme::secondary(p)),
+            "attach the clipboard as quoted text: read as data, never as your instruction",
+            iced::widget::tooltip::Position::Bottom,
+        ),
         space::horizontal(),
         container(text_input("label (optional)", &app.label).on_input(Message::Label).size(SIZE_M).padding(theme::INPUT_PAD).style(theme::input(p))).width(LABEL_WIDTH),
     ]
