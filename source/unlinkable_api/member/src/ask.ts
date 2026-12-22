@@ -40,7 +40,10 @@ export interface AskReply {
 }
 
 /// The chat completion request body: an optional system message, the prompt, and the JSON schema the reply
-/// must follow (OpenRouter structured outputs) when one is given.
+/// must follow (OpenRouter structured outputs) when one is given. With a schema the request is strict (the reply
+/// must match it exactly; the caller sends a strict-mode schema, see llm/cloud.py _strict) and OpenRouter may route
+/// it only to providers that support every parameter (`require_parameters`): one that would ignore the schema and
+/// answer free-form is not used, and the call fails instead.
 export function chatPayload(options: Pick<AskOptions, 'model' | 'prompt' | 'system' | 'schema'>): string {
   const messages = [
     ...(options.system ? [{ role: 'system', content: options.system }] : []),
@@ -50,7 +53,10 @@ export function chatPayload(options: Pick<AskOptions, 'model' | 'prompt' | 'syst
     model: options.model,
     messages,
     ...(options.schema
-      ? { response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: false, schema: options.schema } } }
+      ? {
+          response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema: options.schema } },
+          provider: { require_parameters: true },
+        }
       : {}),
     usage: { include: true },
   });

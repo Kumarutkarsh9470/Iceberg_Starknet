@@ -20,3 +20,11 @@ test('a planner call sends the system message first and asks for the schema', ()
   assert.equal(body.response_format.type, 'json_schema');
   assert.deepEqual(body.response_format.json_schema.schema, schema);
 });
+
+test('a planner call is strict and only goes to providers that support the schema', () => {
+  const schema = { type: 'object', properties: { kind: { type: 'string' } }, required: ['kind'], additionalProperties: false };
+  const body = JSON.parse(chatPayload({ model: MODEL, prompt: 'p', system: 's', schema }));
+  assert.equal(body.response_format.json_schema.strict, true);
+  assert.deepEqual(body.provider, { require_parameters: true });
+  assert.equal(JSON.parse(chatPayload({ model: MODEL, prompt: 'hi' })).provider, undefined);
+});

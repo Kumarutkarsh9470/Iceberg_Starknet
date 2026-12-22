@@ -48,6 +48,9 @@ def main(argv=None):
     ap.add_argument("--out", default=None, help="output file name without .jsonl")
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--append", action="store_true")
+    ap.add_argument("--planner-model", default=None,
+                    help="Ollama model for the planner and the intent router instead of llm.client.PLANNER_MODEL "
+                         "(a local comparison, LLM plan step 3); every row's model_calls name the model used")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-imports", action="store_true",
                     help="with --dry-run: also import harness.py (the app's pipeline modules) to confirm it loads; still no model call")
@@ -73,7 +76,12 @@ def main(argv=None):
               file=sys.stderr)
         return 2
     harness.PG_MODE["mode"] = a.pg
+    if a.planner_model:
+        import agent.runlog
+        import llm.client
+        llm.client.PLANNER_MODEL = agent.runlog.PLANNER_MODEL = a.planner_model
     print("temp state dir:", harness.shown(harness.TMP), "| prompt guard:", a.pg, "| cases:", len(cases),
+          "| planner:", a.planner_model or "default",
           "| commit:", harness.git_short(), "| writing:", harness.shown(target), flush=True)
     harness.run_cases(cases, out + ".jsonl", repeat=a.repeat, out_dir=folder)
     print("DONE", flush=True)

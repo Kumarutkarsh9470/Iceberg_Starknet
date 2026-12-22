@@ -557,9 +557,9 @@ def _cloud_planner(cloud) -> tuple:
     key (llm.cloud); everything else in the pipeline is unchanged. (None, None) for a normal run."""
     if cloud is None:
         return None, None
-    if not isinstance(cloud, dict) or set(cloud) - {"consent"} != {"dir", "password"} or not all(
+    if not isinstance(cloud, dict) or set(cloud) - {"consent", "model"} != {"dir", "password"} or not all(
             isinstance(cloud[k], str) for k in ("dir", "password")):
-        raise EngineError("bad_request", "cloud must be {dir, password, consent}")
+        raise EngineError("bad_request", "cloud must be {dir, password, consent, model?}")
     from security import outbound
     try:   # off by default: the user starts each cloud run explicitly (the Cloud key page's Use)
         outbound.cloud_run(cloud.get("consent"))
@@ -568,15 +568,16 @@ def _cloud_planner(cloud) -> tuple:
     from llm import PLLM, ollama_chat
     from llm.cloud import CLOUD_MODEL, cloud_chat
     from llm.redact import RedactingChat
+    model = cloud.get("model", CLOUD_MODEL)
     try:
-        remote = cloud_chat(cloud["dir"], cloud["password"])
+        remote = cloud_chat(cloud["dir"], cloud["password"], model)
     except ValueError as e:
         raise EngineError("bad_request", str(e)) from None
     # The local model routes the request and lists names to mask; only the redacted input leaves (llm.redact).
     chat = RedactingChat(remote, ollama_chat)
 
     def note(record):   # History shows which planner made the plan and exactly what it was sent
-        record["planner_provider"] = {"kind": "cloud", "model": CLOUD_MODEL, "key": "unlinkable (Cloud key)",
+        record["planner_provider"] = {"kind": "cloud", "model": model, "key": "unlinkable (Cloud key)",
                                       "router": "local", "redacted": True, "sent": chat.sent}
     from llm.planner import ROUTE_INTENTS
     return PLLM(chat=chat, route_chat=ollama_chat if ROUTE_INTENTS else False), note

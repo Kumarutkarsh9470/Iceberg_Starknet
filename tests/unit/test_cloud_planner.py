@@ -67,10 +67,11 @@ def test_a_top_level_anyof_schema_is_sent_wrapped_and_the_reply_unwrapped(device
     reply = cloud.cloud_chat(str(device), PASSWORD)("s", "u", schema)
     assert json.loads(reply) == json.loads(REPLY)
     sent = json.loads(seen[0][1]["input"])["schema"]
-    assert sent["type"] == "object" and sent["properties"]["reply"] == schema and sent["required"] == ["reply"]
+    assert sent["type"] == "object" and sent["properties"]["reply"] == cloud._strict(schema)[0]
+    assert sent["required"] == ["reply"]
     # a model that ignores the wrapper and answers the plan directly is passed through unchanged
     monkeypatch.setattr(cloud.subprocess, "run", _fake_run([], out=REPLY))
-    assert cloud.cloud_chat(str(device), PASSWORD)("s", "u", schema) == REPLY
+    assert json.loads(cloud.cloud_chat(str(device), PASSWORD)("s", "u", schema)) == json.loads(REPLY)
     # an object schema is sent as it is
     seen.clear()
     monkeypatch.setattr(cloud.subprocess, "run", _fake_run(seen))
@@ -105,4 +106,73 @@ def test_engine_cloud_param_gives_a_planner_on_the_cloud_chat(device, monkeypatc
     note(record)
     assert record["planner_provider"]["kind"] == "cloud"
     assert record["planner_provider"]["redacted"] is True and record["planner_provider"]["sent"] == []
+    assert record["planner_provider"]["model"] == cloud.CLOUD_MODEL
     assert _cloud_planner(None) == (None, None)
+
+
+def test_a_run_may_pick_a_listed_cloud_model_and_history_records_it(device, monkeypatch):
+    from iceberg_engine import EngineError, _cloud_planner
+    seen = []
+    monkeypatch.setattr(cloud.app_paths, "node_bin", lambda: "node")
+    monkeypatch.setattr(cloud.subprocess, "run", _fake_run(seen))
+    picked = cloud.CLOUD_MODELS[1]
+    planner, note = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True, "model": picked})
+    record = {}
+    note(record)
+    assert record["planner_provider"]["model"] == picked
+    cloud.cloud_chat(str(device), PASSWORD, picked)("s", "u", {"type": "object"})
+    args = seen[0][0]
+    assert args[args.index("--model") + 1] == picked
+    with pytest.raises(EngineError, match="cloud model must be one of"):
+        _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True, "model": "some/other-model"})
+
+
+def _strict_problems(node, path="$"):
+    """What OpenAI strict structured outputs refuse: an object whose properties are not all required, or without
+    additionalProperties false; a keyword it does not accept."""
+    out = []
+    if isinstance(node, list):
+        for i, x in enumerate(node):
+            out += _strict_problems(x, f"{path}[{i}]")
+    elif isinstance(node, dict):
+        out += [f"{path}: {k}" for k in node if k in ("minLength", "maxLength", "allOf", "oneOf", "if", "patternProperties")]
+        if isinstance(node.get("properties"), dict):
+            if set(node["properties"]) != set(node.get("required") or ()):
+                out.append(f"{path}: optional properties")
+            if node.get("additionalProperties") is not False:
+                out.append(f"{path}: additionalProperties")
+            for name, sub in node["properties"].items():
+                out += _strict_problems(sub, f"{path}.{name}")
+        for k, v in node.items():
+            if k != "properties":
+                out += _strict_problems(v, f"{path}/{k}")
+    return out
+
+
+@pytest.mark.parametrize("policy_edit", [False, True])
+def test_the_planner_schema_is_sent_in_strict_form(policy_edit):
+    from llm import planner
+    schema = planner.plan_json_schema(policy_edit)
+    assert _strict_problems(schema), "the planner's own schema has optional fields: this test checks the transform"
+    sent, optional = cloud._strict(cloud._wrap(schema)[0])
+    assert _strict_problems(sent) == []
+    assert {"when", "nth", "unit"} <= optional
+
+
+def test_strict_nulls_are_dropped_before_the_planner_reads_the_reply(device, monkeypatch):
+    from llm import planner
+    schema = planner.plan_json_schema()
+    step = {"fn": "send", "when": None, "args": {"to": {"span": {"segment": 0, "text": "bob", "nth": None}}}}
+    reply = json.dumps({"reply": {"kind": "plan", "steps": [step]}})
+    monkeypatch.setattr(cloud.app_paths, "node_bin", lambda: "node")
+    monkeypatch.setattr(cloud.subprocess, "run", _fake_run([], out=reply))
+    got = json.loads(cloud.cloud_chat(str(device), PASSWORD)("s", "u", schema))
+    assert got == {"kind": "plan", "steps": [{"fn": "send", "args": {"to": {"span": {"segment": 0, "text": "bob"}}}}]}
+
+
+def test_a_property_that_may_already_be_null_keeps_its_null():
+    schema = {"type": "object", "properties": {"a": {"type": ["string", "null"]}, "b": {"type": "string"}},
+              "required": ["b"], "additionalProperties": False}
+    sent, optional = cloud._strict(schema)
+    assert sent["required"] == ["a", "b"] and optional == frozenset()
+    assert json.loads(cloud._decode('{"a": null, "b": "x"}', False, optional)) == {"a": None, "b": "x"}

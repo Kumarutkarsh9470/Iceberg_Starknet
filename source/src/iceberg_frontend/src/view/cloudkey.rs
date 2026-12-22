@@ -659,8 +659,14 @@ fn use_section(app: &App) -> El<'_> {
         .style(theme::input(p));
     let cap = text_input("0.05", &l.cap).on_input(|v| Message::CloudKey(Msg::Set(Field::Cap, v))).size(SIZE_M).padding(theme::INPUT_PAD).width(CAP_W).style(theme::input(p));
     let button = if running { action("stop", Some(Message::CloudKey(Msg::StopUse)), theme::secondary(p)) } else { action("get key and run", can.then_some(Message::CloudKey(Msg::Use)), theme::primary(p)) };
+    let models: Vec<String> = crate::cloudkey::CLOUD_MODELS.iter().map(|m| (*m).to_owned()).collect();
+    let model = iced::widget::pick_list(models, Some(l.model.clone()), |m| Message::CloudKey(Msg::Model(m)))
+        .text_size(SIZE_M)
+        .padding(theme::INPUT_PAD)
+        .style(theme::picker(p))
+        .menu_style(theme::picker_menu(p));
     let mut col = column![
-        row![prompt, text("$").size(SIZE_S).color(p.faint), cap, button].spacing(8).align_y(Alignment::Center),
+        row![prompt, model, text("$").size(SIZE_S).color(p.faint), cap, button].spacing(8).align_y(Alignment::Center),
         note(p, "$ = key limit. Only the planner runs on OpenRouter; names, addresses and unmentioned contacts are masked. Payments still need your approval."),
     ]
     .spacing(8);

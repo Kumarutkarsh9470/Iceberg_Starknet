@@ -253,6 +253,8 @@ pub struct Ticket {
 pub enum Msg {
     Mode(Mode),
     Prompt(String),
+    /// The cloud model for the next run (one of CLOUD_MODELS).
+    Model(String),
     Run,
     Stop,
     /// Look for the tools and build outputs again.
@@ -299,6 +301,7 @@ impl std::fmt::Debug for Msg {
             Msg::Event(g, Ev::Exit(c)) => write!(f, "Event({g}, Exit({c:?}))"),
             Msg::Event(g, _) => write!(f, "Event({g}, <line>)"),
             Msg::Mode(m) => write!(f, "Mode({m:?})"),
+            Msg::Model(m) => write!(f, "Model({m:?})"),
             Msg::Index(i) => write!(f, "Index({i})"),
             Msg::UseTor(b) => write!(f, "UseTor({b})"),
             Msg::Solo(b) => write!(f, "Solo({b})"),
@@ -368,6 +371,10 @@ pub struct Svc {
     pub detail: String,
 }
 
+/// The cloud models a Cloud key run may use; the first is the default. Same list as llm/cloud.py CLOUD_MODELS (the
+/// engine refuses any other): OpenAI models with strict structured outputs.
+pub const CLOUD_MODELS: &[&str] = &["openai/gpt-4o-mini", "openai/gpt-4.1-mini", "openai/gpt-4.1", "openai/gpt-5-mini"];
+
 pub struct Live {
     pub info: DeviceInfo,
     pub index: u8,
@@ -422,6 +429,8 @@ pub struct Live {
     /// The request was sent to the engine with the cloud planner: this page shows that run (pipeline, result,
     /// approval) until the next key.
     pub ran: bool,
+    /// The cloud model the planner uses for the next run (one of CLOUD_MODELS); History records it.
+    pub model: String,
 }
 
 impl Live {
@@ -467,6 +476,7 @@ impl Live {
             minter: Svc::default(),
             pending_use: false,
             ran: false,
+            model: CLOUD_MODELS[0].into(),
         }
     }
 
@@ -674,6 +684,12 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         }
         Msg::Prompt(v) => {
             ck.prompt = v.chars().take(PROMPT_CHARS).collect();
+            Task::none()
+        }
+        Msg::Model(m) => {
+            if CLOUD_MODELS.contains(&m.as_str()) {
+                ck.live.model = m;
+            }
             Task::none()
         }
         Msg::Check => {
@@ -1366,7 +1382,8 @@ fn plan_with_key(app: &mut App) -> Task<Message> {
         "segments": [{"source": "user", "content": prompt}],
         "label": "Cloud key",
         // consent: the user pressed Use for this request (the engine keeps the cloud planner off otherwise)
-        "cloud": {"dir": l.info.dir.display().to_string(), "password": l.password.clone(), "consent": true},
+        "cloud": {"dir": l.info.dir.display().to_string(), "password": l.password.clone(), "consent": true,
+                  "model": l.model.clone()},
     });
     app.run_error = None;
     app.current = None;
@@ -1646,6 +1663,15 @@ fn on_path(tool: &str) -> bool {
 #[cfg(test)]
 mod gas_wallet_tests {
     use super::*;
+
+    #[test]
+    fn the_model_list_is_the_engines() {
+        let py = include_str!("../../llm/cloud.py");
+        let line = py.lines().find(|l| l.starts_with("CLOUD_MODELS = (")).expect("llm/cloud.py has CLOUD_MODELS");
+        let engine: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        assert_eq!(engine, CLOUD_MODELS, "llm/cloud.py CLOUD_MODELS and cloudkey.rs CLOUD_MODELS differ");
+        assert!(py.contains(&format!("CLOUD_MODEL = \"{}\"", CLOUD_MODELS[0])), "the default model is listed first");
+    }
 
     #[test]
     fn relay_secret_follows_the_mode() {
