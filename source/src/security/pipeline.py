@@ -6,7 +6,7 @@ TIER = 0
 from collections.abc import Sequence
 from typing import Literal
 
-from . import secret_scan, tier1_encoding, tier3_confusables, tier4_provenance, unicode_policy as policy, user_text
+from . import content_risk, secret_scan, tier1_encoding, tier3_confusables, tier4_provenance, unicode_policy as policy, user_text
 from .tier2 import inspect_text, startup_check, visible_text
 from .models import Finding, RawSegment, SanitizationResult, Segment, Severity, Source
 
@@ -34,6 +34,7 @@ def sanitize(raw_segments: Sequence[RawSegment]) -> SanitizationResult:
             break
     findings.extend(tier4_provenance.run(segments))
     findings.extend(user_text.run(segments))           # WARN only: shown on the card, never blocks
+    findings.extend(content_risk.run(segments))        # WARN only: social-engineering signs in attachments
     return SanitizationResult(segments, findings, policy.POLICY_VERSION, policy.GLYPHGUARD_VERSION, policy.UNICODE_VERSION)
 
 

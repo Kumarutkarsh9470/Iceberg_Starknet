@@ -12,7 +12,10 @@ AMOUNT_FLAGS_NEED_ACK = True   # executor/verifier warnings (amount not written 
 import time
 
 from security import Severity
+from security.content_risk import CODES as CONTENT_RISK_CODES
 from security.user_text import CODES as USER_TEXT_CODES
+
+CARD_WARNING_CODES = USER_TEXT_CODES | CONTENT_RISK_CODES   # sanitizer WARN findings shown on the card, each ticked
 
 from .models import ApprovalRequest, PreparedAction, digest, view_digest
 
@@ -35,7 +38,7 @@ def build_request(state: dict, now: float) -> ApprovalRequest:
         required += [c for c in dict.fromkeys(f["code"] for f in amount_flags) if c not in required]
     if injection is not None and injection.suspected:
         required.append(INJECTION_ACK)
-    user_text = [f for f in (sanitized.findings if sanitized is not None else []) if f.code in USER_TEXT_CODES]
+    user_text = [f for f in (sanitized.findings if sanitized is not None else []) if f.code in CARD_WARNING_CODES]
     required += [c for c in dict.fromkeys(f.code for f in user_text) if c not in required]
 
     preview = {
