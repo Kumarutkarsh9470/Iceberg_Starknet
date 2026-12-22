@@ -114,4 +114,6 @@ decide; this report does not decide it.
 
 - Observed live `openrouter.ai` `POST /api/v1/keys` (`X1`), `GET /api/v1/keys?include_expired=true` (`X2`), `GET /api/v1/keys/{hash}` (`X3`), `openai/gpt-4o-mini` completion, and Sepolia `IcebergPool` `attestMint` + `settle` (`pool = 0x893240b5E63400F8ae4140bdf5904eA30d743837`, `chainId = 11155111`).
 - Release-binary 2PC timings recorded: mint handshake `1,564 ms`, `X1` `4,846 ms`, `X2` `3,305 ms`, Sepolia `attestMint` tx `21,992 ms` (`mintWallMs = 39,324 ms`); settle handshake `1,217 ms`, `X2` `3,455 ms`, `X3` `2,469 ms`, Sepolia `settle` tx `8,103 ms` (`settleWallMs = 19,740 ms`).
-- Remaining M0 open item: live Tor exit-node acceptance (V6) when Tor is installed/running.
+- ~~Remaining M0 open item: live Tor exit-node acceptance (V6) when Tor is installed/running.~~ Superseded: V6 is
+  recorded as passing in the table above, and `docs/LIVE_PARTY_VIEWS.md` records a later live run (2026-11-29) with
+  the member's traffic over Tor.

@@ -31,7 +31,7 @@ use crate::view::private::card;
 use crate::widget::{El, action, chip, dot, ic, icon, mono_block, pane, sized, spinner};
 
 const INTRO: &str = "Demo: a group shares one OpenRouter account; 2 of 3 minters issue keys no one can tie to a member.";
-const OFF_DEVICE: &str = "Prompts with this key leave this computer, redacted by the local model first.";
+const OFF_DEVICE: &str = "Prompts with this key leave this computer, redacted by the local model first. The key hides who asked, not what was asked: OpenRouter and the model provider read the request (amounts, tokens, wording).";
 
 pub fn view(app: &App) -> El<'_> {
     pane(app.pal, centered(app, "cloudkey", move || body(app)), true)

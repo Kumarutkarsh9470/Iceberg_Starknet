@@ -5,18 +5,25 @@ account. A member deposits tokens into a pool contract, later asks for a session
 with a zero-knowledge proof, and receives an API key that cannot be linked to the
 deposit. Three minter devices hold shares of the account's management key.
 
-**Status: milestones M0, M1, M2, M3, M4, and M5.** The pool contract, spend
-circuit, member client, mock OpenRouter server, offline `dealer` CLI, two-party
-cryptographic crates (`twopc`, `joint-tls`, `openrouter-mpc`), and real
-two-process `minter` binary pass unit, integration, and multi-process MPC E2E
-tests (`node e2e/run_mpc.mjs`). Live testnet + Tor integration (M6) and final
-review write-up (M7) remain.
+**Status: milestones M0 to M5; M6 live runs recorded; M7 remains.** The pool
+contract, spend circuit, member client, mock OpenRouter server, offline `dealer`
+CLI, two-party cryptographic crates (`twopc`, `joint-tls`, `openrouter-mpc`), and
+real two-process `minter` binary pass unit, integration, and multi-process MPC
+E2E tests (`node e2e/run_mpc.mjs`). The M6 live runs (Ethereum Sepolia pool,
+live `openrouter.ai`) are recorded in `docs/M0_VERIFICATION.md` ("Items verified
+in live M6") and `docs/LIVE_PARTY_VIEWS.md` (run of 2026-11-29: member traffic
+over Tor; the minters' 2PC link was direct encrypted TCP, not `.onion`). They
+were not re-run for this revision. The final review write-up (M7) remains.
 
 ## What this is not
 
 - Not production-ready.
 - Not secure against a malicious minter. See "Security level".
-- Does not hide prompts from OpenRouter.
+- Does not hide prompts from OpenRouter. **It hides who asked, not what was
+  asked:** OpenRouter and the model provider read every request in full (in
+  Iceberg, the planner input after local redaction: amounts, token symbols and
+  wording stay in clear). The key only stops them linking the request to the
+  member who paid for it.
 - The plain minter in this repository holds the whole management key and the
   whole minted key in one process. It is **test-only** and exists to exercise
   the contract, the client and the recovery paths. It is not the real minter.
@@ -126,5 +133,6 @@ log/state secret scans. Every key used is random and discarded.
 
 ## Not built or tested yet
 
-Testing against a live Tor daemon, testnet deployment, and a real OpenRouter test
-account (M6), followed by the final summary write-up (M7).
+The final summary write-up (M7). M6 (live Tor, Sepolia deployment, a real
+OpenRouter account) has recorded runs, listed under Status; a `.onion` link
+between the minters was not part of the recorded run.
