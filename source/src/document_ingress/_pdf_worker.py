@@ -75,7 +75,9 @@ def main() -> dict:
         return {"error": "pdf_resource_limits_unavailable"}
     sys.addaudithook(_deny_external)
     if len(sys.argv) > 7 and sys.argv[7]:
-        sys.path.append(sys.argv[7])     # Windows: the venv's site-packages (the base interpreter runs this)
+        # Windows: the venv's site-packages (the base interpreter runs this). First on the path, so the app's pinned
+        # pypdf wins over any other version installed into the base interpreter (which would fail the check below).
+        sys.path.insert(0, sys.argv[7])
     try:
         import pypdf
         if pypdf.__version__ != sys.argv[6]:
