@@ -19,11 +19,11 @@
 User segment 0: `what's my balance?`
 
 ```json
-{"kind":"plan","steps":[{"id":"bal","op":"call","fn":"get_balance","args":{"address":{"self":true}}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["what's my balance"]},"steps":[{"id":"bal","op":"call","fn":"get_balance","args":{"address":{"self":true}}}]}
 ```
 
 User segment 0: `show my transaction history`
 
 ```json
-{"kind":"plan","steps":[{"id":"history","op":"call","fn":"get_transaction_history","args":{"address":{"self":true}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["show my transaction history"]},"steps":[{"id":"history","op":"call","fn":"get_transaction_history","args":{"address":{"self":true}}}]}
 ```

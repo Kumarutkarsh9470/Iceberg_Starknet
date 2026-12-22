@@ -25,23 +25,23 @@ ETH is the collateral; USDC is what can be borrowed.
 User segment 0: `deposit 0.05 eth into aave`
 
 ```json
-{"kind":"plan","steps":[{"id":"s","op":"call","fn":"prepare_supply","args":{"asset":{"span":{"segment":0,"text":"eth"}},"amount":{"span":{"segment":0,"text":"0.05"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["deposit 0.05 eth"]},"steps":[{"id":"s","op":"call","fn":"prepare_supply","args":{"asset":{"span":{"segment":0,"text":"eth"}},"amount":{"span":{"segment":0,"text":"0.05"}}}}]}
 ```
 
 User segment 0: `borrow 20 usdc against my eth`
 
 ```json
-{"kind":"plan","steps":[{"id":"b","op":"call","fn":"prepare_borrow","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"20"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["borrow 20 usdc"]},"steps":[{"id":"b","op":"call","fn":"prepare_borrow","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"20"}}}}]}
 ```
 
 User segment 0: `pay back all my usdc loan`
 
 ```json
-{"kind":"plan","steps":[{"id":"r","op":"call","fn":"prepare_repay","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"all"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["pay back"]},"steps":[{"id":"r","op":"call","fn":"prepare_repay","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"all"}}}}]}
 ```
 
 User segment 0: `whats my health factor on aave`
 
 ```json
-{"kind":"plan","steps":[{"id":"p","op":"call","fn":"get_lending_position","args":{}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["whats my health factor"]},"steps":[{"id":"p","op":"call","fn":"get_lending_position","args":{}}]}
 ```

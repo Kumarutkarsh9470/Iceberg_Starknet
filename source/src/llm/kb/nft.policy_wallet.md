@@ -18,5 +18,5 @@ The user attaches the image; you cannot see it. The NFT always goes to the owner
 User segment 0: `mint an nft called Sunset Cat, description: my cat at dusk`
 
 ```json
-{"kind":"plan","steps":[{"id":"m","op":"call","fn":"prepare_mint_nft","args":{"name":{"span":{"segment":0,"text":"Sunset Cat"}},"description":{"span":{"segment":0,"text":"my cat at dusk"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["mint an nft"]},"steps":[{"id":"m","op":"call","fn":"prepare_mint_nft","args":{"name":{"span":{"segment":0,"text":"Sunset Cat"}},"description":{"span":{"segment":0,"text":"my cat at dusk"}}}}]}
 ```

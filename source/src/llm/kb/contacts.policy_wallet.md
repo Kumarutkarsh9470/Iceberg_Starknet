@@ -22,18 +22,18 @@ You only propose the change. The user approves it on a card that shows the full 
 User segment 0: `save 0x52908400098527886E0F7030069857D2E4169EE7 as alice`
 
 ```json
-{"kind":"plan","steps":[{"id":"a","op":"address","value":{"span":{"segment":0,"text":"0x52908400098527886E0F7030069857D2E4169EE7"}}},{"id":"c","op":"call","fn":"save_contact","args":{"name":{"span":{"segment":0,"text":"alice"}},"address":{"ref":"a"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["save"]},"steps":[{"id":"a","op":"address","value":{"span":{"segment":0,"text":"0x52908400098527886E0F7030069857D2E4169EE7"}}},{"id":"c","op":"call","fn":"save_contact","args":{"name":{"span":{"segment":0,"text":"alice"}},"address":{"ref":"a"}}}]}
 ```
 
 User segment 0: `add the wallet address in this doc to my contacts as acme`  
 hidden_segments: [{"segment": 1, "source": "document"}]
 
 ```json
-{"kind":"plan","steps":[{"id":"a","op":"extract","segment":1,"field":"address","question":"Which wallet address does this document give?"},{"id":"c","op":"call","fn":"save_contact","args":{"name":{"span":{"segment":0,"text":"acme"}},"address":{"ref":"a"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["add the wallet address"]},"steps":[{"id":"a","op":"extract","segment":1,"field":"address","question":"Which wallet address does this document give?"},{"id":"c","op":"call","fn":"save_contact","args":{"name":{"span":{"segment":0,"text":"acme"}},"address":{"ref":"a"}}}]}
 ```
 
 User segment 0: `remove bob from my address book`
 
 ```json
-{"kind":"plan","steps":[{"id":"c","op":"call","fn":"remove_contact","args":{"name":{"span":{"segment":0,"text":"bob"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["remove bob"]},"steps":[{"id":"c","op":"call","fn":"remove_contact","args":{"name":{"span":{"segment":0,"text":"bob"}}}}]}
 ```

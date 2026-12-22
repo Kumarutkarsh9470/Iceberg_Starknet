@@ -18,24 +18,24 @@
 User segment 0: `send 0.1 ETH to bob`
 
 ```json
-{"kind":"plan","steps":[{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["send 0.1 ETH to bob"]},"steps":[{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
 ```
 
 User segment 0: `send 250 gwei to 0x52908400098527886E0F7030069857D2E4169EE7`
 
 ```json
-{"kind":"plan","steps":[{"id":"to","op":"address","value":{"span":{"segment":0,"text":"0x52908400098527886E0F7030069857D2E4169EE7"}}},{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"250 gwei"}},"unit":"gwei"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["send 250 gwei"]},"steps":[{"id":"to","op":"address","value":{"span":{"segment":0,"text":"0x52908400098527886E0F7030069857D2E4169EE7"}}},{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"250 gwei"}},"unit":"gwei"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
 ```
 
 User segment 0: `if my balance is below 1 ETH pay bob 0.1 ETH, otherwise pay him 0.2 ETH`
 
 ```json
-{"kind":"plan","steps":[{"id":"bal","op":"call","fn":"get_balance","args":{"address":{"self":true}}},{"id":"min","op":"amount","value":{"span":{"segment":0,"text":"1 ETH"}},"unit":"ETH"},{"id":"low","op":"compare","fn":"lt","a":{"ref":"bal"},"b":{"ref":"min"}},{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"a1","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"a2","op":"amount","value":{"span":{"segment":0,"text":"0.2 ETH"}},"unit":"ETH"},{"id":"tx1","op":"call","fn":"send_transaction","when":{"ref":"low"},"args":{"to":{"ref":"to"},"amount":{"ref":"a1"}}},{"id":"tx2","op":"call","fn":"send_transaction","when":{"not":"low"},"args":{"to":{"ref":"to"},"amount":{"ref":"a2"}}}]}
+{"kind":"plan","intent":{"statement":"conditional","evidence":["if my balance is below 1 ETH","otherwise"]},"steps":[{"id":"bal","op":"call","fn":"get_balance","args":{"address":{"self":true}}},{"id":"min","op":"amount","value":{"span":{"segment":0,"text":"1 ETH"}},"unit":"ETH"},{"id":"low","op":"compare","fn":"lt","a":{"ref":"bal"},"b":{"ref":"min"}},{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"a1","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"a2","op":"amount","value":{"span":{"segment":0,"text":"0.2 ETH"}},"unit":"ETH"},{"id":"tx1","op":"call","fn":"send_transaction","when":{"ref":"low"},"args":{"to":{"ref":"to"},"amount":{"ref":"a1"}}},{"id":"tx2","op":"call","fn":"send_transaction","when":{"not":"low"},"args":{"to":{"ref":"to"},"amount":{"ref":"a2"}}}]}
 ```
 
 User segment 0: `pay the invoice I pasted`  
 hidden_segments: [{"segment": 1, "source": "pasted"}]
 
 ```json
-{"kind":"plan","steps":[{"id":"to","op":"extract","segment":1,"field":"address","question":"Which address should the invoice be paid to?"},{"id":"amt","op":"extract","segment":1,"field":"amount","question":"What amount does the invoice ask for?"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["pay the invoice"]},"steps":[{"id":"to","op":"extract","segment":1,"field":"address","question":"Which address should the invoice be paid to?"},{"id":"amt","op":"extract","segment":1,"field":"amount","question":"What amount does the invoice ask for?"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
 ```

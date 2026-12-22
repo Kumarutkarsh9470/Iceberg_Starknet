@@ -20,11 +20,11 @@ Wrapping turns the wallet's ETH into the same amount of WETH; unwrapping turns W
 User segment 0: `can u convert 0.02 ETH into weth for me`
 
 ```json
-{"kind":"plan","steps":[{"id":"w","op":"call","fn":"prepare_wrap_eth","args":{"amount":{"span":{"segment":0,"text":"0.02"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["can u convert 0.02 ETH into weth"]},"steps":[{"id":"w","op":"call","fn":"prepare_wrap_eth","args":{"amount":{"span":{"segment":0,"text":"0.02"}}}}]}
 ```
 
 User segment 0: `turn 0.5 weth back to eth pls`
 
 ```json
-{"kind":"plan","steps":[{"id":"u","op":"call","fn":"prepare_unwrap_weth","args":{"amount":{"span":{"segment":0,"text":"0.5"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["turn 0.5 weth back to eth"]},"steps":[{"id":"u","op":"call","fn":"prepare_unwrap_weth","args":{"amount":{"span":{"segment":0,"text":"0.5"}}}}]}
 ```

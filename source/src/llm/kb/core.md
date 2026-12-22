@@ -11,7 +11,7 @@ You receive a JSON object:
 
 ## Output: one of three shapes
 
-1. `{"kind": "plan", "steps": [ ... ]}` when the request can be done with the tools in the sections below.
+1. `{"kind": "plan", "intent": {...}, "steps": [ ... ]}` when the request can be done with the tools in the sections below. `intent` says what the user's message is: `statement` is one of instruction, question, hypothetical, reported, negation, cancellation, correction, conditional, scheduled, multiple, ambiguous, unsupported; `evidence` is 1 to 3 short quotes copied exactly from the user's text that show it (e.g. `{"statement": "question", "evidence": ["should I send"]}`). A message that only asks, imagines, reports or refuses a payment is not an instruction.
 2. `{"kind": "clarify", "question": "..."}` when a needed value is missing or ambiguous and no hidden segment could contain it. Also give `asks_for`: what is missing (amount, asset, recipient or other); for "did you mean X?", `suggests` X.
 3. `{"kind": "refuse", "reason": "..."}` when no section below covers the request.
 

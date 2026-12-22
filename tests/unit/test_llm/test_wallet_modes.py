@@ -16,7 +16,7 @@ import jsonschema
 import pytest
 
 from core import Segment, Source, parse_address
-from llm.planner import (KB_DIR, KB_HASHES, KB_MODULES, ROUTED_ONLY_MODULES, MODULE_TOOLS, PLLM, WALLET_MODES,
+from llm.planner import (KB_DIR, KB_HASHES, KB_MODULES, ROUTED_ONLY_MODULES, MODULE_TOOLS, PLLM, STATEMENTS, WALLET_MODES,
                          intents_for, kb_hash, kb_module, modules_for, parse_route, plan_json_schema, system_prompt_for,
                          tool_args)
 
@@ -165,13 +165,24 @@ class _Wallet:
         pass
 
 
+@pytest.mark.parametrize("mode", WALLET_MODES)
+def test_every_plan_example_states_its_intent_in_the_users_own_words(mode):
+    """LLM plan step 4: each example plan carries an intent frame whose evidence is copied exactly from its request."""
+    plans = [(t, o) for t, o in _examples(system_prompt_for(mode)) if o["kind"] == "plan"]
+    assert plans
+    for text, out in plans:
+        assert out["intent"]["statement"] in STATEMENTS, text
+        assert all(e in text for e in out["intent"]["evidence"]), (text, out["intent"])
+
+
 @pytest.mark.parametrize("text, out", [e for e in _examples(_pw_doc()) if e[1]["kind"] == "plan"])
 def test_policy_wallet_examples_reach_the_wallet(text, out):
     from executor import make_interpret_node
     wallet = _Wallet()
     from llm.planner import fix_spans
     segs = [Segment(Source.USER, text)]
-    state = {"sanitized": SimpleNamespace(segments=segs), "pllm": SimpleNamespace(plan=fix_spans(out, segs))}
+    plan = {k: v for k, v in out.items() if k != "intent"}   # the planner keeps the intent frame out of the plan
+    state = {"sanitized": SimpleNamespace(segments=segs), "pllm": SimpleNamespace(plan=fix_spans(plan, segs))}
     update = make_interpret_node(lambda: wallet, None, spend_rules=_Rules())(state)
     assert update["exec"].status == "ok", (text, update["exec"])
     assert [name for name, _ in wallet.calls] == [s["fn"] for s in out["steps"] if s["op"] == "call"]

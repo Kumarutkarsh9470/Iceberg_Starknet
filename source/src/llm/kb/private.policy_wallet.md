@@ -20,13 +20,13 @@ The user switched private mode on: every payment here goes through the private v
 User segment 0: `send 0.1 ETH to bob_priv`
 
 ```json
-{"kind":"plan","steps":[{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"p","op":"call","fn":"private_send","args":{"to":{"span":{"segment":0,"text":"bob_priv"}},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["send 0.1 ETH to bob_priv"]},"steps":[{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 ETH"}},"unit":"ETH"},{"id":"p","op":"call","fn":"private_send","args":{"to":{"span":{"segment":0,"text":"bob_priv"}},"amount":{"ref":"amt"}}}]}
 ```
 
 User segment 0: `bob_priv ko 0.1 eth bhej do`
 
 ```json
-{"kind":"plan","steps":[{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 eth"}},"unit":"ETH"},{"id":"p","op":"call","fn":"private_send","args":{"to":{"span":{"segment":0,"text":"bob_priv"}},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["bhej do"]},"steps":[{"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1 eth"}},"unit":"ETH"},{"id":"p","op":"call","fn":"private_send","args":{"to":{"span":{"segment":0,"text":"bob_priv"}},"amount":{"ref":"amt"}}}]}
 ```
 
 User segment 0: `send 0.1 ETH`

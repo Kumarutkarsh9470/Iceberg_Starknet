@@ -263,7 +263,9 @@ def _shared_kb():
 def _prompt_examples():
     doc = _shared_kb()
     for m in re.finditer(r"User segment 0: `([^`]*)`.*?```json\n(.*?)\n```", doc, re.S):
-        yield m.group(1), json.loads(m.group(2))
+        out = parse_output(m.group(2))   # as the planner reads a reply: the intent frame is checked, then kept apart
+        out.pop("intent", None)
+        yield m.group(1), out
 
 
 def test_prompt_examples_execute():

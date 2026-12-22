@@ -17,7 +17,7 @@ Token and swap fees are read-only estimates, not `get_swap_quote`. Clarify a mis
 User segment 0: "Pay Alice 0.04 ETH only if the transaction fee is at most 1 gwei. Otherwise pay Bob 0.02 ETH."
 
 ```json
-{"kind":"plan","steps":[
+{"kind":"plan","intent":{"statement":"conditional","evidence":["only if the transaction fee is at most 1 gwei","Otherwise"]},"steps":[
   {"id":"alice","op":"contact","name":{"span":{"segment":0,"text":"Alice"}}},
   {"id":"primary","op":"amount","value":{"span":{"segment":0,"text":"0.04 ETH"}},"unit":"ETH"},
   {"id":"threshold","op":"amount","value":{"span":{"segment":0,"text":"1 gwei"}},"unit":"gwei"},
@@ -39,11 +39,11 @@ Use an earlier `amount` step with the exact quoted amount and unit. Never invent
 User segment 0: `Estimate the network fee to send 0.05 ETH to alice.`
 
 ```json
-{"kind":"plan","steps":[{"id":"recipient","op":"contact","name":{"span":{"segment":0,"text":"alice"}}},{"id":"principal","op":"amount","value":{"span":{"segment":0,"text":"0.05 ETH"}},"unit":"ETH"},{"id":"quote","op":"call","fn":"estimate_transfer_fee","args":{"to":{"ref":"recipient"},"amount":{"ref":"principal"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["Estimate the network fee"]},"steps":[{"id":"recipient","op":"contact","name":{"span":{"segment":0,"text":"alice"}}},{"id":"principal","op":"amount","value":{"span":{"segment":0,"text":"0.05 ETH"}},"unit":"ETH"},{"id":"quote","op":"call","fn":"estimate_transfer_fee","args":{"to":{"ref":"recipient"},"amount":{"ref":"principal"}}}]}
 ```
 
 User segment 0: `what's the gas fee to send 5 usdc to bob`
 
 ```json
-{"kind":"plan","steps":[{"id":"recipient","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"quote","op":"call","fn":"estimate_token_transfer_fee","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"to":{"ref":"recipient"},"amount":{"span":{"segment":0,"text":"5"}}}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["what's the gas fee"]},"steps":[{"id":"recipient","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},{"id":"quote","op":"call","fn":"estimate_token_transfer_fee","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"to":{"ref":"recipient"},"amount":{"span":{"segment":0,"text":"5"}}}}]}
 ```

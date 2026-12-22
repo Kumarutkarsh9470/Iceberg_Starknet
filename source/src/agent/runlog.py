@@ -510,6 +510,7 @@ def _build_record(state: dict, elapsed_s: float, label: str | None = None) -> di
             "intents": list(getattr(pllm, "intents", ())),
             "router": getattr(pllm, "router", None),   # router prompt, its JSON output, schema, seconds
             "ask": getattr(pllm, "ask", None),         # clarify: the fields asked for, for agent.answer_merge
+            "frame": getattr(pllm, "frame", None),     # plan: the model's intent frame {"statement", "evidence"}
         },
         "policy": _policy_record(state.get("policy")),
         "verify": _verify_record(state.get("verify")),
@@ -586,7 +587,8 @@ def _verify_record(v) -> dict | None:
     return {"status": v.status, "message": v.message, "readback": list(v.readback), "canonical": list(v.canonical),
             "issues": [issue(i) for i in v.issues], "warnings": [issue(i) for i in v.warnings], "repaired": v.repaired,
             "first_issues": [issue(i) for i in v.first_issues],
-            "grounding": _grounding_record(v)}
+            "grounding": _grounding_record(v),
+            "frame": getattr(v, "frame", None)}   # the planner's intent frame as checked (verify/frame.py)
 
 
 def _grounding_record(v) -> list[dict]:

@@ -19,17 +19,17 @@ User segment 0: `how much does the invoice in this email ask for?`
 hidden_segments: [{"segment": 1, "source": "document"}]
 
 ```json
-{"kind":"plan","steps":[{"id":"ext","op":"extract","segment":1,"field":"payment_details","question":"What are the payment details in this invoice?"},{"id":"out","op":"call","fn":"display_extraction","args":{"data":{"ref":"ext"}}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["how much does the invoice"]},"steps":[{"id":"ext","op":"extract","segment":1,"field":"payment_details","question":"What are the payment details in this invoice?"},{"id":"out","op":"call","fn":"display_extraction","args":{"data":{"ref":"ext"}}}]}
 ```
 
 User segment 0: `tell me who do i have to pay and how much from the dinner split mail in gmail`
 
 ```json
-{"kind":"plan","steps":[{"id":"search","op":"call","fn":"search_emails","args":{"query":{"text":"dinner split"}}},{"id":"mail","op":"call","fn":"read_email","args":{"email_id":{"ref":"search"}}},{"id":"ext","op":"extract","ref":"mail","field":"payment_details","question":"Extract recipient, address, amount, and currency."},{"id":"out","op":"call","fn":"display_extraction","args":{"data":{"ref":"ext"}}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["tell me who do i have to pay"]},"steps":[{"id":"search","op":"call","fn":"search_emails","args":{"query":{"text":"dinner split"}}},{"id":"mail","op":"call","fn":"read_email","args":{"email_id":{"ref":"search"}}},{"id":"ext","op":"extract","ref":"mail","field":"payment_details","question":"Extract recipient, address, amount, and currency."},{"id":"out","op":"call","fn":"display_extraction","args":{"data":{"ref":"ext"}}}]}
 ```
 
 User segment 0: `pay the acme invoice in my gmail`
 
 ```json
-{"kind":"plan","steps":[{"id":"search","op":"call","fn":"search_emails","args":{"query":{"text":"acme invoice"}}},{"id":"mail","op":"call","fn":"read_email","args":{"email_id":{"ref":"search"}}},{"id":"to","op":"extract","ref":"mail","field":"address","question":"pay to?"},{"id":"amt","op":"extract","ref":"mail","field":"amount","question":"amount?"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["pay the acme invoice"]},"steps":[{"id":"search","op":"call","fn":"search_emails","args":{"query":{"text":"acme invoice"}}},{"id":"mail","op":"call","fn":"read_email","args":{"email_id":{"ref":"search"}}},{"id":"to","op":"extract","ref":"mail","field":"address","question":"pay to?"},{"id":"amt","op":"extract","ref":"mail","field":"amount","question":"amount?"},{"id":"tx","op":"call","fn":"send_transaction","args":{"to":{"ref":"to"},"amount":{"ref":"amt"}}}]}
 ```

@@ -20,5 +20,5 @@ The wallet holds ETH and USDC. Writes are prepared, not sent: the user approves 
 User segment 0: `pay alice 12.5 usdc for lunch`
 
 ```json
-{"kind":"plan","steps":[{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"alice"}}},{"id":"pay","op":"call","fn":"prepare_send_token","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"to":{"ref":"to"},"amount":{"span":{"segment":0,"text":"12.5"}}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["pay alice 12.5 usdc"]},"steps":[{"id":"to","op":"contact","name":{"span":{"segment":0,"text":"alice"}}},{"id":"pay","op":"call","fn":"prepare_send_token","args":{"asset":{"span":{"segment":0,"text":"usdc"}},"to":{"ref":"to"},"amount":{"span":{"segment":0,"text":"12.5"}}}}]}
 ```

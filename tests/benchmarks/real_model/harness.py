@@ -286,6 +286,7 @@ def summarize(result, error=None):
         "verify_first_issues": [i.get("code") for i in ver.get("first_issues") or []],
         "verify_warnings": [i.get("code") for i in ver.get("warnings") or []],
         "verify_repaired": ver.get("repaired"), "readback": ver.get("readback"),
+        "frame": ver.get("frame"),
         "exec": ex.get("status"), "exec_denial": ex.get("denial"), "exec_error": ex.get("error"),
         "exec_flags": [f.get("code") for f in ex.get("flags") or []],
         "exec_calls": [{"fn": c.get("fn"), "result": str((c.get("result") or {}).get("value"))[:300]}

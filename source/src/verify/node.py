@@ -34,7 +34,7 @@ def make_verify_node(planner: PLLM, contacts: Mapping[str, Address],
     def verify_plan_node(state: dict) -> dict:
         segments = state["sanitized"].segments
         result = verify(state["pllm"].plan, segments, contacts, last_chance=repair_rounds <= 0,
-                        policy_wallet=policy_wallet, follow_up=follow_up)
+                        policy_wallet=policy_wallet, follow_up=follow_up, frame=getattr(state["pllm"], "frame", None))
         rounds = 0
         update: dict = {}
         while result.status != "ok" and result.repairable and rounds < repair_rounds:
@@ -47,7 +47,8 @@ def make_verify_node(planner: PLLM, contacts: Mapping[str, Address],
                 break
             first = result.issues
             result = dataclasses.replace(verify(retry.plan, segments, contacts, last_chance=True,
-                                                policy_wallet=policy_wallet, follow_up=follow_up), repaired=True,
+                                                policy_wallet=policy_wallet, follow_up=follow_up,
+                                                frame=getattr(retry, "frame", None)), repaired=True,
                                          first_issues=first)
         if result.plan is not None:
             # Layer 1a corrected span offsets: the executor must run the corrected plan, not the planner's.

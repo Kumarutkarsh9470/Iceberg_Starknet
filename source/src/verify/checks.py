@@ -39,6 +39,7 @@ from core.tool_specs import CONTRACT_ACTIONS, FEE_TOOLS, LEND_ALL_TOOLS, LEND_AL
 from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_WRITE_TOOLS
 
 from . import advisories, cues, ordering, provenance, trace
+from . import frame as frame_check
 from .effects import Effect, Walk, WalkIssue, walk
 from .fees import FEE_REFERENCE, FeeGuard, FeeInputRequired, validate_fee_guard
 from .issues import Issue
@@ -66,6 +67,7 @@ class VerifyResult:
     trace: tuple[TraceGroup, ...] = ()    # each field of what the plan does, with the user's words it came from
 
     fee_guard: FeeGuard | None = None
+    frame: dict | None = None             # the planner's intent frame as checked (verify/frame.py record), for the log
 
     @property
     def repairable(self) -> bool:
@@ -133,7 +135,8 @@ def _shape_ok(plan: Any) -> bool:
 
 
 def verify(plan: Any, segments: Sequence[Segment], contacts: Mapping[str, Address],
-           last_chance: bool = False, *, policy_wallet: bool = False, follow_up: bool = False) -> VerifyResult:
+           last_chance: bool = False, *, policy_wallet: bool = False, follow_up: bool = False,
+           frame: dict | None = None) -> VerifyResult:
     """last_chance: no planner retry is left, so a mismatch with the user's own words becomes a tick-box, not a block.
     follow_up: the request is the original message plus answers to the planner's questions; where a value sits
     (an amount or recipient given in an answer, outside the first message's clause) is then a tick-box too."""
@@ -214,6 +217,9 @@ def verify(plan: Any, segments: Sequence[Segment], contacts: Mapping[str, Addres
     canon = tuple(canonical(e) for e in w.effects)
 
     issues = _walk_issues(w, outcome)
+    sends = any(e.kind == "send" for e in w.effects)
+    issues += frame_check.issues(frame, sends)        # a plan that sends against its own intent frame
+    frame_rec = frame_check.record(frame, user_text, sketch, sends)
     warnings = tuple(fixes) + tuple(_warning(i) for i in w.warnings)
     groups: tuple[trace.Group, ...] = ()
     if not issues:
@@ -230,9 +236,9 @@ def verify(plan: Any, segments: Sequence[Segment], contacts: Mapping[str, Addres
     if not issues:
         warnings += tuple(advisories.run(w.effects, view, contacts))   # acknowledged at approval, never block
         return VerifyResult("ok", tuple(w.effects), (), readback, canonical=canon, warnings=warnings, plan=out_plan,
-                            trace=groups)
+                            trace=groups, frame=frame_rec)
     return VerifyResult("clarify", tuple(w.effects), tuple(issues), readback, clarify_message(issues), canonical=canon,
-                        warnings=warnings, plan=out_plan, trace=groups)
+                        warnings=warnings, plan=out_plan, trace=groups, frame=frame_rec)
 
 
 def reject_message(issues: Sequence[Issue]) -> str:

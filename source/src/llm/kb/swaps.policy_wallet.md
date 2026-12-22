@@ -21,13 +21,13 @@
 User segment 0: `sell 0.001 eth for usdc`
 
 ```json
-{"kind":"plan","steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"eth"}},"asset_out":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"0.001"}}}},{"id":"s","op":"call","fn":"prepare_swap","args":{"quote":{"ref":"q"},"max_slippage_bps":{"const":50}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["sell 0.001 eth"]},"steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"eth"}},"asset_out":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"0.001"}}}},{"id":"s","op":"call","fn":"prepare_swap","args":{"quote":{"ref":"q"},"max_slippage_bps":{"const":50}}}]}
 ```
 
 User segment 0: `convert 25 USDC into ETH with 1% slippage`
 
 ```json
-{"kind":"plan","steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"USDC"}},"asset_out":{"span":{"segment":0,"text":"ETH"}},"amount":{"span":{"segment":0,"text":"25"}}}},{"id":"s","op":"call","fn":"prepare_swap","args":{"quote":{"ref":"q"},"max_slippage_bps":{"const":100}}}]}
+{"kind":"plan","intent":{"statement":"instruction","evidence":["convert 25 USDC into ETH"]},"steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"USDC"}},"asset_out":{"span":{"segment":0,"text":"ETH"}},"amount":{"span":{"segment":0,"text":"25"}}}},{"id":"s","op":"call","fn":"prepare_swap","args":{"quote":{"ref":"q"},"max_slippage_bps":{"const":100}}}]}
 ```
 
 User segment 0: `swap 0.01 eth`
@@ -45,5 +45,5 @@ User segment 0: `buy me 10 usdc`
 User segment 0: `how much usdc for 0.01 eth?`
 
 ```json
-{"kind":"plan","steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"eth"}},"asset_out":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"0.01"}}}}]}
+{"kind":"plan","intent":{"statement":"question","evidence":["how much usdc for 0.01 eth"]},"steps":[{"id":"q","op":"call","fn":"get_swap_quote","args":{"asset_in":{"span":{"segment":0,"text":"eth"}},"asset_out":{"span":{"segment":0,"text":"usdc"}},"amount":{"span":{"segment":0,"text":"0.01"}}}}]}
 ```

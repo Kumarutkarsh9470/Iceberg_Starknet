@@ -2,6 +2,11 @@
 from pathlib import Path
 
 MAX_ATTEMPTS = 2                                          # first try + one retry with the error
+STATEMENTS = ("instruction", "question", "hypothetical", "reported", "negation", "cancellation", "correction",
+              "conditional", "scheduled", "multiple", "ambiguous", "unsupported")
+                                                          # intent frame: what the user's message is (LLM plan step 4)
+MAX_EVIDENCE = 3                                          # intent frame: exact quotes that show the statement type
+MAX_EVIDENCE_CHARS = 120
 MAX_OUTPUT_CHARS = 8_000
 MAX_ERROR_CHARS = 500                                     # how much of a parse error is fed back
 MAX_FEEDBACK_CHARS = 1_000                                # verifier feedback (plan + USER text only)
@@ -76,20 +81,20 @@ MODULE_TOOLS = {     # the `call` tools each kb file documents (tests check its 
                                "prepare_repay"),
 }
 KB_HASHES = {   # Keccak-256 of each kb/<name>.md (CRLF -> LF); after editing one, re-pin with `python src/llm/pin_kb.py`
-    "balance_history": "421f3e4d49b18bb7456b62bcf07e44d54fbe445ae7ba542a2495bb152db96775",
-    "contacts.policy_wallet": "c8eb8312d323a06a378df65904d04fce647df3ac67f4917a1434597f6164419d",
-    "core": "f9264ac256e78ec50f4c869e1f4bd8f633ad4c695c85d73b0e9140a5ea9b0153",
-    "email": "36e2a48e83f148934105be3361b1d66d13e1da2815888c9bbf20d1c8dd6a07f9",
-    "eth_send": "cee04fcc39a8360e09fd399811954024dc42e931cf9a3c5487302bf206b9dc2d",
-    "fees.policy_wallet": "f424e41687ab064d0587c694029b271e01f72b47fe64bfc71c44ced6106fec2c",
-    "nft.policy_wallet": "1f7ca10c9ec4699743f5e0ee5eb8a3a5186bd5cfbe80c5f030476c3c3e187570",
-    "private.policy_wallet": "d7953ab83555367a8246c7d9a9a70e9d460efe6d1a0e86bf26e3aa0fece17e50",
-    "protocol.policy_wallet": "f32347b6e2ca93c4fbc51ad9fabc64cb27b5bcf7bd33fb9986aaa63b02fb3d7a",
+    "balance_history": "66b59aa44ee9b68169d72c3b5a4af6051072c24ef18a857055285c777c99a886",
+    "contacts.policy_wallet": "cee53b01c4ca0972c627bfa984e4a4a7c79dcc4791d0a647c2760c678f3c8286",
+    "core": "90a178bd79fa18d6cdb674e0a07274b5f746c58641f4811666a67551e298f16e",
+    "email": "4de05acfa5731edde744b2fcfd33d4306985fe1a3c6d7122269adc1864aaaf8e",
+    "eth_send": "527b25b9ad79d8fa00dedbb366f9ebd4ab1e94041bcf434a7bd45ac81ab992c1",
+    "fees.policy_wallet": "92ad7c556ced58eaa8411fcc7a435075eb5016e411a655a53a78cd6930ef85fc",
+    "nft.policy_wallet": "eed1a8d75919808a62124d8f86b76b3f9d3b8151f478a8360d7288af8e59719d",
+    "private.policy_wallet": "86e44339cb4dde83d4a43f3243083dd3dfc4c96687253a489a2a9c1c8eae9f91",
+    "protocol.policy_wallet": "f25a02717a60b8a282d8096c3fbad9c04470cd16abc22082d0ac4ab472599112",
     "router": "c363741c50d71cdaf02d60c937a4c971b8a40eb4a336be5431e4f079422e879d",
     "spending_rules": "6694885a978c3b4489a1e2730781daa18f312417edd56d1a23a323c81ed871c1",
-    "swaps.policy_wallet": "7185381ab9fbd4d01729fcfcc4605bf5235af413dad783520d098d3242b3343e",
-    "tokens.policy_wallet": "3b335f9e1f9d20ba18ccd32ba1152e3495987725edb1663d41d274dda7f045d5",
-    "wrap.policy_wallet": "0473027119efc3d7904684d56a545df4b2005aea945bcaa4a639d810153e994f",
+    "swaps.policy_wallet": "16823b31c0af0a03e8392cb852dcc3ca53551f833c2fac515b3eee5132463c45",
+    "tokens.policy_wallet": "253b542d3e216046a1d7f6bccc7dc3b4e9a5279a01b6e3545440205ad35968c7",
+    "wrap.policy_wallet": "1b33a00d26702883198672ab66c5f0d60ed0fd44f43ad5b930701f1a332703c5",
 }
 
 # Asset-tool args that take one part of an amount like "0.001 eth": the number ("0.001") or the symbol ("eth").
@@ -227,6 +232,8 @@ class PlanResult:
     router: dict | None = None        # {"system", "output", "schema", "seconds", "error"}: the router call (audit/UI)
     ask: dict | None = None           # clarify only: {"asks_for": [...], "suggests": {...}}, read by agent.answer_merge
     error: str | None = None          # failed only: the technical cause (model down, last parse error), for the run log
+    frame: dict | None = None         # plan only: the model's intent frame {"statement", "evidence"} (verify/frame.py);
+                                      # kept out of `plan`, so the executor never sees it. None: a code-written plan
 
 
 # What the user is told when no plan comes back. The technical cause goes to PlanResult.error.
@@ -379,9 +386,9 @@ class PLLM:
         schema_hash = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
 
         def result(kind: Kind, plan: dict | None, msg: str | None, attempts: int, edit: dict | None = None,
-                   ask: dict | None = None, error: str | None = None) -> PlanResult:
+                   ask: dict | None = None, error: str | None = None, frame: dict | None = None) -> PlanResult:
             return PlanResult(kind, plan, msg, attempts, tuple(raws), message, tuple(prompts), system, edit,
-                              schema_hash, intents, router, ask, error)
+                              schema_hash, intents, router, ask, error, frame)
 
         if over is not None:
             kind, text, detail = over
@@ -418,8 +425,9 @@ class PLLM:
                 return result("refuse", None, out["reason"], attempt)
             if out["kind"] == "policy_edit":
                 return result("policy_edit", None, None, attempt, edit=out)
+            frame = out.pop("intent", None)
             return result("plan", drop_redundant_steps(fix_spans(contact_addresses(out, contacts), segments)), None,
-                          attempt)
+                          attempt, frame=frame)
         return result("failed", None, FAILED_MESSAGE, MAX_ATTEMPTS, error=error)
 
 
@@ -483,6 +491,16 @@ def build_input(segments: Sequence[Segment], contacts: Iterable[str], current_ru
     return json.dumps(payload, ensure_ascii=False, indent=1)
 
 
+def _frame(intent) -> dict:
+    """The intent frame as the schema describes it; a malformed one is an error the retry can fix."""
+    if (not isinstance(intent, dict) or set(intent) != {"statement", "evidence"} or intent["statement"] not in STATEMENTS
+            or not isinstance(intent["evidence"], list) or not 1 <= len(intent["evidence"]) <= MAX_EVIDENCE
+            or not all(isinstance(e, str) and e.strip() and len(e) <= MAX_EVIDENCE_CHARS for e in intent["evidence"])):
+        raise ValueError(f"intent must be {{'statement': one of {', '.join(STATEMENTS)}, 'evidence': [1-{MAX_EVIDENCE} "
+                         "exact quotes from the user's text]}")
+    return {"statement": intent["statement"], "evidence": [e.strip() for e in intent["evidence"]]}
+
+
 def parse_output(raw: str) -> dict:
     """Top-level shape only. Step contents are the executor's job; change contents are checked by the signer."""
     if not raw.strip():
@@ -494,8 +512,10 @@ def parse_output(raw: str) -> dict:
         raise ValueError("output must be a JSON object")
     kind = out.get("kind")
     if kind == "plan":
-        if set(out) != {"kind", "steps"} or not isinstance(out["steps"], list) or not out["steps"]:
-            raise ValueError("plan must be exactly {'kind': 'plan', 'steps': [<at least one step>]}")
+        if set(out) - {"intent"} != {"kind", "steps"} or not isinstance(out["steps"], list) or not out["steps"]:
+            raise ValueError("plan must be exactly {'kind': 'plan', 'intent': {...}, 'steps': [<at least one step>]}")
+        if "intent" in out:
+            out["intent"] = _frame(out["intent"])
     elif kind == "policy_edit":
         if set(out) != {"kind", "changes"} or not isinstance(out["changes"], list) or not out["changes"]:
             raise ValueError("policy_edit must be exactly {'kind': 'policy_edit', 'changes': [<at least one change>]}")
@@ -788,6 +808,13 @@ def _any(*alts: dict) -> dict:
     return {"anyOf": list(alts)}
 
 
+# Intent frame (LLM plan step 4): what the user's message is, and the exact words that show it. Checked against the
+# user's text and the code's own reading in verify/frame.py; it never supplies a value to the plan.
+FRAME = _obj({"statement": {"enum": list(STATEMENTS)},
+              "evidence": {"type": "array", "items": {"type": "string", "maxLength": MAX_EVIDENCE_CHARS},
+                           "minItems": 1, "maxItems": MAX_EVIDENCE}})
+
+
 def _step(op: str, fields: dict, extra: dict | None = None) -> dict:
     props = {"id": ID, "op": {"const": op}, **(extra or {}), **fields, "when": WHEN}
     optional = {"when"} | OPTIONAL_FIELDS.get(op, frozenset())
@@ -883,6 +910,7 @@ def plan_json_schema(allow_policy_edit: bool = False, wallet_mode: str = DEFAULT
     """tools: a routed request admits only its kb files' tools (None: everything the mode's full prompt has)."""
     plan = _obj({
         "kind": {"const": "plan"},
+        "intent": FRAME,
         "steps": {"type": "array", "items": _any(*step_schemas(wallet_mode, tools)), "minItems": 1,
                   "maxItems": MAX_PLAN_STEPS},
     })
