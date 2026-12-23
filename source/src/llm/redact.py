@@ -94,17 +94,29 @@ class Masker:
     """One placeholder map for one planner call."""
 
     def __init__(self):
-        self.map: dict[str, str] = {}          # "[CONTACT_1]" -> "acc1"
-        self._by_value: dict[str, str] = {}    # casefolded value -> placeholder
+        self.map: dict[str, str] = {}          # "[CONTACT_1]" -> "acc1", the exact spelling it restores to
+        self._by_value: dict[str, str] = {}    # casefolded value -> its first placeholder
+        self._exact: dict[str, str] = {}       # exact spelling -> placeholder
 
     def placeholder(self, kind: str, value: str) -> str:
         key = value.casefold()
         ph = self._by_value.get(key)
         if ph is None:
-            n = sum(1 for p in self.map if p.startswith(f"[{kind}_")) + 1
-            ph = f"[{kind}_{n}]"
-            self.map[ph], self._by_value[key] = value, ph
+            ph = self._by_value[key] = self._new(kind, value)
         return ph
+
+    def _new(self, kind: str, value: str) -> str:
+        n = sum(1 for p in self.map if p.startswith(f"[{kind}_")) + 1
+        ph = f"[{kind}_{n}]"
+        self.map[ph], self._exact[value] = value, ph
+        return ph
+
+    def _spelled(self, ph: str, surface: str) -> str:
+        """The placeholder for this exact spelling of ph's value. Matching ignores case ("Bob" is the contact "bob"),
+        but the reply's spans are checked against the text as the user typed it, so each spelling gets its own
+        placeholder and restores to itself."""
+        found = self._exact.get(surface)
+        return found if found is not None else self._new(ph[1:ph.rindex("_")], surface)
 
     def known(self, value: str) -> bool:
         return value.casefold() in self._by_value
@@ -127,7 +139,7 @@ class Masker:
             pat = re.escape(v)
             if re.match(r"\w", v) and re.search(r"\w$", v):
                 pat = rf"(?<!\w){pat}(?!\w)"
-            text = re.sub(pat, lambda _m, ph=ph: ph, text, flags=re.IGNORECASE)
+            text = re.sub(pat, lambda m, ph=ph: self._spelled(ph, m.group(0)), text, flags=re.IGNORECASE)
         return text
 
     def restore(self, text: str) -> str:
@@ -216,7 +228,8 @@ def redact(prompt: str, local: ChatFn) -> tuple[str, Masker]:
             if not m.known(value):
                 m.placeholder(kind, value)
     sent = _map_strings({k: v for k, v in obj.items() if k != "contacts"}, m.apply)
-    sent["contacts"] = sorted(p for p in m.map if p.startswith("[CONTACT_"))
+    used = json.dumps(sent, ensure_ascii=False) + m.apply(tail)
+    sent["contacts"] = sorted(p for p in m.map if p.startswith("[CONTACT_") and p in used)
     if task is not None:
         sent["follow_up"] = {"task": task, **sent["follow_up"]}
     out = json.dumps(sent, ensure_ascii=False, indent=1) + m.apply(tail)

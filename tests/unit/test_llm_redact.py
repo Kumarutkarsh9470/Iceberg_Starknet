@@ -112,3 +112,17 @@ def test_the_remote_model_is_told_what_placeholders_are_only_when_there_are_some
     chat("sys", _input("what is my balance"), {})
     assert systems == ["sys" + PLACEHOLDER_NOTE, "sys"]
     assert "[CONTACT_1]" in PLACEHOLDER_NOTE and "acme" not in PLACEHOLDER_NOTE
+
+
+def test_a_name_restores_as_the_user_typed_it_not_as_the_book_spells_it():
+    # the span check compares quoted text with the user's text as typed: "Bob" must come back as "Bob"
+    out, m = redact(_input("Transfer 15 USDC to Bob, then 1 USDC to bob", contacts=("bob",)), _local([]))
+    sent = json.loads(out)
+    text = sent["user_segments"][0]["text"]
+    assert "bob" not in text.casefold().replace("[contact_", "")
+    big, small = (ph for ph in sorted(m.map) if ph.startswith("[CONTACT_") and m.map[ph] in ("Bob", "bob") and ph in text)
+    assert {m.map[big], m.map[small]} == {"Bob", "bob"}
+    assert sorted(sent["contacts"]) == sorted([big, small])   # only placeholders the input uses are listed
+    reply = json.dumps({"steps": [{"name": {"span": {"text": ph}}} for ph in (big, small)]})
+    names = [s["name"]["span"]["text"] for s in json.loads(restore_reply(reply, m))["steps"]]
+    assert sorted(names) == ["Bob", "bob"]
