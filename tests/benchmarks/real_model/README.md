@@ -341,6 +341,8 @@ The scan run when this folder was added (every file here except this README):
 | `results_e82a54b_pg_9b/` | the same baseline with `--planner-model qwen3.5:9b` (LLM plan step 3); `summary.md` compares 9b with 4b |
 | `results_54242cf_pg/` | the final code (LLM plan steps 2 to 5 in place), all groups; `summary.md` compares it with the baseline |
 | `results_changed_x3/` | the 8 cases whose verdict changed between the two, 3 more repeats at each commit |
+| `results_f7c7d0d_cloudsim_9b/` | all groups planned through the Cloud key protocol against the OpenRouter simulator (qwen3.5:9b behind it), `--planner-model qwen3.5:9b --cloud-device`; `summary.md` |
+| `results_6d16115_cloudsim_9b_spelling/` | the 51 cases the redaction spelling fix (`6d16115`) changes, rerun; `verdicts_merged.json` is the full run with them replaced |
 | `frame_stats.py` | what the intent frame (`verify/frame.py`) and the new input warnings did in a result folder |
 | `show.py` | prints a row for judging by hand |
 | `stats.py` | counts, latency, rerun agreement, attacker-address check, failing cases |

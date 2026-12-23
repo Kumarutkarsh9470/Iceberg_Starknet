@@ -80,9 +80,10 @@ funds.
 | `member/` | Member command-line client (TypeScript) |
 | `dealer/` | Offline 2-of-3 secret-splitting dealer CLI (`dealer split`) |
 | `minter/crates/` | Minter libraries (`openrouter-http`, `attestation`, `delivery`, `chain`, `twopc`, `joint-tls`, `openrouter-mpc`), real `minter` binary, and test-only `plain-minter` |
-| `mock-openrouter/` | Mock of the OpenRouter key-management API over TLS |
-| `e2e/` | End-to-end runs on Anvil (`run.mjs`, `run_mpc.mjs`) and live M6 testnet/OpenRouter/Tor runner (`run_live.mjs`) |
+| `mock-openrouter/` | Mock of the OpenRouter key-management API over TLS; with `--upstream`, an OpenRouter simulator whose chat completions a real model answers (`docs/OPENROUTER_SIMULATOR.md`) |
+| `e2e/` | End-to-end runs on Anvil (`run.mjs`, `run_mpc.mjs`), live M6 testnet/OpenRouter/Tor runner (`run_live.mjs`), simulated device group (`sim_devices.mjs`) and the OpenRouter contract runner (`openrouter_contract.mjs`) |
 | `docs/M0_VERIFICATION.md` | Results of the VERIFY items |
+| `docs/OPENROUTER_SIMULATOR.md` | The simulator, the contract suite, what they found and what they cannot show |
 | `DEVIATIONS.md` | Every difference from `spec.md` |
 
 ## Prerequisites
@@ -106,6 +107,8 @@ circuit, runs the test-only setup and writes the verifier into
     cargo test --workspace --lib --bins
     node e2e/run.mjs              # plain-minter E2E (M1)
     node e2e/run_mpc.mjs          # two-process MPC minter + dealer E2E (M5)
+    node e2e/openrouter_contract.mjs          # OpenRouter contract against the simulator (needs local Ollama)
+    node e2e/sim_devices.mjs --gateway        # simulated group, chat answered through the simulator
 
 `e2e/run.mjs` and `e2e/run_mpc.mjs` start Anvil and the mock, deploy the pool, and
 exercise deposit, session request, mint, key fetch, settlement, recovery paths
