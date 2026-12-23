@@ -237,6 +237,8 @@ pub enum COp {
     Status(Slot),
     /// A signer ticket for one process; then `Msg` runs again with it in memory.
     Keys(Box<Msg>),
+    /// planner.set: plan every request with the key, or on this computer again.
+    Planner,
 }
 
 /// An engine signer ticket for one device process (`pw.cloud.signer`): not a key, it lets that process ask the
@@ -290,6 +292,8 @@ pub enum Msg {
     Use,
     StopUse,
     Reveal(PathBuf),
+    /// Plan every request of this session with the key (true), or on this computer again (false).
+    PlanAll(bool),
 }
 
 impl std::fmt::Debug for Msg {
@@ -317,6 +321,7 @@ impl std::fmt::Debug for Msg {
             Msg::Cards(c) => write!(f, "Cards({})", c.len()),
             Msg::JoinPicked(p) => write!(f, "JoinPicked({p:?})"),
             Msg::Reveal(p) => write!(f, "Reveal({p:?})"),
+            Msg::PlanAll(on) => write!(f, "PlanAll({on})"),
             Msg::Run => f.write_str("Run"),
             Msg::Stop => f.write_str("Stop"),
             Msg::Check => f.write_str("Check"),
@@ -582,6 +587,8 @@ pub struct CloudKey {
     pub started: Option<std::time::Instant>,
     pub finished: Option<std::time::Duration>,
     pub live: Live,
+    /// The engine plans every request with the key: the model (planner.set). None: on this computer.
+    pub plan_all: Option<String>,
     next_id: u64,
     jobs: Vec<Job>,
 }
@@ -601,6 +608,7 @@ impl CloudKey {
             started: None,
             finished: None,
             live: Live::new(),
+            plan_all: None,
             next_id: 0,
             jobs: Vec::new(),
         }
@@ -860,6 +868,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             fail_running(&mut ck.live.use_steps, "stopped");
             Task::none()
         }
+        Msg::PlanAll(on) => plan_all(app, on),
         Msg::Reveal(path) => {
             reveal(&path);
             Task::none()
@@ -1299,6 +1308,21 @@ fn ensure_keys(app: &mut App, gas: bool, relay: bool, then: Msg) -> Option<Task<
 }
 
 pub fn on_reply(app: &mut App, op: COp, r: Result<Value, crate::engine::Failure>) -> Task<Message> {
+    if let COp::Planner = op {
+        match r {
+            Ok(v) => {
+                let model = planner_model(&v);
+                let msg = match &model {
+                    Some(m) => format!("Every request is now planned by {m} with your Cloud key."),
+                    None => "Requests are planned on this computer again.".to_owned(),
+                };
+                app.cloud.plan_all = model;
+                app.toast(Tone::Ok, &msg);
+            }
+            Err(e) => app.cloud.live.error = Some(e.message),
+        }
+        return Task::none();
+    }
     let l = &mut app.cloud.live;
     match (op, r) {
         (COp::Wallets | COp::Unlock | COp::Lock, Ok(v)) => {
@@ -1364,7 +1388,32 @@ pub fn on_reply(app: &mut App, op: COp, r: Result<Value, crate::engine::Failure>
             l.error = Some(e.message);
             Task::none()
         }
+        (COp::Planner, _) => Task::none(),   // answered above
     }
+}
+
+/// The model of the engine's planner source (planner.get / planner.set reply); None: plans on this computer.
+pub fn planner_model(v: &Value) -> Option<String> {
+    (v.get("source").and_then(Value::as_str) == Some("cloud"))
+        .then(|| v.get("model").and_then(Value::as_str).unwrap_or("?").to_owned())
+}
+
+/// Every request of this session planned with the key (the engine's planner source), or on this computer again.
+/// Turning it on is the user's consent for each later request's redacted planner input to go to OpenRouter; the
+/// engine keeps the device password in memory until logout or until this is turned off.
+fn plan_all(app: &mut App, on: bool) -> Task<Message> {
+    let l = &mut app.cloud.live;
+    let params = if on {
+        if !l.info.joined || l.password.is_empty() {
+            l.error = Some("join a group and enter this device's password first".into());
+            return Task::none();
+        }
+        serde_json::json!({"source": "cloud", "dir": l.info.dir.display().to_string(), "password": l.password.clone(),
+                           "consent": true, "model": l.model.clone()})
+    } else {
+        serde_json::json!({"source": "local"})
+    };
+    app.call(crate::app::Op::CloudKey(COp::Planner), "planner.set", params)
 }
 
 /// The key is in this device's member wallet: run the prompt through the whole Iceberg pipeline (sanitize, plan,
@@ -1663,6 +1712,19 @@ fn on_path(tool: &str) -> bool {
 #[cfg(test)]
 mod gas_wallet_tests {
     use super::*;
+
+    #[test]
+    fn the_planner_source_reply_names_the_cloud_model_or_none() {
+        let cloud = serde_json::json!({"source": "cloud", "model": "openai/gpt-4o-mini", "dir": "C:/d"});
+        assert_eq!(planner_model(&cloud).as_deref(), Some("openai/gpt-4o-mini"));
+        assert_eq!(planner_model(&serde_json::json!({"source": "local"})), None);
+        assert_eq!(planner_model(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn plan_all_is_not_a_secret_in_debug_output() {
+        assert_eq!(format!("{:?}", Msg::PlanAll(true)), "PlanAll(true)");
+    }
 
     #[test]
     fn the_model_list_is_the_engines() {

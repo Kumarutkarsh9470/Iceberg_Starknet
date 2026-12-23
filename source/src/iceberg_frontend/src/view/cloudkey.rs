@@ -670,6 +670,18 @@ fn use_section(app: &App) -> El<'_> {
         note(p, "$ = key limit. Only the planner runs on OpenRouter; names, addresses and unmentioned contacts are masked. Payments still need your approval."),
     ]
     .spacing(8);
+    // The main flow: every request of the session planned with the key, not only the one typed here.
+    let plan_all = match &ck.plan_all {
+        Some(m) => row![
+            action("plan on this computer again", Some(Message::CloudKey(Msg::PlanAll(false))), theme::secondary(p)),
+            text(format!("All your requests are planned by {m} with this key.")).size(SIZE_S).color(p.accent),
+        ],
+        None => row![
+            action("plan all my requests with this key", (l.info.joined && !l.password.is_empty()).then_some(Message::CloudKey(Msg::PlanAll(true))), theme::secondary(p)),
+            text("Until logout. Each request's redacted planner input goes to OpenRouter; if the key fails, the request is planned on this computer.").size(SIZE_XS).color(p.faint),
+        ],
+    };
+    col = col.push(plan_all.spacing(8).align_y(Alignment::Center));
     if !running && !can {
         if let Some(why) = l.missing_secret() {
             col = col.push(text(format!("To run: {why}")).size(SIZE_XS).color(p.warn));
