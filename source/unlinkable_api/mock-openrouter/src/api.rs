@@ -1,8 +1,11 @@
-//! HTTP routing of the mock: the key-management endpoints plus a test hook.
+//! HTTP routing of the mock: the key-management endpoints, chat completions (echo, or gateway.rs with
+//! `--upstream`), plus a test hook.
 
 // --- TUNABLE PARAMETERS ---
-/// Largest accepted request body.
+/// Largest accepted request body of the key-management endpoints.
 const MAX_BODY_BYTES: usize = 64 * 1024;
+/// Largest accepted chat request body (the Iceberg planner sends its system prompt and plan schema).
+const MAX_CHAT_BODY_BYTES: usize = 2 * 1024 * 1024;
 /// Chunk size used when chunked responses are enabled.
 const RESPONSE_CHUNK_BYTES: usize = 48;
 /// Path prefix of the test-only hooks (not part of the real service).
@@ -23,6 +26,7 @@ use hyper::header::{AUTHORIZATION, CONTENT_TYPE};
 use hyper::{Method, Request, Response, StatusCode};
 use serde_json::{json, Value};
 
+use crate::gateway::{self, Upstream};
 use crate::store::KeyStore;
 
 pub type Body = BoxBody<Bytes, Infallible>;
@@ -32,6 +36,8 @@ pub struct AppState {
     /// Send bodies with chunked transfer encoding instead of Content-Length.
     pub chunked_responses: bool,
     pub store: Mutex<KeyStore>,
+    /// Gateway mode: chat completions go to this upstream model. `None`: the echo reply.
+    pub upstream: Option<Upstream>,
 }
 
 pub async fn handle(state: Arc<AppState>, request: Request<Incoming>) -> Response<Body> {
@@ -129,16 +135,19 @@ async fn create(state: &AppState, request: Request<Incoming>) -> (StatusCode, Va
     (StatusCode::CREATED, json!({ "data": record.metadata(), "key": secret }))
 }
 
-/// Mock chat completion with a minted key: no model runs. The reply quotes the prompt back so a demo
+/// Mock chat completion with a minted key, echo mode (no `--upstream`): no model runs. The reply quotes the prompt back so a demo
 /// shows what the provider received, and a fixed cost is added to the key's usage (so settle has
 /// something to pay).
 async fn chat(state: &AppState, bearer: Option<&str>, request: Request<Incoming>) -> (StatusCode, Value) {
     let Some(secret) = bearer else {
         return error(StatusCode::UNAUTHORIZED, "Invalid API key");
     };
-    let Some(body) = read_json(request).await else {
+    let Some((body, bytes)) = read_json_bytes(request, MAX_CHAT_BODY_BYTES).await else {
         return error(StatusCode::BAD_REQUEST, "Invalid JSON body");
     };
+    if let Some(upstream) = &state.upstream {
+        return gateway_chat(state, upstream, secret, &body, &bytes).await;
+    }
     let model = body.get("model").and_then(Value::as_str).unwrap_or("mock/echo").to_owned();
     let prompt = body
         .get("messages")
@@ -172,6 +181,51 @@ async fn chat(state: &AppState, bearer: Option<&str>, request: Request<Incoming>
     )
 }
 
+/// Gateway mode (gateway.rs): the minted key is checked, the request goes to the upstream model, and the reply's
+/// cost is added to the key's usage.
+async fn gateway_chat(state: &AppState, upstream: &Upstream, secret: &str, body: &Value, bytes: &[u8]) -> (StatusCode, Value) {
+    if let Err(reason) = state.store.lock().expect("store lock").usable(secret) {
+        let status = if reason == "Key limit exceeded" { StatusCode::PAYMENT_REQUIRED } else { StatusCode::UNAUTHORIZED };
+        return error(status, reason);
+    }
+    let Some(model) = body.get("model").and_then(Value::as_str) else {
+        return error(StatusCode::BAD_REQUEST, "model is required");
+    };
+    let Some(upstream_model) = upstream.models.get(model) else {
+        return error(StatusCode::BAD_REQUEST, &format!("{model} is not a valid model ID"));
+    };
+    if !body.get("messages").is_some_and(|m| m.as_array().is_some_and(|m| !m.is_empty())) {
+        return error(StatusCode::BAD_REQUEST, "messages must be a non-empty array");
+    }
+    if gateway::requires_structured(body) && !upstream.structured {
+        return error(StatusCode::NOT_FOUND, "No endpoints found that can handle the requested parameters.");
+    }
+    let sent = match gateway::request_text(upstream.kind, body, bytes, upstream_model, &upstream.extra) {
+        Ok(sent) => sent,
+        Err(reason) => return error(StatusCode::BAD_REQUEST, &reason),
+    };
+    let (status, text) = match gateway::call(upstream, sent).await {
+        Ok(answer) => answer,
+        Err(reason) => return gateway::provider_error(StatusCode::BAD_GATEWAY, &reason),
+    };
+    if !status.is_success() {
+        return gateway::provider_error(status, &text);
+    }
+    let Ok(reply) = serde_json::from_str::<Value>(&text) else {
+        return gateway::provider_error(StatusCode::BAD_GATEWAY, "upstream reply is not JSON");
+    };
+    let reply = gateway::normalize(upstream.kind, reply);
+    let (prompt_tokens, completion_tokens) = gateway::tokens(&reply);
+    let cost = gateway::cost(&upstream.prices, model, prompt_tokens, completion_tokens);
+    match gateway::reply(model, upstream_model, &reply, cost) {
+        Ok(shaped) => {
+            state.store.lock().expect("store lock").add_usage(secret, cost);
+            (StatusCode::OK, shaped)
+        }
+        Err(reason) => gateway::provider_error(StatusCode::BAD_GATEWAY, reason.as_str()),
+    }
+}
+
 /// Test hook: `POST /__mock/keys/{hash}/usage` with body `{"usage": <USD>}`.
 async fn admin(
     state: &AppState,
@@ -199,9 +253,19 @@ async fn admin(
 }
 
 async fn read_json(request: Request<Incoming>) -> Option<Value> {
-    let body = Limited::new(request.into_body(), MAX_BODY_BYTES);
+    read_json_limited(request, MAX_BODY_BYTES).await
+}
+
+async fn read_json_limited(request: Request<Incoming>, limit: usize) -> Option<Value> {
+    read_json_bytes(request, limit).await.map(|(value, _)| value)
+}
+
+/// The body parsed, and its bytes (the gateway forwards parts of them unparsed, see gateway::request_text).
+async fn read_json_bytes(request: Request<Incoming>, limit: usize) -> Option<(Value, Bytes)> {
+    let body = Limited::new(request.into_body(), limit);
     let bytes = body.collect().await.ok()?.to_bytes();
-    serde_json::from_slice(&bytes).ok()
+    let value = serde_json::from_slice(&bytes).ok()?;
+    Some((value, bytes))
 }
 
 fn error(status: StatusCode, message: &str) -> (StatusCode, Value) {

@@ -148,6 +148,27 @@ impl KeyStore {
         Ok(())
     }
 
+    /// Whether the key with this secret may start a gateway call: it exists, has not expired, and has some limit
+    /// left. The call's real cost is only known afterwards (`add_usage`), so a last call can take usage past the
+    /// limit by up to one call's cost.
+    pub fn usable(&self, secret: &str) -> Result<(), &'static str> {
+        let key = self.by_secret(secret).ok_or("Invalid API key")?;
+        if key.is_expired(OffsetDateTime::now_utc()) {
+            return Err("Key expired");
+        }
+        if key.limit_remaining().as_f64().is_some_and(|remaining| remaining <= 0.0) {
+            return Err("Key limit exceeded");
+        }
+        Ok(())
+    }
+
+    /// Adds a finished gateway call's cost (USD) to the key's usage.
+    pub fn add_usage(&mut self, secret: &str, cost: f64) {
+        if let Some(key) = self.keys.iter_mut().find(|key| key.secret == secret) {
+            key.usage += cost;
+        }
+    }
+
     /// Test hook: sets the usage (USD) reported for a key.
     pub fn set_usage(&mut self, hash: &str, usage: f64) -> bool {
         match self.keys.iter_mut().find(|key| key.hash == hash) {

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Local stand-in for the OpenRouter key-management API, locked to the TLS profile of spec section 7.2"
+description = "Local stand-in for the OpenRouter key-management API, locked to the TLS profile of spec section 7.2; with --upstream, an OpenRouter simulator over a real model"
 
 [dependencies]
 anyhow.workspace = true
@@ -13,7 +13,8 @@ hex.workspace = true
 rand.workspace = true
 rustls.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: the client's JSON schema is forwarded with its key order (gateway::request_text)
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 time.workspace = true
 tokio.workspace = true
@@ -23,3 +24,4 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 rcgen = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }

@@ -22,6 +22,15 @@
 //   (e2e/engine_signer_host.py runs it with the same test keys), as the iceberg app's wallets do: device.mjs, the
 //   member CLI, the minters and the pool deploy then sign through it. Needs the iceberg Python (ICEBERG_PYTHON,
 //   else ../.venv). Binaries come from CARGO_TARGET_DIR when it is set.
+// `--gateway` (not with --live): the local mock is the OpenRouter simulator (mock-openrouter --upstream): chat
+//   completions are answered by a real model, by default the local Ollama's GATEWAY_UPSTREAM_MODEL behind every
+//   GATEWAY_MODELS id, priced like OpenRouter. Nothing leaves this computer. GATEWAY_UPSTREAM / GATEWAY_UPSTREAM_MODEL
+//   in the environment point it elsewhere (with MOCK_UPSTREAM_KEY for a hosted API); GATEWAY_EXTRA (a JSON object)
+//   replaces the fields merged into every upstream request.
+// `--serve` (with --gateway): set up the group, start minters 1 and 2, mint device 1 a key (cap SERVE_CAP_USD,
+//   lifetime SERVE_LIFETIME_SECS), then keep everything running so the iceberg engine can plan through device 1
+//   (planner.set {"source": "cloud", "dir": <run folder>/device-1, ...}, or the benchmark's run_group.py
+//   --cloud-device). Ctrl+C stops it.
 
 // --- TUNABLE PARAMETERS ---
 const ANVIL_PORT = 8555;
@@ -59,6 +68,22 @@ const TOR_SOCKS_BASE_PORT = 9150;
 const TOR_BOOT_WAIT_MS = 300_000;
 const TOR_HOME_PATH = '.tor/tor/tor.exe';
 const CAST_READ_ATTEMPTS = 5;
+/// --gateway: the OpenRouter ids the simulator serves (llm/cloud.py CLOUD_MODELS) and what answers them.
+const GATEWAY_MODELS = ['openai/gpt-4o-mini', 'openai/gpt-4.1-mini', 'openai/gpt-4.1', 'openai/gpt-5-mini'];
+const GATEWAY_UPSTREAM = process.env.GATEWAY_UPSTREAM || 'http://127.0.0.1:11434';
+/// The stand-in must follow a strict json_schema as the real providers do (OpenAI's strict mode shows the model the
+/// schema; Ollama only constrains the output): qwen3.5:4b does not with the planner's strict schema (it closes a
+/// span early inside the string when a nullable field is still due), qwen3.5:9b does. See docs/OPENROUTER_SIMULATOR.md.
+const GATEWAY_UPSTREAM_MODEL = process.env.GATEWAY_UPSTREAM_MODEL || 'qwen3.5:9b';
+/// The local Ollama is reached through its own API: the planner's prompt and schema need the context size the local
+/// planner uses (llm/client.py PLANNER_NUM_CTX; Ollama's /v1 stays at 4,096 and cuts them off), and qwen3.5 must
+/// not think first. Temperature 0 makes runs repeatable (the cloud request sends none, so the provider's default
+/// applies there; a temperature the request does send overrides this). Another upstream: OpenAI-compatible, no extras.
+const GATEWAY_OLLAMA = /:11434\/?$/.test(GATEWAY_UPSTREAM);
+const GATEWAY_EXTRA = process.env.GATEWAY_EXTRA || (GATEWAY_OLLAMA ? '{"think":false,"options":{"num_ctx":16384,"temperature":0}}' : null);
+/// --serve: the key device 1 gets (the pool's MAX_CAP is $1) and how long it lives (a full benchmark run).
+const SERVE_CAP_USD = '1';
+const SERVE_LIFETIME_SECS = 4 * 3600;
 const CAST_RETRY_MS = 3_000;
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -73,7 +98,11 @@ const LIVE = process.argv.includes('--live');
 const HOLD = process.argv.includes('--hold');
 const ENGINE_SIGNER = process.argv.includes('--engine-signer');
 const TOR = process.argv.includes('--tor');
+const GATEWAY = process.argv.includes('--gateway');
+const SERVE = process.argv.includes('--serve');
 if (TOR && !LIVE) throw new Error('--tor needs --live (Tor will not connect to the local anvil and mock)');
+if (GATEWAY && LIVE) throw new Error('--gateway is the local simulator; --live uses openrouter.ai');
+if (SERVE && !GATEWAY) throw new Error('--serve needs --gateway (the echo mock cannot plan)');
 const RUN = join(ROOT, 'e2e', 'runs', TOR ? 'sim-tor' : LIVE ? 'sim-live' : 'sim-devices');
 const LIVE_KEYS_FILE = join(ROOT, 'e2e', 'runs', 'sim-live-keys.json');
 const EXE = process.platform === 'win32' ? '.exe' : '';
@@ -83,7 +112,7 @@ const DEVICE_SCRIPT = join(ROOT, 'e2e', 'device.mjs');
 const dir = (i) => join(RUN, `device-${i}`);
 /// Gas keys 0..2 and the relay key.
 let KEYS = ANVIL_KEYS;
-const SESSION_LIFETIME = LIVE_SESSION_LIFETIME_SECS;
+const SESSION_LIFETIME = SERVE ? SERVE_LIFETIME_SECS : LIVE_SESSION_LIFETIME_SECS;
 /// --engine-signer: one ticket per device ({url, token, addresses}), from startEngineSigner.
 let TICKETS = null;
 const deviceEnv = (i) => ({
@@ -91,7 +120,7 @@ const deviceEnv = (i) => ({
   ...(TICKETS
     ? { SIGNER_URL: TICKETS[i].url, SIGNER_TOKEN: TICKETS[i].token, GAS_ADDRESS: TICKETS[i].addresses.gas, RELAY_ADDRESS: TICKETS[i].addresses.relay }
     : { GAS_KEY: KEYS[i], RELAY_KEY: KEYS[3] }),
-  ...(LIVE ? { SESSION_LIFETIME_SECS: String(SESSION_LIFETIME) } : {}),
+  ...(LIVE || SERVE ? { SESSION_LIFETIME_SECS: String(SESSION_LIFETIME) } : {}),
 });
 const TARGET = process.env.CARGO_TARGET_DIR || join(ROOT, 'target');
 
@@ -227,11 +256,17 @@ async function main() {
     await liveKeys();
     common = ['--rpc-url', RPC, ...(TOR ? [] : ['--no-tor']), '--openrouter-host', 'openrouter.ai'];
   } else {
-    console.log('chain and mock OpenRouter');
+    console.log(GATEWAY ? `chain and the OpenRouter simulator (${GATEWAY_UPSTREAM_MODEL} at ${GATEWAY_UPSTREAM})`
+      : 'chain and mock OpenRouter');
     daemon('anvil', 'anvil', ['--port', String(ANVIL_PORT), '--silent']);
     await waitFor('anvil', () => cast('block-number', '--rpc-url', RPC).status === 0);
+    const gateway = GATEWAY ? [
+      '--upstream', GATEWAY_UPSTREAM, '--upstream-kind', GATEWAY_OLLAMA ? 'ollama' : 'openai',
+      ...GATEWAY_MODELS.flatMap((m) => ['--model', `${m}=${GATEWAY_UPSTREAM_MODEL}`]),
+      ...(GATEWAY_EXTRA ? ['--upstream-extra', GATEWAY_EXTRA] : []),
+    ] : [];
     daemon('mock', join(TARGET, 'debug', 'mock-openrouter' + EXE), [
-      '--listen', `127.0.0.1:${MOCK_PORT}`, '--cert-out', 'mock-cert.pem', '--cert-name', 'localhost',
+      '--listen', `127.0.0.1:${MOCK_PORT}`, '--cert-out', 'mock-cert.pem', '--cert-name', 'localhost', ...gateway,
     ], { MOCK_MANAGEMENT_KEY: MGMT });
     await waitFor('mock', () => {
       try { return readFileSync(join(RUN, 'mock-cert.pem')).length > 0; } catch { return false; }
@@ -281,13 +316,24 @@ async function main() {
   const minters = ONLINE_MINTERS.map((i) => daemon(`minter ${i}`, process.execPath, [DEVICE_SCRIPT, 'minter', '--dir', dir(i)], deviceEnv(i)));
   await waitFor('minters paired', () => minters.every((m) => m.lines.some((l) => l.includes('"paired"'))), PAIR_WAIT_MS, 1_000);
 
+  if (SERVE) {
+    console.log(`SERVE: device ${USER_DEVICE} gets a $${SERVE_CAP_USD} key for ${SERVE_LIFETIME_SECS / 3600} h`);
+    device(USER_DEVICE, ['use', '--cap', SERVE_CAP_USD, '--no-ask']);
+    console.log(`SERVE READY: device folder ${dir(USER_DEVICE)}, password ${deviceEnv(USER_DEVICE).DEVICE_PASSWORD}`);
+    console.log('  the engine plans through it with planner.set {"source": "cloud", "dir", "password", "consent": true}');
+    console.log('  or: run_group.py <group> --cloud-device <folder> (CLOUD_DEVICE_PASSWORD=<password>). Ctrl+C stops.');
+    await new Promise((r) => process.on('SIGINT', r));
+    return;
+  }
+
   console.log(`device ${USER_DEVICE} uses the group`);
   const prompt = LIVE ? LIVE_PROMPT : SIM_PROMPT;
   const tUse = Date.now();
   const used = device(USER_DEVICE, ['use', '--cap', '0.05'], prompt);
   const reply = used.find((e) => e.state === 'reply');
   assert.ok(reply?.detail, 'no reply');
-  if (!LIVE) assert.ok(reply.detail.includes(String(prompt.length)), 'mock reply should quote the prompt length');
+  if (!LIVE && !GATEWAY) assert.ok(reply.detail.includes(String(prompt.length)), 'mock reply should quote the prompt length');
+  if (GATEWAY) console.log(`  simulator reply (${GATEWAY_UPSTREAM_MODEL}): ${reply.detail.slice(0, 160)}`);
   console.log(`  use took ${Math.round((Date.now() - tUse) / 1000)}s`);
 
   if (LIVE) {
