@@ -3,6 +3,17 @@ MAX_ENTITY_CHARS = 120          # a longer "name" from the local model is ignore
 MIN_ENTITY_CHARS = 2
 ENTITY_TYPES = ("PERSON", "ORG", "PLACE")
 MAX_TEXT_CHARS = 64 * 1024      # longer planner input is refused instead of sent half-masked
+# Added to the system prompt the remote model gets when its input holds placeholders. Without it a placeholder
+# reads as a missing or garbled value: the model asks the user to "spell out" [CONTACT_1] or refuses the request.
+# Fixed text (no user data); the planner's own prompt is unchanged and is still what a local model gets.
+PLACEHOLDER_NOTE = (
+    "\n\nPrivacy masking: before this request left the user's computer, names and identifiers in it were replaced "
+    "by placeholders in square brackets, such as [CONTACT_1] for an address-book contact, [WALLET_1] for a wallet "
+    "address or [PERSON_1] for a person. Treat each placeholder as the real value it stands for: it is valid, and "
+    "the same placeholder always means the same value. Write it exactly as it appears wherever you would write "
+    "the value, including in quoted evidence and spans; the user's computer puts the value back. Never ask about a "
+    "placeholder or refuse because of one."
+)
 
 """Redaction for a planner call that leaves the machine (Cloud key demo: OpenRouter). Adapted from Paranoid's
 sanitizer (github.com/paranoidfamily/paranoid, src/sanitizer.ts): deterministic rules for identifiers, the local
@@ -14,8 +25,9 @@ What the remote model gets instead of the planner input:
   - people, organizations and places the local model finds in the request: [PERSON_n], [ORG_n], [PLACE_n]
   The same value gets the same placeholder everywhere in one call (request, earlier questions, previous plan,
   checker feedback), and a value is never sent next to its placeholder.
-The reply's placeholders are replaced with the original values before the planner parses it, so spans quote
-the user's real text and the checker verifies them as for a local plan.
+The remote model is told what the placeholders are (PLACEHOLDER_NOTE, appended to its system prompt only when
+there are any). The reply's placeholders are replaced with the original values before the planner parses it, so
+spans quote the user's real text and the checker verifies them as for a local plan.
 
 Fails closed: no local model, an invalid entity list or an unreadable input raises PLLMUnavailable and nothing
 is sent. Local only (the local model is the P-LLM's Ollama on loopback).
@@ -240,4 +252,4 @@ class RedactingChat:
         except outbound.OutboundRefused as e:
             raise PLLMUnavailable(str(e)) from None
         self.sent.append({"prompt": masked, "placeholders": sorted(m.map)})
-        return restore_reply(self.remote(system, masked, schema), m)
+        return restore_reply(self.remote(system + PLACEHOLDER_NOTE if m.map else system, masked, schema), m)

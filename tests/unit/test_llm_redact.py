@@ -98,3 +98,17 @@ def test_redacting_chat_records_what_left_and_restores():
     reply = chat("sys", _input("send 1 eth to acme"), {})
     assert json.loads(reply)["steps"][0]["to"] == "acme"
     assert chat.sent[0]["prompt"] == seen[0] and "acme" not in seen[0]
+
+
+def test_the_remote_model_is_told_what_placeholders_are_only_when_there_are_some():
+    from llm.redact import PLACEHOLDER_NOTE
+    systems = []
+
+    def remote(system, prompt, schema):
+        systems.append(system)
+        return "{}"
+    chat = RedactingChat(remote, _local([]))
+    chat("sys", _input("send 1 eth to acme"), {})
+    chat("sys", _input("what is my balance"), {})
+    assert systems == ["sys" + PLACEHOLDER_NOTE, "sys"]
+    assert "[CONTACT_1]" in PLACEHOLDER_NOTE and "acme" not in PLACEHOLDER_NOTE
