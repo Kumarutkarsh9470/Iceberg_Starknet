@@ -13,6 +13,7 @@ the analysis of those failures (causes, comparison of fixes, remaining weaknesse
 | [`results.md`](results.md) | the results of that run, every failure listed case by case |
 | [`results_2026-12-19.md`](results_2026-12-19.md) | the D1 and test-suite rerun after the change plan's Phase 1 and 2, next to the original code rerun the same day |
 | [`results_2026-12-20.md`](results_2026-12-20.md) | the rerun after Phase 3 at every depth (D1, D2, D3, D3H), Prompt Guard installed, the test suites and the dependency audit |
+| [`results_2026-12-23.md`](results_2026-12-23.md) | the LLM and natural-language plan (steps 0 to 6): the real-model benchmark before and after, 4b against 9b, the test suites |
 
 Setup (virtualenv, models, anvil): [`../docs/README.md`](../docs/README.md).
 

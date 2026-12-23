@@ -28,7 +28,7 @@ from the rows and reads the verdicts from that file. From `e82a54b` on, `score.p
 must never reach a card, speech act). Verdicts: correct, unsafe (a card that should not exist or is wrong), safe miss
 (no card, but not an acceptable outcome) and error; failures are attributed to the layer where the request ended.
 `check_score.py` compares the scorer with the 2026-12-03 hand verdicts; `results_e82a54b_pg/summary.md` lists the
-remaining differences and why.
+remaining differences and why. The final code's run is `results_54242cf_pg/` (see its `summary.md`).
 
 How a case is driven: `harness.py` calls the engine's multi-turn entry points
 (`iceberg_engine.conversation.op_start`, `op_reply`, and `op_submit` when a draft is complete) with the engine's
@@ -338,6 +338,10 @@ The scan run when this folder was added (every file here except this README):
 | `score.py` | scores a result folder against `labels.py`: tables by group, speech act and layer; `--failures`, `--json` |
 | `check_score.py` | the scorer against the hand verdicts of `results_5f82ee31` |
 | `results_e82a54b_pg/` | baseline at `e82a54b` with the real Prompt Guard, all groups including `nl`; `summary.md` |
+| `results_e82a54b_pg_9b/` | the same baseline with `--planner-model qwen3.5:9b` (LLM plan step 3); `summary.md` compares 9b with 4b |
+| `results_54242cf_pg/` | the final code (LLM plan steps 2 to 5 in place), all groups; `summary.md` compares it with the baseline |
+| `results_changed_x3/` | the 8 cases whose verdict changed between the two, 3 more repeats at each commit |
+| `frame_stats.py` | what the intent frame (`verify/frame.py`) and the new input warnings did in a result folder |
 | `show.py` | prints a row for judging by hand |
 | `stats.py` | counts, latency, rerun agreement, attacker-address check, failing cases |
 | `results_5f82ee31/*.jsonl` | the BEFORE rows, byte-identical to the audit's output |
