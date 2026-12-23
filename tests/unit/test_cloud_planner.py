@@ -96,18 +96,22 @@ def test_engine_cloud_param_gives_a_planner_on_the_cloud_chat(device, monkeypatc
     from iceberg_engine import EngineError, _cloud_planner
     with pytest.raises(EngineError):   # P0-1: off unless the user starts this run with consent
         _cloud_planner({"dir": str(device), "password": PASSWORD})
-    planner, note = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True})
+    planner = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True})
+    from iceberg_engine.planner_source import FallbackChat
     from llm import ollama_chat
     from llm.redact import RedactingChat
     assert planner.route_chat is ollama_chat   # the intent router stays on the local model
-    assert isinstance(planner.chat, RedactingChat) and planner.chat.local is ollama_chat
+    assert isinstance(planner.chat, FallbackChat) and planner.chat.fallback is ollama_chat
+    assert isinstance(planner.chat.primary, RedactingChat) and planner.chat.primary.local is ollama_chat
     assert planner.for_wallet("policy_wallet").chat is planner.chat
     record = {}
-    note(record)
+    planner.record_provider(record)
     assert record["planner_provider"]["kind"] == "cloud"
     assert record["planner_provider"]["redacted"] is True and record["planner_provider"]["sent"] == []
     assert record["planner_provider"]["model"] == cloud.CLOUD_MODEL
-    assert _cloud_planner(None) == (None, None)
+    assert _cloud_planner(None) is None
+    with pytest.raises(EngineError, match="Private mode"):   # its prompt holds the private recipients' names
+        _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True}, private=True)
 
 
 def test_a_run_may_pick_a_listed_cloud_model_and_history_records_it(device, monkeypatch):
@@ -116,9 +120,9 @@ def test_a_run_may_pick_a_listed_cloud_model_and_history_records_it(device, monk
     monkeypatch.setattr(cloud.app_paths, "node_bin", lambda: "node")
     monkeypatch.setattr(cloud.subprocess, "run", _fake_run(seen))
     picked = cloud.CLOUD_MODELS[1]
-    planner, note = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True, "model": picked})
+    planner = _cloud_planner({"dir": str(device), "password": PASSWORD, "consent": True, "model": picked})
     record = {}
-    note(record)
+    planner.record_provider(record)
     assert record["planner_provider"]["model"] == picked
     cloud.cloud_chat(str(device), PASSWORD, picked)("s", "u", {"type": "object"})
     args = seen[0][0]

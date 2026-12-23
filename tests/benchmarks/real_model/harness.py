@@ -195,7 +195,9 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
     base = AuditAccount(own_address=base.own_address, contacts=contacts, chain_id=CHAIN_ID, status=dict(base.status))
     object.__setattr__(base, "_signer", signer)
     pg = PromptGuard(scorer=lambda t: 0.0) if PG_MODE["mode"] == "zero" else PromptGuard()
-    compiled = graph.build_graph(planner=planner or PLLM(), wallet_factory=base.fresh, connector=connector,
+    # as the engine's execute: no planner given -> the session's planner source (local, or the Cloud key's model)
+    planner = planner or planner_source.make(private=private)
+    compiled = graph.build_graph(planner=planner, wallet_factory=base.fresh, connector=connector,
                                  policy_wallet=signer, prompt_guard=pg, gmail_client=False)
     config = {"configurable": {"thread_id": secrets.token_hex(8)}}
     state: dict = {"raw_input": segments}
@@ -211,6 +213,8 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
                 state.update(update)
             stages.append(node)
     record = runlog.build_record(state, time.perf_counter() - t0, label=label)
+    if getattr(planner, "record_provider", None) is not None:
+        planner.record_provider(record)
     if before_save is not None:
         before_save(record)
     LAST.clear()
@@ -221,6 +225,7 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
 
 import iceberg_engine  # noqa: E402
 from iceberg_engine import conversation as eng_conv  # noqa: E402
+from iceberg_engine import planner_source  # noqa: E402
 
 eng_conv.execute = execute
 eng_conv._require_security_module = lambda: None
@@ -237,6 +242,14 @@ def _card(preview):
             "injection_flags": [f["code"] for f in preview.get("injection_flags", [])],
             "input_warnings": [f["code"] for f in preview.get("input_warnings", [])],
             "call": (preview.get("payload") or {}).get("call")}
+
+
+def _provider_brief(provider):
+    """Cloud planner runs: the model, how many prompts left the machine, and a fallback to the local planner."""
+    if not provider:
+        return None
+    return {"kind": provider.get("kind"), "model": provider.get("model"), "sent": len(provider.get("sent") or []),
+            "fallback": (provider.get("fallback") or {}).get("why")}
 
 
 def _plan_brief(plan):
@@ -295,6 +308,7 @@ def summarize(result, error=None):
         "would_send": ex.get("would_send"),
         "interpreter": rec.get("interpreter"), "policy": pol.get("status"), "policy_error": pol.get("error"),
         "stopped_at": rec.get("stopped_at"), "card": _card(LAST.get("preview")),
+        "planner_provider": _provider_brief(rec.get("planner_provider")),
         "signer_prepared": LAST.get("prepared_by_signer"),
     })
     if out["card"] is not None:

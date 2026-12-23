@@ -544,43 +544,61 @@ def op_run(params: dict, event) -> dict:
         if not isinstance(private, bool):
             raise EngineError("bad_request", "private must be true or false")
         segments = _segments(params)
-        planner, before_save = _cloud_planner(params.get("cloud"))
+        planner = _cloud_planner(params.get("cloud"), private)
         _require_security_module()
-        return execute(segments, event, label=label, nft_image=nft_image, private=private, planner=planner,
-                       before_save=before_save)
+        return execute(segments, event, label=label, nft_image=nft_image, private=private, planner=planner)
     finally:
         _S.run_lock.release()
 
 
-def _cloud_planner(cloud) -> tuple:
-    """(planner, before_save) for a Cloud key run: the planner calls a cloud model with the device's unlinkable
-    key (llm.cloud); everything else in the pipeline is unchanged. (None, None) for a normal run."""
+def _cloud_planner(cloud, private: bool = False):
+    """The planner of a Cloud key page run (one run on the cloud model, whatever the session's planner source is),
+    or None for a normal run, which plans with the session's source (planner_source)."""
     if cloud is None:
-        return None, None
+        return None
     if not isinstance(cloud, dict) or set(cloud) - {"consent", "model"} != {"dir", "password"} or not all(
             isinstance(cloud[k], str) for k in ("dir", "password")):
         raise EngineError("bad_request", "cloud must be {dir, password, consent, model?}")
+    if private:
+        raise EngineError("bad_request", "Private mode plans on this computer only: turn it off to use the cloud planner.")
+    from llm.cloud import CLOUD_MODEL
     from security import outbound
     try:   # off by default: the user starts each cloud run explicitly (the Cloud key page's Use)
         outbound.cloud_run(cloud.get("consent"))
     except outbound.OutboundRefused as e:
         raise EngineError("cloud_off", str(e)) from None
-    from llm import PLLM, ollama_chat
-    from llm.cloud import CLOUD_MODEL, cloud_chat
-    from llm.redact import RedactingChat
-    model = cloud.get("model", CLOUD_MODEL)
     try:
-        remote = cloud_chat(cloud["dir"], cloud["password"], model)
+        return planner_source.cloud_planner(cloud["dir"], cloud["password"], cloud.get("model", CLOUD_MODEL))
     except ValueError as e:
         raise EngineError("bad_request", str(e)) from None
-    # The local model routes the request and lists names to mask; only the redacted input leaves (llm.redact).
-    chat = RedactingChat(remote, ollama_chat)
 
-    def note(record):   # History shows which planner made the plan and exactly what it was sent
-        record["planner_provider"] = {"kind": "cloud", "model": model, "key": "unlinkable (Cloud key)",
-                                      "router": "local", "redacted": True, "sent": chat.sent}
-    from llm.planner import ROUTE_INTENTS
-    return PLLM(chat=chat, route_chat=ollama_chat if ROUTE_INTENTS else False), note
+
+def op_planner_get(params: dict, event) -> dict:
+    """Which model plans this session's requests: {"source": "local"} or {"source": "cloud", "model", "dir"}."""
+    return planner_source.state()
+
+
+def op_planner_set(params: dict, event) -> dict:
+    """{"source": "local"}, or {"source": "cloud", "dir", "password", "consent": true, "model"?}: every request of
+    this session is then planned by the cloud model with the device's unlinkable key (private mode excepted)."""
+    source = params.get("source")
+    if source == "local":
+        return planner_source.set_local()
+    if source != "cloud":
+        raise EngineError("bad_request", 'source must be "local" or "cloud"')
+    folder, password = params.get("dir"), params.get("password")
+    if not isinstance(folder, str) or not isinstance(password, str):
+        raise EngineError("bad_request", "cloud needs dir and password")
+    model = params.get("model")
+    if model is not None and not isinstance(model, str):
+        raise EngineError("bad_request", "model must be a string")
+    from security import outbound
+    try:
+        return planner_source.set_cloud(folder, password, model, params.get("consent"))
+    except outbound.OutboundRefused as e:
+        raise EngineError("cloud_off", str(e)) from None
+    except ValueError as e:
+        raise EngineError("bad_request", str(e)) from None
 
 
 def stopped() -> None:
@@ -600,9 +618,14 @@ def op_run_stop(params: dict, event) -> dict:
 
 def execute(segments: list, event, *, label: str | None = None, planner=None, before_save=None,
             nft_image: bytes | None = None, private: bool = False) -> dict:
-    """One pipeline run, streamed as stage events. The caller holds `_S.run_lock`. `planner` replaces the
-    default PLLM (conversation answers and reviewed drafts); `before_save(record)` may add to the record."""
+    """One pipeline run, streamed as stage events. The caller holds `_S.run_lock`. `planner`: a planner built for
+    this run (conversation answers, reviewed drafts, a Cloud key page run); None: one from the session's planner
+    source (planner_source). `before_save(record)` may add to the record."""
     from bridge import CedarConnector
+
+    if planner is None:
+        planner = planner_source.make(private=private)
+    before_save = _with_provider(planner, before_save, event)
 
     use_pw = _payments.enabled()
     if not use_pw and not _S.demo_wallet:
@@ -623,6 +646,24 @@ def execute(segments: list, event, *, label: str | None = None, planner=None, be
             stack.enter_context(record_requests(requests))
         return _execute(segments, event, sm, connector, before, use_pw, gmail, t0, label, planner, before_save,
                         nft_image, private, requests)
+
+
+def _with_provider(planner, before_save, event):
+    """A cloud planner's record (which model, what was sent, a fallback) is added to the run record, and a fallback
+    to the local planner is announced while the run goes on."""
+    chat = getattr(planner, "chat", None)
+    if isinstance(chat, planner_source.FallbackChat):
+        chat.on_fallback = lambda why: event({"note": "The cloud planner failed, so this request is planned on this "
+                                                      f"computer instead ({why})"})
+    note = getattr(planner, "record_provider", None)
+    if note is None:
+        return before_save
+
+    def both(record):
+        note(record)
+        if before_save is not None:
+            before_save(record)
+    return both
 
 
 def _save_startup_error(runlog, segments, label, elapsed_s, error, use_pw) -> None:
@@ -998,6 +1039,8 @@ OPS = {
     "models.start": op_models_start,
     "run": op_run,
     "run.stop": op_run_stop,
+    "planner.get": op_planner_get,
+    "planner.set": op_planner_set,
     "history.list": op_history_list,
     "history.get": op_history_get,
     "history.traces": op_history_traces,
@@ -1008,6 +1051,8 @@ OPS = {
     "rules.reject": op_rules_reject,
     "samples": op_samples,
 }
+
+from . import planner_source  # noqa: E402
 
 from . import conversation as _conversation  # noqa: E402  (needs EngineError, execute, _segments above)
 

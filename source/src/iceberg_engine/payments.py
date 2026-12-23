@@ -815,11 +815,13 @@ def _logout(reason: str) -> None:
 
 def _end_user_state() -> None:
     """Logout / account switch: what the last user left in engine memory must not reach the next one
-    (an open conversation draft, Gmail mock mode and the account shown for Gmail)."""
+    (an open conversation draft, Gmail mock mode and the account shown for Gmail, the cloud planner source with
+    its device password)."""
     try:
-        from . import conversation, gmail
+        from . import conversation, gmail, planner_source
         conversation._C.conv = None
         gmail.on_logout()
+        planner_source.set_local()
     except Exception:   # noqa: BLE001 - logout itself must not fail
         log_exception()
 
