@@ -1,7 +1,7 @@
 # TUNABLE PARAMETERS
 PY_LOCKS = ["requirements.lock", "requirements-unicode.lock"]   # pinned Python dependencies shipped with the engine
-CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock", "unlinkable_api/Cargo.lock"]
-NPM_LOCKS = ["wallet/package-lock.json", "unlinkable_api/circuits/package-lock.json", "unlinkable_api/member/package-lock.json"]
+CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock"]
+NPM_LOCKS = ["wallet/package-lock.json"]
 MODELS = {"Llama-Prompt-Guard-2-86M": "models/Llama-Prompt-Guard-2-86M/model.safetensors"}   # local weights, hashed if present
 
 """Software bill of materials (roadmap 6.5): every pinned dependency of the shipped parts, as CycloneDX 1.5 JSON.

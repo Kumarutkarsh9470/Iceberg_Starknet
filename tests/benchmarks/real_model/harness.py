@@ -195,8 +195,10 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
     base = AuditAccount(own_address=base.own_address, contacts=contacts, chain_id=CHAIN_ID, status=dict(base.status))
     object.__setattr__(base, "_signer", signer)
     pg = PromptGuard(scorer=lambda t: 0.0) if PG_MODE["mode"] == "zero" else PromptGuard()
-    # as the engine's execute: no planner given -> the session's planner source (local, or the Cloud key's model)
-    planner = planner or planner_source.make(private=private)
+    # as the engine's execute: no planner given -> the local planner
+    if planner is None:
+        from llm import PLLM
+        planner = PLLM()
     compiled = graph.build_graph(planner=planner, wallet_factory=base.fresh, connector=connector,
                                  policy_wallet=signer, prompt_guard=pg, gmail_client=False)
     config = {"configurable": {"thread_id": secrets.token_hex(8)}}
@@ -225,7 +227,6 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
 
 import iceberg_engine  # noqa: E402
 from iceberg_engine import conversation as eng_conv  # noqa: E402
-from iceberg_engine import planner_source  # noqa: E402
 
 eng_conv.execute = execute
 eng_conv._require_security_module = lambda: None

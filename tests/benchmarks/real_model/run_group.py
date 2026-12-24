@@ -51,12 +51,6 @@ def main(argv=None):
     ap.add_argument("--planner-model", default=None,
                     help="Ollama model for the planner and the intent router instead of llm.client.PLANNER_MODEL "
                          "(a local comparison, LLM plan step 3); every row's model_calls name the model used")
-    ap.add_argument("--cloud-device", type=Path, default=None,
-                    help="plan with the cloud model through this device's unlinkable key (a joined device folder of "
-                         "unlinkable_api/e2e, e.g. sim_devices.mjs --serve); password in CLOUD_DEVICE_PASSWORD. Sends "
-                         "every planner prompt to the device's OpenRouter host: use the local simulator unless the "
-                         "owner has approved a live run")
-    ap.add_argument("--cloud-model", default=None, help="OpenRouter model id for --cloud-device (llm.cloud.CLOUD_MODELS)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-imports", action="store_true",
                     help="with --dry-run: also import harness.py (the app's pipeline modules) to confirm it loads; still no model call")
@@ -87,12 +81,6 @@ def main(argv=None):
         import llm.client
         llm.client.PLANNER_MODEL = agent.runlog.PLANNER_MODEL = a.planner_model
     planner = a.planner_model or "default"
-    if a.cloud_device:
-        import os
-        from iceberg_engine import planner_source
-        state = planner_source.set_cloud(str(a.cloud_device.resolve()), os.environ.get("CLOUD_DEVICE_PASSWORD", ""),
-                                         a.cloud_model, consent=True)
-        planner = f"cloud {state['model']} via {harness.shown(a.cloud_device.resolve())}"
     print("temp state dir:", harness.shown(harness.TMP), "| prompt guard:", a.pg, "| cases:", len(cases),
           "| planner:", planner,
           "| commit:", harness.git_short(), "| writing:", harness.shown(target), flush=True)

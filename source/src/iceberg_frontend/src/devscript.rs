@@ -9,11 +9,10 @@ pub const STEP_MS: u64 = 350;
 // visible display and without synthetic OS input. Release builds never read the variable.
 //
 // Commands:  wait <ms> | idle | example <i> | type <text> | context | run
-//            new | page home|history|rules|wallet|private|admin|log|cloudkey | tab run|history <tab> | open_first | theme | debug
+//            new | page home|history|rules|wallet|private|admin|log | tab run|history <tab> | open_first | theme | debug
 //            reply <text> | send | option <choice> | submit   (multi-turn conversation)
 //            logout      (auth.logout: back to the Login page) | cancelcreate (leave create account: the dive back up)
 //            divefreeze <t> | divefreeze off   (hold the dive at progress t, for screenshots)
-//            ck_prompt <text> | ck_run | ck_live | ck_set password|gas|relay|cap <v> | ck_online | ck_use   (cloud key page)
 //            rule <field> <value> | propose | accept | reject | scroll page|detail <y> | select <wallet id> | shot <png> | quit
 //            approval <flow.json>   (approval card layout only, a pw.status-shaped flow; approving it fails as stale)
 
@@ -112,23 +111,6 @@ pub fn load() -> VecDeque<Cmd> {
             "quit" => Some(Cmd::Quit),
             "shot" => Some(Cmd::Shot(PathBuf::from(rest))),
             "page" => page(rest).map(|p| Cmd::Msg(Message::Nav(p))),
-            "ck_prompt" => Some(Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Prompt(rest.to_owned())))),
-            "ck_run" => Some(Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Run))),
-            "ck_live" => Some(Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Mode(crate::cloudkey::Mode::Live)))),
-            "ck_online" => Some(Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Online))),
-            "ck_use" => Some(Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Use))),
-            "ck_set" => {
-                use crate::cloudkey::Field as F;
-                let (f, v) = rest.split_once(' ').unwrap_or((rest, ""));
-                let field = match f {
-                    "password" => Some(F::Password),
-                    "gas" => Some(F::GasKey),
-                    "relay" => Some(F::RelayKey),
-                    "cap" => Some(F::Cap),
-                    _ => None,
-                };
-                field.map(|field| Cmd::Msg(Message::CloudKey(crate::cloudkey::Msg::Set(field, v.to_owned()))))
-            }
             "tab" => {
                 let (w, t) = rest.split_once(' ').unwrap_or((rest, ""));
                 let which = if w == "history" { Which::History } else { Which::Run };
@@ -176,7 +158,6 @@ fn page(name: &str) -> Option<Page> {
         "private" => Page::Private,
         "admin" => Page::Admin,
         "log" => Page::Log,
-        "cloudkey" => Page::CloudKey,
         "vrpc" => Page::VerifiedRpc,
         _ => return None,
     })

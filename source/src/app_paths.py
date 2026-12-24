@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-ENV_APP_ROOT = "ICEBERG_APP_ROOT"   # read-only tree the app ships: src/, fixtures/, wallet/, contracts/, unlinkable_api/
+ENV_APP_ROOT = "ICEBERG_APP_ROOT"   # read-only tree the app ships: src/, fixtures/, wallet/, contracts/
 ENV_DATA_DIR = "ICEBERG_DATA_DIR"   # writable per-user tree: runs/, signer_data/, .tokens/, credentials.json
 MODELS_DIR = "models"               # under the data dir (small installer, user copy) first, then the app dir (full)
 ENV_NODE_BIN = "ICEBERG_NODE_BIN"   # the Node the installed app ships; a checkout uses the one on PATH
@@ -58,7 +58,7 @@ def model(*parts: str) -> Path:
 
 
 def node_bin() -> str | None:
-    """The Node executable for the wallet and Cloud key scripts: the bundled one, else `node` on PATH, else None."""
+    """The Node executable for the wallet scripts: the bundled one, else `node` on PATH, else None."""
     path = _from_env(ENV_NODE_BIN)
     if path is not None:
         return str(path) if path.is_file() else None

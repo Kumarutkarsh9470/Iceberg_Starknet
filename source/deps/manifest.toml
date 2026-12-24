@@ -122,7 +122,7 @@ url = "https://github.com/ollama/ollama/releases/download/v0.40.19/ollama-linux-
 sha256 = "29e1dd8826628d73c49655b497c70cb3f3c40f7d0d43ca8f8a150a4e6e4dbc72"
 
 # ----------------------------------------------------------------------------------------------------------------- Node
-# Private vault scripts (wallet/scripts), Cloud key and the unlinkable API member and circuits. 26 LTS.
+# Private vault scripts (wallet/scripts). 26 LTS.
 [artifact.node]
 role = "runtime"
 version = "26.12.1"

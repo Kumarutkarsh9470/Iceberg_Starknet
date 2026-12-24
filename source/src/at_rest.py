@@ -43,7 +43,7 @@ older copy; that needs a counter outside this folder (a TPM or the OS keystore).
 
 Not covered: the files every account needs before logging in (accounts.json with addresses and labels, the active
 wallet id, the shared default RPC), key stores (already scrypt-encrypted by their own password), and files
-written by other programs (Tor, the RPC crawler, unlinkable_api). Local only: nothing leaves the machine.
+written by other programs (Tor, the RPC crawler). Local only: nothing leaves the machine.
 """
 
 import base64
@@ -221,23 +221,6 @@ def unseal(text: str) -> str:
         env = _parse(text)
         if key is None or env["a"] != tag:
             raise Locked("sealed by an account that is not logged in")
-        return _open(key, tag, env)
-    except Locked:
-        raise
-    except (KeyError, TypeError, ValueError) as e:
-        raise Locked("sealed file could not be opened") from e
-
-
-def unseal_with(text: str, address: str, key: bytes) -> str:
-    """Like unseal, with another account's data key (the cloud key page's gas account, unlocked for that page only:
-    nothing global changes). Locked when the text is sealed for any other account."""
-    if not is_sealed(text):
-        return text
-    tag = _tag(address)
-    try:
-        env = _parse(text)
-        if env["a"] != tag:
-            raise Locked("sealed by another account")
         return _open(key, tag, env)
     except Locked:
         raise

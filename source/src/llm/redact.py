@@ -15,7 +15,8 @@ PLACEHOLDER_NOTE = (
     "placeholder or refuse because of one."
 )
 
-"""Redaction for a planner call that leaves the machine (Cloud key demo: OpenRouter). Adapted from Paranoid's
+"""Redaction for a planner call that would leave the machine. This build plans on this computer only, so nothing
+calls it in a run; it is kept, with its tests, for a future remote planner. Adapted from Paranoid's
 sanitizer (github.com/paranoidfamily/paranoid, src/sanitizer.ts): deterministic rules for identifiers, the local
 model only LISTS names (masking stays deterministic), placeholders are restored locally in the reply.
 

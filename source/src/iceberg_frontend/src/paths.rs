@@ -12,7 +12,7 @@ pub const DATA_FOLDER: &str = if cfg!(target_os = "linux") { "iceberg" } else { 
 pub const ENV_OLLAMA_BIN: &str = "ICEBERG_OLLAMA_BIN";
 pub const ENV_PLANNER_HOST: &str = "ICEBERG_PLANNER_HOST";
 pub const ENV_QLLM_HOST: &str = "ICEBERG_QLLM_HOST";
-/// Read by src/app_paths.py and cloudkey.rs.
+/// Read by src/app_paths.py.
 pub const ENV_NODE_BIN: &str = "ICEBERG_NODE_BIN";
 /// `iceberg --doctor`: hash every shipped file against BUILD_INFO.json, print the result, exit.
 pub const DOCTOR_FLAG: &str = "--doctor";
@@ -92,7 +92,6 @@ pub fn setup() -> Result<(), String> {
         (ENV_VRPC_DIR, app.join("rpc-handler")),
         (ENV_VRPC_BIN, x(bin.join(VRPC_BIN_NAME))),
         (ENV_VRPC_WORK_DIR, data.join(VRPC_DATA_FOLDER)),
-        (crate::cloudkey::DEVICE_ENV, data.join("cloudkey").join("device")),
         (ENV_NODE_BIN, first_file(&[x(rt.join("node").join("node")), rt.join("node").join("bin").join("node")])),
         (ENV_OLLAMA_BIN, first_file(&[x(rt.join("ollama").join("ollama")), rt.join("ollama").join("bin").join("ollama")])),
         ("CVC5", first_file(&[x(rt.join("cvc5").join("bin").join("cvc5")), x(rt.join("cvc5").join("cvc5"))])),

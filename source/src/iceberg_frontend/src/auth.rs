@@ -260,9 +260,9 @@ impl Auth {
 /// The pages each role sees, in tab order. Logged out: only the login page and the engine.
 pub fn pages(role: Option<Role>) -> &'static [Page] {
     match role {
-        None => &[Page::Login, Page::CloudKey, Page::VerifiedRpc, Page::Log],
-        Some(Role::Admin) => &[Page::Login, Page::Admin, Page::History, Page::Rules, Page::Wallet, Page::CloudKey, Page::VerifiedRpc, Page::Log],
-        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::CloudKey, Page::VerifiedRpc, Page::Log],
+        None => &[Page::Login, Page::VerifiedRpc, Page::Log],
+        Some(Role::Admin) => &[Page::Login, Page::Admin, Page::History, Page::Rules, Page::Wallet, Page::VerifiedRpc, Page::Log],
+        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::VerifiedRpc, Page::Log],
     }
 }
 
@@ -694,13 +694,6 @@ pub fn apply(app: &mut App, v: Value) -> Task<Message> {
         app.current = None;
         app.detail = None;
         app.run_error = None;
-    }
-    if old_acct != new_acct || app.auth.role() != before || id(&app.auth) != old_id {
-        // Logout, another account or another wallet: the cloud key page's typed passwords and keys are dropped.
-        let unused = app.cloud.live.forget_secrets();
-        // The engine turns the cloud planner off with the session (payments._end_user_state).
-        app.cloud.plan_all = None;
-        crate::cloudkey::close_ticket(app, unused);
     }
     if app.auth.role() == before && id(&app.auth) == old_id {
         if old_acct != new_acct {

@@ -16,10 +16,6 @@ the one open *flow*, outside the run lock, so other ops keep working while the h
     pw.logout   stop paying through the PolicyWallet (an open payment is cancelled)
     pw.book.add {name, address} / pw.book.remove {name}: edit the active wallet's own address book
                 (<profile folder>/contacts.json; local file, no RPC, no login needed: like the file itself)
-    pw.cloud.wallets / pw.gas_account.unlock {address, password} / pw.gas_account.lock / pw.cloud.status
-                {kind, id, chain_id?} / pw.cloud.signer {gas?, relay?, chain_id?} / pw.cloud.signer_close {token}:
-                the cloud key page's two keys, session keys of a wallet of this account (gas key) and of another,
-                unlocked account (request sender), which sign in the engine for one device process. See below.
 
 The password is never stored, logged, put in graph state, the resume value, the run record or an event. The
 request log the frontend keeps shows `"password": "<hidden>"` (see view::trace)."""
@@ -36,10 +32,6 @@ STATUS_CACHE_S = 15            # a wallet read (1-2 RPC requests) is reused this
 LATE_RECEIPTS_PER_READ = 3     # payments an earlier run of the app left "pending": receipts read per status read
 OVERVIEW_BLOCK_RETRIES = 2     # account home: step back this many times when a lagging RPC node lacks the read block
 OVERVIEW_WORKERS = 4           # account home: wallets read at once (each over its own connection, so its own Tor circuit)
-CLOUD_KEY_MIN_WEI = 5 * 10**15   # cloud key page: a request-sender session key below 0.005 ETH is reported as low
-CLOUD_GAS_KEY_MIN_WEI = 5 * 10**16  # cloud key page: the gas key below 0.05 ETH is low (solo setup alone sends
-                                    # 2 x 0.01 ETH to devices 1-2, then deploys the pool and deposits)
-GAS_ACCOUNT_IDLE_S = 15 * 60     # cloud key page: the unlocked gas account is locked again after this long unused
 
 import sys
 import threading
@@ -67,7 +59,6 @@ class _State:
         self.status = None            # (monotonic time, op_status result) for STATUS_CACHE_S
         self.tokens = None            # (monotonic time, signer.token_status()) for STATUS_CACHE_S
         self.lending = None           # (monotonic time, signer.lending_position()) for STATUS_CACHE_S
-        self.gas_account = None       # cloud key page: the unlocked gas account (_GasAccount), memory only
         self.settled = 0.0            # monotonic time of the last _settle() that asked the chain
         self.waiting: list = []       # (pendingId, kind, tx hash) the audit log still shows as "pending"
 
@@ -806,7 +797,6 @@ def _logout(reason: str) -> None:
                 from policy_wallet import phone_unlock
                 phone_unlock.forget()
         _P.use, _P.login = False, None
-        _gas_lock()
         _invalidate()
     _end_user_state()
     from . import warmup
@@ -815,13 +805,11 @@ def _logout(reason: str) -> None:
 
 def _end_user_state() -> None:
     """Logout / account switch: what the last user left in engine memory must not reach the next one
-    (an open conversation draft, Gmail mock mode and the account shown for Gmail, the cloud planner source with
-    its device password)."""
+    (an open conversation draft, Gmail mock mode and the account shown for Gmail)."""
     try:
-        from . import conversation, gmail, planner_source
+        from . import conversation, gmail
         conversation._C.conv = None
         gmail.on_logout()
-        planner_source.set_local()
     except Exception:   # noqa: BLE001 - logout itself must not fail
         log_exception()
 
@@ -950,215 +938,7 @@ def on_profile_change() -> None:
         _drop_flow("the active PolicyWallet changed")
         _P.signer, _P.signer_key = None, None
         _P.use, _P.login = False, None
-        _gas_lock()
         _invalidate()
-
-
-# ---- cloud key: the two keys it spends with -------------------------------------------------------------------------
-#
-# The cloud key page (unlinkable_api/e2e/device.mjs) needs two funded accounts, both session keys of Iceberg wallets:
-#   gas key    this member's public depositor (deposits, setup, its minter): a wallet of the logged-in account
-#   relay key  sends this member's requests, withdrawals and reclaims; it must not lead to the member: a wallet of
-#              another account (another MetaMask owner), the "gas account"
-# The gas account's files are sealed for it (at_rest). Its password unlocks them for this page only: its data key is
-# held here (not at_rest.unlock, so the rest of the app still sees only the logged-in account) until it is locked,
-# the user logs out or switches wallets, or GAS_ACCOUNT_IDLE_S passes. Each key is decrypted with its wallet's
-# password right before the device process that needs it starts, and stays in the engine: the process gets a signer
-# ticket (cloud_signer.py) that ends when it exits. No key is handed to the UI.
-
-
-class _GasAccount:
-    def __init__(self, address: str, label: str, key: bytes):
-        self.address, self.label, self.key, self.seen = address, label, key, time.monotonic()
-
-
-def _gas_lock() -> None:
-    _P.gas_account = None
-
-
-def _gas_account() -> "_GasAccount | None":
-    acct = _P.gas_account
-    if acct is not None and time.monotonic() - acct.seen > GAS_ACCOUNT_IDLE_S:
-        _gas_lock()
-        return None
-    if acct is not None:
-        acct.seen = time.monotonic()
-    return acct
-
-
-def _me() -> str | None:
-    from . import auth
-    return auth._A.account or auth._A.admin
-
-
-def _my_wallets() -> list[dict]:
-    """The logged-in account's wallets (and the wallet logged in to), with their session addresses."""
-    from policy_wallet import profiles
-    me = _me()
-    return [w for w in profiles.list_profiles() if w["id"] == _P.login or profiles.belongs_to(w, me)]
-
-
-def _account_wallets(acct: _GasAccount) -> list[dict]:
-    """The gas account's wallets, read with its data key: id, label, owner, session address."""
-    import json
-
-    from policy_wallet import config, profiles
-
-    def read(path):
-        try:
-            v = json.loads(at_rest.unseal_with(path.read_text(encoding="utf-8"), acct.address, acct.key))
-            return v if isinstance(v, dict) else {}
-        except (OSError, ValueError):     # Locked (another account's file) is an OSError
-            return {}
-    root = profiles.profiles_dir()
-    out = []
-    for d in sorted(root.iterdir()) if root.is_dir() else []:
-        if not (d.is_dir() and profiles.PROFILE_ID.fullmatch(d.name)):
-            continue
-        meta = read(d / "profile.json")
-        if not meta:
-            continue
-        p = config.paths_in(d)
-        wallet, ks = read(p.wallet), read(p.keystore)
-        info = {"id": d.name, "label": meta.get("label") or d.name, "admin": meta.get("admin"),
-                "owner": wallet.get("owner"), "session_address": ks.get("address")}
-        if profiles.belongs_to(info, acct.address) and info["session_address"]:
-            out.append(info)
-    return out
-
-
-def _wallets_reply() -> dict:
-    from . import accounts
-    me = (_me() or "").lower()
-    acct = _gas_account()
-    pub = lambda w: {"id": w["id"], "label": w["label"], "session_address": w.get("session_address")}  # noqa: E731
-    return {
-        "own": [pub(w) for w in _my_wallets() if w.get("session_address")],
-        "accounts": [a for a in accounts.list_public() if a["address"].lower() != me],
-        "gas_account": None if acct is None else {"address": acct.address, "label": acct.label},
-        "gas_wallets": [] if acct is None else [pub(w) for w in _account_wallets(acct)],
-    }
-
-
-def op_cloud_wallets(params: dict, event) -> dict:
-    """Choices for the cloud key page: this account's wallets, the other accounts, and the unlocked gas account's
-    wallets. Local files only."""
-    return _wallets_reply()
-
-
-def op_gas_account_unlock(params: dict, event) -> dict:
-    from . import accounts
-    address = _str(params, "address", max_len=80)
-    password = params.get("password")
-    if (_me() or "").lower() == address.strip().lower():
-        raise EngineError("refused", "That is your own account: requests it pays for are linked to you.")
-    info = accounts.verify_login(address, password)    # counts wrong passwords and locks like the account login
-    password = None  # noqa: F841
-    _P.gas_account = _GasAccount(info["address"], info["label"], info.pop("data_key"))
-    return _wallets_reply()
-
-
-def op_gas_account_lock(params: dict, event) -> dict:
-    _gas_lock()
-    return _wallets_reply()
-
-
-def _pick(kind: str, wid: str) -> dict:
-    """The wallet `wid` of this account (kind "own") or of the unlocked gas account (kind "gas"), after the checks
-    that keep the request sender apart from this member."""
-    if kind == "own":
-        found = [w for w in _my_wallets() if w["id"] == wid]
-        if not found:
-            raise EngineError("refused", "Choose one of your own wallets.")
-        return found[0]
-    if kind != "gas":
-        raise EngineError("bad_request", "kind must be own or gas")
-    acct = _gas_account()
-    if acct is None:
-        raise EngineError("refused", "Unlock the gas account first.")
-    found = [w for w in _account_wallets(acct) if w["id"] == wid]
-    if not found:
-        raise EngineError("refused", f"Choose one of {acct.label}'s wallets.")
-    w = found[0]
-    mine = _my_wallets()
-    owners = {str(m.get("owner") or m.get("admin") or "").lower() for m in mine} - {""}
-    if str(w.get("owner") or w.get("admin") or "").lower() in owners or any(
-            str(m.get("session_address") or "").lower() == str(w["session_address"]).lower() for m in mine):
-        raise EngineError("refused", "That wallet is linked to your own account. Use a wallet of another MetaMask account.")
-    return w
-
-
-def op_cloud_status(params: dict, event) -> dict:
-    """A chosen wallet's session key and its ETH balance (one RPC read). No password."""
-    from policy_wallet import config
-    from policy_wallet.rpc import Rpc, RpcError
-    from policy_wallet.signer_policy import wei_to_eth
-    kind = _str(params, "kind", max_len=8)
-    w = _pick(kind, _str(params, "id", max_len=MAX_NAME_CHARS))
-    want = params.get("chain_id")
-    out = {"kind": kind, "id": w["id"], "session_address": w["session_address"], "balance_eth": None, "low": None, "note": None}
-    try:
-        r = Rpc(config.rpc_url(), wallet=w["id"])
-        chain = r.chain_id()
-        if isinstance(want, int) and want and chain != want:
-            out["note"] = f"The app's RPC is on chain {chain}, not {want}: balance not checked."
-            return out
-        bal = r.balance(w["session_address"])
-    except (RpcError, ValueError, OSError) as e:
-        out["note"] = f"Balance not checked: {e}"
-        return out
-    out["balance_eth"] = wei_to_eth(bal)
-    out["low"] = bal < (CLOUD_GAS_KEY_MIN_WEI if kind == "own" else CLOUD_KEY_MIN_WEI)
-    return out
-
-
-def op_cloud_signer(params: dict, event) -> dict:
-    """{gas?: {id, password}, relay?: {id, password}, chain_id?} -> {url, token, gas_address?, relay_address?,
-    expires_in}: a signer ticket for one device process (cloud_signer.py). The gas key from this account's wallet,
-    the relay key from the unlocked gas account's. The keys stay in the engine; the process gets the token."""
-    from . import cloud_signer
-    chain = params.get("chain_id")
-    if chain is not None and (not isinstance(chain, int) or isinstance(chain, bool) or chain <= 0):
-        raise EngineError("bad_request", "chain_id must be a positive integer")
-    keys = {}
-    picked = {}
-    for slot, kind in (("gas", "own"), ("relay", "gas")):
-        req = params.get(slot)
-        if req is None:
-            continue
-        if not isinstance(req, dict):
-            raise EngineError("bad_request", f"{slot} must be an object")
-        picked[slot] = _pick(kind, _str(req, "id", max_len=MAX_NAME_CHARS))
-    if "gas" in picked and "relay" in picked and picked["gas"]["session_address"].lower() == picked["relay"]["session_address"].lower():
-        raise EngineError("refused", "The gas key and the request sender must be different wallets.")
-    if not picked:
-        raise EngineError("bad_request", "name the gas and/or relay wallet")
-    try:
-        for slot, w in picked.items():
-            password = _password(params[slot])
-            keys[slot] = _decrypt_session(w["id"], password)
-            password = None  # noqa: F841
-        try:
-            ticket = cloud_signer.SIGNER.open(keys, chain)
-        except cloud_signer.Refused as e:
-            raise EngineError("refused", str(e)) from None
-    finally:
-        keys.clear()
-    for slot, w in picked.items():
-        if ticket["addresses"][slot].lower() != w["session_address"].lower():   # the keystore and wallet.json disagree
-            cloud_signer.SIGNER.close(ticket["token"])
-            raise EngineError("refused", f"The {slot} wallet's session key does not match its address.")
-    out = {"url": ticket["url"], "token": ticket["token"], "expires_in": ticket["expires_in"]}
-    for slot, address in ticket["addresses"].items():
-        out[f"{slot}_address"] = address
-    return out
-
-
-def op_cloud_signer_close(params: dict, event) -> dict:
-    """{token} -> {closed, signed?, sent_wei?}: ends a signer ticket (its device process exited)."""
-    from . import cloud_signer
-    done = cloud_signer.SIGNER.close(_str(params, "token", max_len=64))
-    return {"closed": done is not None, **(done or {})}
 
 
 # ---- account home: each wallet at a glance -------------------------------------------------------------------------
@@ -1287,10 +1067,4 @@ OPS = {
     "pw.private.status": op_private_status,
     "pw.private.receive": op_private_receive,
     "pw.book.remove": op_book_remove,
-    "pw.cloud.wallets": op_cloud_wallets,
-    "pw.cloud.status": op_cloud_status,
-    "pw.cloud.signer": op_cloud_signer,
-    "pw.cloud.signer_close": op_cloud_signer_close,
-    "pw.gas_account.unlock": op_gas_account_unlock,
-    "pw.gas_account.lock": op_gas_account_lock,
 }

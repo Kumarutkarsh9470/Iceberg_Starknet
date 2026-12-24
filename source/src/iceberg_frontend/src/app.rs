@@ -53,8 +53,6 @@ pub enum Page {
     Private,
     Admin,
     Log,
-    /// Secondary demo: unlinkable OpenRouter API keys (cloudkey.rs). Prompts leave the device.
-    CloudKey,
     /// Secondary demo: a verified RPC (vrpc.rs, rpc-handler/ with config.verified.sepolia.toml). Separate from the core flow.
     VerifiedRpc,
 }
@@ -384,7 +382,6 @@ pub struct App {
     /// PolicyWallet on Home: the "use" switch, the active wallet's status and the payment waiting for approval.
     pub pay: crate::payment::Pay,
     pub private: crate::private::Private,
-    pub cloud: crate::cloudkey::CloudKey,
     pub vrpc: crate::vrpc::Vrpc,
     pub gmail: crate::gmail::Gmail,
     /// The account page's secret box (vault.*).
@@ -459,7 +456,6 @@ pub enum Op {
     Phone(crate::phone::PhOp),
     Gmail(crate::gmail::GOp),
     Secrets(crate::secrets::SOp),
-    CloudKey(crate::cloudkey::COp),
     Vrpc(crate::vrpc::VOp),
 }
 
@@ -556,7 +552,6 @@ pub enum Message {
     Phone(crate::phone::Msg),
     Gmail(crate::gmail::Msg),
     Secrets(crate::secrets::Msg),
-    CloudKey(crate::cloudkey::Msg),
     Vrpc(crate::vrpc::Msg),
 
     Tick(Instant),
@@ -661,7 +656,6 @@ impl App {
             admin: crate::admin::Admin::new(),
             pay: crate::payment::Pay::new(),
             private: crate::private::Private::new(),
-            cloud: crate::cloudkey::CloudKey::new(),
             vrpc: crate::vrpc::Vrpc::new(),
             phone: crate::phone::Phone::new(),
             gmail: crate::gmail::Gmail::new(),
@@ -710,11 +704,9 @@ impl App {
             engine.kill();
         }
         // `process::exit` runs no destructors, so everything that owns a child process is stopped here by hand.
-        let cloud = std::mem::replace(&mut self.cloud, crate::cloudkey::CloudKey::new());
         let handler = std::mem::replace(&mut self.handler, crawler::Handler::none());
         let tor = std::mem::replace(&mut self.tor, crate::tor::Tor::none());
         std::thread::spawn(move || {
-            drop(cloud);
             drop(handler);
             drop(tor);
             std::process::exit(0);
@@ -833,7 +825,7 @@ impl App {
 
     /// A pipeline run or a conversation call is in flight; the request box and replies are locked.
     pub fn busy(&self) -> bool {
-        self.live.is_some() || self.conv_busy.is_some() || self.cloud.running()
+        self.live.is_some() || self.conv_busy.is_some()
     }
 
     /// A reply or submit for the open conversation, tagged with the revision it answers, so the engine
@@ -1513,7 +1505,6 @@ impl App {
             Message::Phone(m) => crate::phone::update(self, m),
             Message::Gmail(m) => crate::gmail::update(self, m),
             Message::Secrets(m) => crate::secrets::update(self, m),
-            Message::CloudKey(m) => crate::cloudkey::update(self, m),
             Message::Vrpc(m) => crate::vrpc::update(self, m),
 
             Message::Tick(now) => {
@@ -1724,7 +1715,6 @@ impl App {
             }
             Page::Wallet => crate::payment::refresh(self),
             Page::Private if self.ready() => Task::batch([crate::payment::refresh(self), crate::private::refresh(self)]),
-            Page::CloudKey => crate::cloudkey::on_open(self),
             Page::VerifiedRpc => crate::vrpc::on_open(self),
             _ => Task::none(),
         }
@@ -1853,7 +1843,6 @@ impl App {
         self.page = Page::Query;
         self.run_error = None;
         self.current = None;
-        self.cloud.live.ran = false;   // the Cloud key page stops showing the current run: this one is local
         if !nft {
             // The engine decides whether this becomes a draft (no run) or runs now; the live pipeline
             // view appears only if stage events arrive.
@@ -1880,9 +1869,8 @@ impl App {
     fn show_run(&mut self, v: Value, events: Vec<(String, f64)>) -> Task<Message> {
         crate::payment::on_run(self, &v);
         let loaded = Loaded::new(v, events);
-        // The result appears on Query (or on Cloud key, for a run planned with its key); a toast is only needed
-        // when the user has gone elsewhere.
-        if self.page != Page::Query && !(self.page == Page::CloudKey && self.cloud.live.ran) {
+        // The result appears on Query; a toast is only needed when the user has gone elsewhere.
+        if self.page != Page::Query {
             let tone = loaded.verdict.tone;
             self.toast(tone, loaded.verdict.title.clone());
         }
@@ -2037,7 +2025,6 @@ impl App {
             (Op::Phone(a), r) => return crate::phone::on_reply(self, a, r),
             (Op::Gmail(a), r) => return crate::gmail::on_reply(self, a, r),
             (Op::Secrets(a), r) => return crate::secrets::on_reply(self, a, r),
-            (Op::CloudKey(a), r) => return crate::cloudkey::on_reply(self, a, r),
             (Op::Vrpc(a), r) => return crate::vrpc::on_reply(self, a, r),
             (Op::History, Ok(v)) => {
                 self.history = model::arr(&v, &["runs"]).to_vec();

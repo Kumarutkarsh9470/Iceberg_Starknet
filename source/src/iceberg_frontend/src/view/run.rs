@@ -348,12 +348,6 @@ fn composer(app: &App) -> El<'_> {
     if let Some(sw) = private_switch(app) {
         tools = tools.push(sw);
     }
-    // The planner is the Cloud key's model (planner.set): shown while on; a click plans on this computer again.
-    if let Some(model) = &app.cloud.plan_all {
-        let short = model.rsplit('/').next().unwrap_or(model);
-        let b = tool(crate::icons::Icon::Key, format!("Cloud · {short}"), p.accent, (!running).then_some(Message::CloudKey(crate::cloudkey::Msg::PlanAll(false))));
-        tools = tools.push(crate::widget::tip(p, b, "planned by this model with your Cloud key (the redacted request leaves this computer; private mode stays local). Click to plan on this computer again.", iced::widget::tooltip::Position::Bottom));
-    }
     tools = tools.push(space::horizontal());
     if has_anything && !running {
         tools = tools.push(sized(text("Clear").size(12.5), 30.0, 10.0).on_press(Message::NewRequest).style(theme::ghost(p)));

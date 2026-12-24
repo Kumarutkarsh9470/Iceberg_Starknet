@@ -18,7 +18,6 @@ pub const DOCK_MARGIN: f32 = 14.0;
 pub mod admin;
 pub mod auth_ui;
 pub mod ambient;
-pub mod cloudkey;
 pub mod account;
 pub mod conversation;
 pub mod dive;
@@ -74,7 +73,6 @@ fn build(app: &App) -> El<'_> {
         Page::Private => private::view(app),
         Page::Admin => admin::view(app),
         Page::Log => wallet::log(app),
-        Page::CloudKey => cloudkey::view(app),
         Page::VerifiedRpc => crate::vrpc::view(app),
     };
     // The logged-out screens draw their own chrome (brand, status chip) over a full-bleed backdrop. A signed-in

@@ -1,7 +1,7 @@
 # TUNABLE PARAMETERS
 PY_LOCKS = ["requirements.lock", "requirements-unicode.lock"]
-CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock", "unlinkable_api/Cargo.lock"]
-NPM_DIRS = ["wallet", "unlinkable_api/circuits", "unlinkable_api/member"]
+CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock"]
+NPM_DIRS = ["wallet"]
 TIMEOUT_S = 900
 
 """Dependency vulnerability scan (roadmap 6.5) over every lock file of the shipped parts.

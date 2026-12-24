@@ -30,7 +30,6 @@ mod app;
 mod auth;
 #[cfg(feature = "bundle")]
 mod bundle;
-mod cloudkey;
 mod vrpc;
 mod crawler;
 mod devscript;

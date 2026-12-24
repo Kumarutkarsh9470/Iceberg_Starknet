@@ -36,7 +36,7 @@ import json
 import re
 from time import monotonic
 
-from . import BUSY, EngineError, _require_security_module, _S, _segments, execute, planner_source
+from . import BUSY, EngineError, _require_security_module, _S, _segments, execute
 
 # Stub wallet: no chain and no account, so drafts use the default network registry (Sepolia).
 _SCOPE = (None, "", False)
@@ -215,7 +215,8 @@ def _submit(conv, book, event) -> dict:
     conv.ask = None
     conv.answers, conv.questions = [], []
     reviewed = not conv.attachments
-    planner = (planner_source.make(private=conv.private, reviewed_transfer=command)
+    from llm import PLLM
+    planner = (PLLM(reviewed_transfer=command)
                if reviewed and conv.action == "transfer" else None)
     run = execute(conv.original, event, planner=planner, before_save=_finish(conv, book, reviewed=reviewed),
                   private=conv.private)
@@ -366,8 +367,8 @@ def op_reply(params: dict, event) -> dict:
             # Any other answer goes to the planner whole, with the request and the question it answers: it plans
             # the conversation as one request, quoting each value from the turn that contains it.
             segments, questions = conv.answer(text)
-            run = execute(segments, event, planner=planner_source.make(private=conv.private, questions=questions,
-                                                                     previous_plan=conv.last_plan),
+            from llm import PLLM
+            run = execute(segments, event, planner=PLLM(questions=questions, previous_plan=conv.last_plan),
                           before_save=_finish(conv, book),
                           private=conv.private)
             return _result(conv, book, run)

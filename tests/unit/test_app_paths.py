@@ -20,7 +20,7 @@ SRC = REPO / "src"
 # Module constants are computed at import, so the env case runs in a fresh interpreter.
 PROBE = r"""
 import json, agent.runlog, llm.client, agent.wallet_stub, signing.ledger, signing.store, policy_wallet.config
-import policy_wallet.assets, iceberg_engine.admin, iceberg_engine.chain_details, iceberg_engine.gmail, llm.cloud
+import policy_wallet.assets, iceberg_engine.admin, iceberg_engine.chain_details, iceberg_engine.gmail
 import security.prompt_guard
 print(json.dumps({
     "runs": str(agent.runlog.RUNS_DIR), "serve_log": str(llm.client.SERVE_LOG_DIR),
@@ -29,12 +29,12 @@ print(json.dumps({
     "wallet": str(policy_wallet.config.REPO_ROOT), "assets": str(policy_wallet.assets._DIR),
     "admin": str(iceberg_engine.admin.REPO_ROOT), "builds": str(iceberg_engine.chain_details.BUILDS[0]),
     "gmail_app": str(iceberg_engine.gmail.REPO_ROOT), "gmail_data": str(iceberg_engine.gmail.DATA_ROOT),
-    "device": str(llm.cloud.DEVICE_SCRIPT), "guard": str(security.prompt_guard.MODEL_DIR),
+    "guard": str(security.prompt_guard.MODEL_DIR),
 }))
 """
 
 WRITES = ("runs", "serve_log", "rules", "lock", "ledger", "session", "gmail_data")
-READS = ("book", "wallet", "assets", "admin", "builds", "gmail_app", "device")
+READS = ("book", "wallet", "assets", "admin", "builds", "gmail_app")
 
 
 def _probe(env_extra: dict[str, str]) -> dict[str, str]:
