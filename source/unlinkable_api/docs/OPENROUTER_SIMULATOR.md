@@ -113,7 +113,8 @@ production use checks them.
 
     OPENROUTER_MGMT_KEY=<management key> node e2e/openrouter_contract.mjs --live --model <a :free model id>
 
-This creates one key (limit $0.05, 10 minutes), sends one synthetic prompt (no user data) and one prompt for an
+Instead of the variable, the key can be the first line of `source/keys/openrouter.key` (git-ignored; the file
+`sim_devices.mjs --live` reads). This creates one key (limit $0.05, 10 minutes), sends one synthetic prompt (no user data) and one prompt for an
 unknown model, reads the usage, and deletes the key. Creating keys costs nothing, and a `:free` model costs nothing
 (it counts against the 50 requests per day). It has not been run yet. It needs the owner's management key and
 approval, because it sends a prompt to openrouter.ai. Whether a free account can create management keys is not

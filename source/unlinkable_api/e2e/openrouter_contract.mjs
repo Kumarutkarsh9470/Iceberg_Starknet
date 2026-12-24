@@ -4,7 +4,8 @@
 //                                                    of local Ollama (default http://127.0.0.1:11434, its own API, qwen3.5:4b)
 //   node e2e/openrouter_contract.mjs --live --model <id>
 //                                                    openrouter.ai with the group's management key (OPENROUTER_MGMT_KEY,
-//                                                    else the first line of keys/openrouter.key at the repository root).
+//                                                    else the first line of source/keys/openrouter.key, the file
+//                                                    sim_devices.mjs --live reads; git-ignored).
 //                                                    Creates one key (limit 0.05 USD, 10 minutes), sends one synthetic
 //                                                    prompt with it, deletes it. A `:free` model id costs nothing.
 // Options:
@@ -40,7 +41,6 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const REPO = dirname(dirname(ROOT));
 const TARGET_DIR = process.env.CARGO_TARGET_DIR || join(ROOT, 'target');
 const EXE = process.platform === 'win32' ? '.exe' : '';
 
@@ -68,9 +68,9 @@ function contract(env) {
 
 function liveKey() {
   if (process.env.OPENROUTER_MGMT_KEY) return process.env.OPENROUTER_MGMT_KEY.trim();
-  const file = join(REPO, 'keys', 'openrouter.key');
+  const file = join(ROOT, '..', 'keys', 'openrouter.key');   // source/keys/, git-ignored (as sim_devices.mjs)
   if (existsSync(file)) return readFileSync(file, 'utf8').split(/\r?\n/)[0].trim();
-  throw new Error('--live needs OPENROUTER_MGMT_KEY or keys/openrouter.key');
+  throw new Error('--live needs OPENROUTER_MGMT_KEY or source/keys/openrouter.key');
 }
 
 function probe(ca) {
