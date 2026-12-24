@@ -32,6 +32,7 @@ const CURL_STALL_S: u32 = 60;
 /// (`https://github.com/<owner/repo>/releases/download/...`, the model pack) are fetched through the GitHub API with
 /// it. The token is only ever sent to api.github.com, for these repositories, and reaches curl on stdin.
 const TOKEN_ENV: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
+// Before publishing: the model pack still lives in the earlier repository's release (deps/manifest.toml says what to move).
 const PRIVATE_RELEASE_REPOS: &[&str] = &["iceberg-titanic/5624_endterm_submission"];
 /// Inno Setup splits the Windows installer into setup.exe + .bin slices of at most this many bytes (same limit).
 const INNO_SLICE: u64 = 1_900_000_000;

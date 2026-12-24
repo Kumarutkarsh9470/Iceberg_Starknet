@@ -15,7 +15,7 @@ the analysis of those failures (causes, comparison of fixes, remaining weaknesse
 | [`results_2026-12-20.md`](results_2026-12-20.md) | the rerun after Phase 3 at every depth (D1, D2, D3, D3H), Prompt Guard installed, the test suites and the dependency audit |
 | [`results_2026-12-23.md`](results_2026-12-23.md) | the LLM and natural-language plan (steps 0 to 6): the real-model benchmark before and after, 4b against 9b, the test suites |
 
-Setup (virtualenv, models, anvil): [`../docs/README.md`](../docs/README.md).
+Setup (virtualenv, models, anvil): [`../README.md`](../README.md).
 
 Quick start, from the repository root with the virtualenv active:
 

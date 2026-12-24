@@ -48,6 +48,8 @@ licence = "Apache-2.0 (Qwen) AND LicenseRef-Llama-4-Community (Prompt Guard)"
 [artifact.models.targets.any]
 sha256 = "678f75afaa2b9d884a543d32ea530b12b1c18bcd4c2904ce87cf3f61150ca109"
 format = ".tar"
+# Before publishing this repository: these parts are a release of the earlier (private) repository. Upload the same
+# three files (same sha256) to this repository's release, change the URLs, and update PRIVATE_RELEASE_REPOS in xtask.
 parts = [
   { url = "https://github.com/iceberg-titanic/5624_endterm_submission/releases/download/models-1/iceberg-models.tar.001", size = 1900000000, sha256 = "628d079d3c2eb9ac530f4e97af2989f0d0b59572934599b0d6848b5dd60aef2f" },
   { url = "https://github.com/iceberg-titanic/5624_endterm_submission/releases/download/models-1/iceberg-models.tar.002", size = 1900000000, sha256 = "b5398ae6f31cc6b33e0b84a78a206a5300b1222b9db4e6436117f6d3eb09bb9b" },
