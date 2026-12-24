@@ -14,6 +14,7 @@ eth-abi==6.0.0        # PolicyWallet calldata encode/decode (eth-account depende
 eth-utils==6.0.0      # keccak / checksum addresses (eth-account dependency, imported directly)
 pillow==13.0.0        # NFT mint: decode + re-encode the image (strips EXIF/metadata); local only
 hexbytes==2.0.0       # raw tx bytes for TypedTransaction.from_bytes (eth-account dependency, imported directly)
+starknet-py==0.30.0   # Starknet account: Stark-curve session key, v3 invoke transactions, JSON-RPC 0.10 client
 google-auth==2.63.1      # Google OAuth 2.0 credential and token management
 google-auth-oauthlib==1.5.0  # OAuth 2.0 desktop & web authorization flow
 google-api-python-client==2.202.0  # Gmail REST API client for read-only email queries
