@@ -1,6 +1,6 @@
 # TUNABLE PARAMETERS
 PY_LOCKS = ["requirements.lock", "requirements-unicode.lock"]   # pinned Python dependencies shipped with the engine
-CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock"]
+CARGO_LOCKS = ["Cargo.lock"]
 NPM_LOCKS = ["wallet/package-lock.json"]
 MODELS = {"Llama-Prompt-Guard-2-86M": "models/Llama-Prompt-Guard-2-86M/model.safetensors"}   # local weights, hashed if present
 

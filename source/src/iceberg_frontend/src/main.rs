@@ -30,8 +30,6 @@ mod app;
 mod auth;
 #[cfg(feature = "bundle")]
 mod bundle;
-mod vrpc;
-mod crawler;
 mod devscript;
 mod engine;
 mod model;
@@ -42,6 +40,7 @@ mod secrets;
 mod phone;
 mod gmail;
 mod icons;
+mod proc;
 mod theme;
 mod tor;
 mod view;
@@ -105,7 +104,7 @@ fn main() -> iced::Result {
             size: Size::new(WINDOW_SIZE.0, WINDOW_SIZE.1),
             min_size: Some(Size::new(WINDOW_MIN_SIZE.0, WINDOW_MIN_SIZE.1)),
             icon: app_icon(),
-            // The close button sends Message::Quit instead: the app stops the engine, the RPC Handler and Tor, then
+            // The close button sends Message::Quit instead: the app stops the engine and Tor, then
             // closes the window and ends the process (App::quit).
             exit_on_close_request: false,
             ..window::Settings::default()

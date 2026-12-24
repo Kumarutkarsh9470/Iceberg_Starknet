@@ -1,14 +1,14 @@
-# TUNABLE PARAMETERS: every setting of the Tor client Iceberg's RPC Handler uses.
+# TUNABLE PARAMETERS: every setting of the Tor client the Iceberg app starts.
 # Tor 0.4.8 or newer. Setup and verification: packaging/tor/README.md.
 #
-# The ports must match tor_socks_addr and tor_control_addr in the crawler
-# profile. 9150/9151 are also Tor Browser's ports: if it runs on this computer,
-# change both here and in the profile, or the crawler will use its Tor.
+# The SOCKS port must match TOR_SOCKS_ADDR in src/iceberg_frontend/src/tor.rs
+# (a test checks it). 9150/9151 are also Tor Browser's ports: if it runs on this
+# computer, change both here and there.
 
-# Local only. IsolateSOCKSAuth (Tor's default, stated because the crawler
-# depends on it) puts each SOCKS username and password on its own circuits.
+# Local only. IsolateSOCKSAuth (Tor's default, stated because per-wallet
+# circuits depend on it) puts each SOCKS username and password on its own circuits.
 SocksPort 127.0.0.1:9150 IsolateSOCKSAuth
-# The crawler asks here whether Tor is bootstrapped.
+# Status and bootstrap progress.
 ControlPort 127.0.0.1:9151
 CookieAuthentication 1
 

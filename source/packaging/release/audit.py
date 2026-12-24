@@ -1,6 +1,6 @@
 # TUNABLE PARAMETERS
 PY_LOCKS = ["requirements.lock", "requirements-unicode.lock"]
-CARGO_LOCKS = ["Cargo.lock", "rpc-handler/Cargo.lock"]
+CARGO_LOCKS = ["Cargo.lock"]
 NPM_DIRS = ["wallet"]
 TIMEOUT_S = 900
 

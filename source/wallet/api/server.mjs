@@ -51,9 +51,9 @@ export function createHistoryServer(index, getBalance, getAssetData, verifyTrans
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.HISTORY_API_PORT ?? 8787)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('HISTORY_API_PORT must be a valid port.')
-  // Default: the local RPC Handler the Iceberg app starts (rpc-handler/, Sepolia), so history reads leave the machine only
-  // as far as that handler lets them. HISTORY_RPC_URL=http://127.0.0.1:8545 with HISTORY_CHAIN_ID=31337 points at anvil.
-  const rpcUrl = process.env.HISTORY_RPC_URL ?? 'http://127.0.0.1:8000/rpc'
+  // Default: the public Sepolia provider the engine also defaults to (it sees the history reads). An RPC Handler run on
+  // 127.0.0.1:8000 keeps them local. HISTORY_RPC_URL=http://127.0.0.1:8545 with HISTORY_CHAIN_ID=31337 points at anvil.
+  const rpcUrl = process.env.HISTORY_RPC_URL ?? 'https://ethereum-sepolia-rpc.publicnode.com'
   const rpc = createRpc(rpcUrl)
   const archiveMode = process.env.HISTORY_REMOTE_LOOKUP !== '0' && new URL(rpcUrl).hostname.endsWith('.alchemy.com')
     ? 'provider' : 'scan'

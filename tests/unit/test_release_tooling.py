@@ -77,7 +77,7 @@ def test_sbom_lists_python_rust_and_node_dependencies_from_the_locks():
     assert bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5"
     purls = {c.get("purl", "").split("/")[0] for c in bom["components"]}
     assert {"pkg:pypi", "pkg:cargo", "pkg:npm"} <= purls
-    cargo = [c for c in bom["components"] if c.get("purl", "").startswith("pkg:cargo/reth-network@")]
-    assert cargo, "the RPC core's dependencies are listed"
+    cargo = [c for c in bom["components"] if c.get("purl", "").startswith("pkg:cargo/iced@")]
+    assert cargo, "the app's Rust dependencies are listed"
     pinned = [c for c in bom["components"] if c.get("purl", "").startswith("pkg:cargo/") and c.get("hashes")]
     assert pinned and all(len(c["hashes"][0]["content"]) == 64 for c in pinned)

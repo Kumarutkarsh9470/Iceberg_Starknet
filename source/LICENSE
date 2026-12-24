@@ -23,7 +23,6 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 Parts under their own licenses (their terms apply to those parts):
 
-- source/rpc-handler/            Apache License 2.0 (source/rpc-handler/LICENSE)
 - Llama Prompt Guard 2 (86M)     Llama 4 Community License (shipped with the
                                  weights in models/Llama-Prompt-Guard-2-86M/)
 - Third-party dependencies       their own licenses; see the SBOM

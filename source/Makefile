@@ -1,9 +1,8 @@
-.PHONY: engine-dev native engine-module test-compile strip clean check rpc-handler-build rpc-handler-build-strict rpc-handler-run tor-run
+.PHONY: engine-dev native engine-module test-compile strip clean check tor-run
 
 BUILD_DIR := build
 # Must be the same interpreter PyO3 links against (PYO3_PYTHON); the compiled module is ABI-specific.
 PYTHON ?= python3
-RPC_HANDLER_PROFILE ?= config.iceberg.sepolia.toml
 # Interpreter the dev engine host embeds: the .venv's (the host adds its site-packages at start).
 VENV_PYTHON ?= $(CURDIR)/.venv/bin/python
 PY_LIBDIR = $(shell $(VENV_PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
@@ -70,19 +69,7 @@ check:
 	@$(PYTHON) -c "import transformers; print('transformers OK')"
 	@$(PYTHON) -m nuitka --version >/dev/null 2>&1 && echo "Nuitka OK" || (echo "Nuitka NOT FOUND" && exit 1)
 	@echo "=== All checks passed ==="
-# Build and start the optional local RPC process from its own workspace.
-# The app's profile uses an execution provider: the compatibility build (roadmap 3.1).
-rpc-handler-build:
-	cd rpc-handler && cargo build --release --locked --features legacy-provider
-
-# The strict build: no execution provider at all (config.iceberg.sepolia.strict.toml, config.verified.sepolia.toml).
-rpc-handler-build-strict:
-	cd rpc-handler && cargo build --release --locked
-
-rpc-handler-run:
-	cd rpc-handler && cargo run --release --locked --features legacy-provider -- --config-path "$(RPC_HANDLER_PROFILE)"
-
-# The Tor client the RPC Handler's profile expects (packaging/tor/README.md). Start it first and keep its data.
+# The Tor client the app expects (packaging/tor/README.md), started by hand. Keep its data between runs.
 tor-run:
-	mkdir -p -m 700 rpc-handler/.state/tor
-	tor -f packaging/tor/torrc --DataDirectory "$(CURDIR)/rpc-handler/.state/tor"
+	mkdir -p -m 700 target/tor-state/tor
+	tor -f packaging/tor/torrc --DataDirectory "$(CURDIR)/target/tor-state/tor"

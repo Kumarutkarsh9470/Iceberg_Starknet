@@ -16,7 +16,7 @@
 rust = "x86_64-pc-windows-msvc"
 [targets.windows-aarch64]
 # The engine host links CPython, and python-build-standalone has no Windows ARM64 build of 3.12.10, so everything
-# built from this repo (UI, engine host, RPC Handler) and Python with its wheels is the x64 build, run by Windows 11's
+# built from this repo (UI, engine host) and Python with its wheels is the x64 build, run by Windows 11's
 # x64 emulation. Downloaded programs with a native ARM64 build (Ollama, Node, cvc5) use it; Tor has none (x64).
 rust = "x86_64-pc-windows-msvc"
 [targets.macos-aarch64]

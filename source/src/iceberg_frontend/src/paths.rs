@@ -21,21 +21,13 @@ pub const DOCTOR_FLAG: &str = "--doctor";
 pub const SMOKE_FLAG: &str = "--smoke";
 /// How long --smoke waits for the engine's hello and for each reply.
 pub const SMOKE_TIMEOUT_S: u64 = 900;
-/// The Verified RPC demo (src/iceberg_engine/vrpc.py reads these): its read-only folder, its binary, and the writable
-/// folder it runs in (its profile's .state/ paths are relative to it).
-pub const ENV_VRPC_DIR: &str = "ICEBERG_VERIFIED_RPC_DIR";
-pub const ENV_VRPC_BIN: &str = "ICEBERG_VERIFIED_RPC_BIN";
-pub const ENV_VRPC_WORK_DIR: &str = "ICEBERG_VERIFIED_RPC_WORK_DIR";
-/// Its binary's name in bin/ (xtask VERIFIED_RPC_BIN) and its folder under the data dir.
-pub const VRPC_BIN_NAME: &str = "verified-rpc-handler";
-pub const VRPC_DATA_FOLDER: &str = "verified-rpc";
 
 // Installed layout (made by `cargo xtask bundle`, see docs/REPRODUCIBILITY_ARCHITECTURE.md):
 //
 //   <root>/BUILD_INFO.json      version, commit, manifest hash, sha256 of every file below
-//   <root>/bin/                 iceberg, iceberg-engine, eth-p2p-crawler, verified-rpc-handler
+//   <root>/bin/                 iceberg, iceberg-engine
 //   <root>/python/              python-build-standalone + the locked wheels
-//   <root>/app/                 src/, fixtures/, wallet/, contracts/artifacts/, rpc-handler profile, torrc, models/
+//   <root>/app/                 src/, fixtures/, wallet/, contracts/artifacts/, torrc, models/
 //   <root>/runtime/<name>/      ollama, node, tor, cvc5, cedar
 //
 // <root> is the folder above bin/ (Windows, Linux) or Iceberg.app/Contents/Resources (macOS, where the UI itself sits
@@ -57,7 +49,7 @@ pub fn install_root() -> Option<PathBuf> {
         .find(|r| r.join(BUILD_INFO).is_file())
 }
 
-/// Installed app: create the data dir, point every launcher (engine, Python, Tor, the RPC Handler, Ollama, Node,
+/// Installed app: create the data dir, point every launcher (engine, Python, Tor, Ollama, Node,
 /// Cedar, cvc5) at the shipped copies and the data dir, and make the data dir the working directory. A variable the
 /// user already set wins. Must run first in main, before any thread exists (it sets environment variables).
 pub fn setup() -> Result<(), String> {
@@ -86,12 +78,6 @@ pub fn setup() -> Result<(), String> {
         (crate::tor::ENV_BIN, first_file(&[x(rt.join("tor").join("tor")), x(rt.join("tor").join("tor").join("tor"))])),
         (crate::tor::ENV_ROOT, app.clone()),
         (crate::tor::ENV_STATE_DIR, data.join("network")),
-        (crate::crawler::ENV_DIR, app.join("rpc-handler")),
-        (crate::crawler::ENV_BIN, x(bin.join("eth-p2p-crawler"))),
-        (crate::crawler::ENV_STATE_DIR, data.join("rpc")),
-        (ENV_VRPC_DIR, app.join("rpc-handler")),
-        (ENV_VRPC_BIN, x(bin.join(VRPC_BIN_NAME))),
-        (ENV_VRPC_WORK_DIR, data.join(VRPC_DATA_FOLDER)),
         (ENV_NODE_BIN, first_file(&[x(rt.join("node").join("node")), rt.join("node").join("bin").join("node")])),
         (ENV_OLLAMA_BIN, first_file(&[x(rt.join("ollama").join("ollama")), rt.join("ollama").join("bin").join("ollama")])),
         ("CVC5", first_file(&[x(rt.join("cvc5").join("bin").join("cvc5")), x(rt.join("cvc5").join("cvc5"))])),
@@ -168,9 +154,9 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Windows: put this process in a job that kills every process in it when the last handle closes, so the engine,
-/// the model servers, Tor and the RPC Handler end with the app even when it crashes or is killed. Children join the
-/// job when they are created. (Linux and macOS: the engine stops its model servers on exit, and Tor and the handler
-/// watch this process's pid.)
+/// the model servers and Tor end with the app even when it crashes or is killed. Children join the
+/// job when they are created. (Linux and macOS: the engine stops its model servers on exit, and Tor watches this
+/// process's pid.)
 fn kill_children_with_me() {
     #[cfg(windows)]
     unsafe {

@@ -765,17 +765,22 @@ def test_local_rpc_handler_preset_reports_the_crawler(node, monkeypatch):
     assert config.rpc_url() == initial
 
 
-def test_every_chain_call_defaults_to_the_local_rpc_handler(node, monkeypatch):
+def test_every_chain_call_defaults_to_the_public_provider_preset(node, monkeypatch):
+    # The app no longer ships an RPC Handler: the Ethereum path defaults to the public provider preset, and a handler
+    # run separately stays one click away.
     from iceberg_engine import admin
     from policy_wallet import config
 
     monkeypatch.delenv("POLICY_WALLET_RPC_URL", raising=False)
-    assert config.DEFAULT_RPC_URL == config.LOCAL_RPC_HANDLER_URL == admin.CRAWLER_RPC_URL
-    assert config.rpc_url() == admin.CRAWLER_RPC_URL and config.rpc_source() == "default"
+    presets = {pid: url for pid, _, url in admin.RPC_PRESETS}
+    assert config.DEFAULT_RPC_URL == presets["publicnode-sepolia"]
+    assert config.LOCAL_RPC_HANDLER_URL == admin.CRAWLER_RPC_URL == presets["rpc-handler"]
+    assert config.rpc_url() == config.DEFAULT_RPC_URL and config.rpc_source() == "default"
     ids = [preset["id"] for preset in call("admin.list")["rpc"]["presets"]]
-    assert ids == ["rpc-handler", "publicnode-sepolia", "anvil"]   # the previous direct-provider setup stays one click away
+    assert ids == ["rpc-handler", "publicnode-sepolia", "anvil"]
     view = call("admin.list")["rpc"]
-    assert view["external"] is False and view["preset"] == "rpc-handler"
+    assert view["external"] is True and view["preset"] == "publicnode-sepolia"   # the panel warns: a remote operator
+    assert "crawler" not in view                                                  # sees every request
     monkeypatch.setenv("POLICY_WALLET_RPC_URL", "https://provider.example/v2/secret")
     assert call("admin.list")["rpc"]["external"] is True   # the panel warns: a remote operator sees every request
     monkeypatch.delenv("POLICY_WALLET_RPC_URL")
@@ -1311,12 +1316,3 @@ def test_status_shows_lending_settings(node, monkeypatch):
     assert lend["lending_support"] and lend["enabled"] and lend["min_health_factor"] == "1.5"
     assert lend["tokens"][0]["label"] == "USDC (Aave test)" and lend["tokens"][0]["per_tx"] == "1"
     assert lend["position"] is None                       # the fake node has no pool contract
-
-
-def test_default_rpc_address_is_the_one_the_bundled_profile_listens_on():
-    import re
-    from pathlib import Path
-    from policy_wallet import config
-    profile = ((Path(__file__).resolve().parents[2] / "source") / "rpc-handler" / "config.iceberg.sepolia.toml").read_text(encoding="utf-8")
-    listen = re.search(r'^rpc_listen_addr\s*=\s*"([^"]+)"', profile, re.M).group(1)
-    assert config.LOCAL_RPC_HANDLER_URL == f"http://{listen}/rpc"

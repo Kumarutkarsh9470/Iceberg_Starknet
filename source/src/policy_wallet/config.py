@@ -6,8 +6,9 @@ stay small and easy to review.
 """
 
 # TUNABLE PARAMETERS
-LOCAL_RPC_HANDLER_URL = "http://127.0.0.1:8000/rpc"   # the bundled RPC Handler (rpc-handler/), started with the app
-DEFAULT_RPC_URL = LOCAL_RPC_HANDLER_URL               # every chain call goes through it unless another RPC is chosen
+LOCAL_RPC_HANDLER_URL = "http://127.0.0.1:8000/rpc"   # an Iceberg RPC Handler run separately (its own project; not shipped)
+DEFAULT_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"   # Ethereum path: a public Sepolia provider unless
+                                                      # another RPC is chosen (it sees the wallet's reads and sends)
 ANVIL_CHAIN_ID = 31337             # local tests
 SEPOLIA_CHAIN_ID = 11155111
 ALLOWED_CHAIN_IDS = frozenset({ANVIL_CHAIN_ID, SEPOLIA_CHAIN_ID})
@@ -143,7 +144,7 @@ def saved_rpc_url() -> str | None:
 
 
 def rpc_source() -> str:
-    """Where rpc_url() comes from: "saved" (admin panel), "env" (POLICY_WALLET_RPC_URL) or "default" (the local RPC Handler)."""
+    """Where rpc_url() comes from: "saved" (admin panel), "env" (POLICY_WALLET_RPC_URL) or "default" (DEFAULT_RPC_URL)."""
     if saved_rpc_url():
         return "saved"
     return "env" if os.environ.get("POLICY_WALLET_RPC_URL") else "default"
@@ -169,7 +170,7 @@ def rpc_origin_after_reset() -> str:
 
 
 def rpc_url() -> str:
-    """The admin panel's saved choice, else POLICY_WALLET_RPC_URL, else the local RPC Handler."""
+    """The admin panel's saved choice, else POLICY_WALLET_RPC_URL, else DEFAULT_RPC_URL."""
     return saved_rpc_url() or os.environ.get("POLICY_WALLET_RPC_URL", DEFAULT_RPC_URL)
 
 

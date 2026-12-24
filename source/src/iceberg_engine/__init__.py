@@ -1007,10 +1007,6 @@ from . import phone as _phone  # noqa: E402  (needs EngineError, _str above; the
 
 OPS.update(_phone.OPS)
 
-from . import vrpc as _vrpc  # noqa: E402  (secondary demo, separate from the core flow; needs EngineError, _str above)
-
-OPS.update(_vrpc.OPS)
-
 from . import vault as _vault  # noqa: E402  (the secret-entry channel; needs EngineError, _str above)
 
 OPS.update(_vault.OPS)

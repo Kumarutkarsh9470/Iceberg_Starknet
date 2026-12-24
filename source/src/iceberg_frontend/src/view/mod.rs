@@ -73,7 +73,6 @@ fn build(app: &App) -> El<'_> {
         Page::Private => private::view(app),
         Page::Admin => admin::view(app),
         Page::Log => wallet::log(app),
-        Page::VerifiedRpc => crate::vrpc::view(app),
     };
     // The logged-out screens draw their own chrome (brand, status chip) over a full-bleed backdrop. A signed-in
     // admin's home (Figma W13) is an ordinary page: sidebar and top bar.

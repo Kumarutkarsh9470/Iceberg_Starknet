@@ -158,7 +158,6 @@ fn page(name: &str) -> Option<Page> {
         "private" => Page::Private,
         "admin" => Page::Admin,
         "log" => Page::Log,
-        "vrpc" => Page::VerifiedRpc,
         _ => return None,
     })
 }

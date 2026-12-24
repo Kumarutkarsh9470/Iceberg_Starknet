@@ -10,27 +10,26 @@ pub const BIN_CANDIDATES: &[&str] = &["tor/tor/tor", "tor/tor"];
 pub const TORRC: &str = "packaging/tor/torrc";
 /// Tor's data directory, relative to the Iceberg folder. Kept between launches: the same entry guards, and a cached
 /// directory that brings a restart to a few seconds (the first bootstrap took 85 s on one network, 4 min on another).
-pub const DATA_DIR: &str = "rpc-handler/.state/tor";
+pub const DATA_DIR: &str = "target/tor-state/tor";
 /// Tor's output, relative to the Iceberg folder. Truncated at every start.
-pub const LOG_FILE: &str = "rpc-handler/.state/tor.log";
+pub const LOG_FILE: &str = "target/tor-state/tor.log";
 /// Folder that holds Tor's data directory and log instead (as `tor/` and `tor.log`). Set by the installed app, whose
 /// install folder is read-only; unset in a checkout, which keeps DATA_DIR and LOG_FILE.
 pub const ENV_STATE_DIR: &str = "ICEBERG_TOR_STATE";
 /// The folder that holds TORRC (default: found above the working directory or this executable). Set by the installed app.
 pub const ENV_ROOT: &str = "ICEBERG_TOR_ROOT";
-/// The launch screen gives up on Tor after this long and starts the RPC Handler with Tor off for this session.
+/// The launch screen gives up on Tor after this long and continues with Tor off for this session.
 pub const BOOTSTRAP_TIMEOUT_S: u64 = 300;
 /// After this long without reaching 100 %, the launch screen says a first start can take minutes.
 pub const SLOW_AFTER_S: u64 = 20;
 /// How long Tor gets to exit after it is asked to stop, before it is killed.
 pub const STOP_GRACE_MS: u64 = 3000;
 
-// The Tor client the RPC Handler sends its outside requests through (providers, Beacon API, peer lists; never
-// Ethereum peers). The app starts it at launch, before the handler, and the launch screen waits until Tor reports
-// "Bootstrapped 100%": a handler started earlier would wait 6 s for Tor and then send those requests directly.
+// The Tor client the app's outside requests are meant to go through. The app starts it at launch and the launch screen
+// waits until Tor reports "Bootstrapped 100%", so nothing that should use Tor starts while it is still connecting.
 //
-// Ownership, as for the handler: a Tor already answering on the SOCKS port (one started by hand, or Tor Browser on the
-// same ports) is used as is and never stopped. A Tor this app starts is stopped when the app exits, and is told the
+// Ownership: a Tor already answering on the SOCKS port (one started by hand, or Tor Browser on the same ports) is used
+// as is and never stopped. A Tor this app starts is stopped when the app exits, and is told the
 // app's pid (__OwningControllerProcess) so it also exits by itself if the app crashes or is killed.
 //
 // Iceberg does not download Tor: the bundle must be verified by hand once (packaging/tor/README.md).
@@ -42,16 +41,19 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::crawler;
+use crate::proc;
+
+/// Where the Tor client listens for SOCKS (torrc's SocksPort; a test checks it).
+pub const TOR_SOCKS_ADDR: &str = "127.0.0.1:9150";
 
 /// What the launch screen does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     /// The app started Tor and is waiting for it: last reported percentage and Tor's own words for the step.
     Connecting { percent: u8, step: String },
-    /// Tor can carry the handler's requests (started here and bootstrapped, or already running).
+    /// Tor can carry requests (started here and bootstrapped, or already running).
     Ready,
-    /// No usable Tor this session; the text says why. The handler starts with Tor off.
+    /// No usable Tor this session; the text says why.
     Off(String),
 }
 
@@ -81,14 +83,11 @@ impl Tor {
     /// Starts Tor when none answers and one is found; returns at once (Tor bootstraps in the background).
     pub fn start() -> Tor {
         let done = |phase| Tor { child: None, progress: Arc::default(), since: Instant::now(), phase, log: None };
-        if crawler::answering(crawler::TOR_SOCKS_ADDR) {
+        if proc::answering(TOR_SOCKS_ADDR) {
             return done(Phase::Ready);
         }
-        if crawler::switched_off(std::env::var(ENV_SWITCH).ok().as_deref()) {
+        if proc::switched_off(std::env::var(ENV_SWITCH).ok().as_deref()) {
             return done(Phase::Off(format!("{ENV_SWITCH} is off")));
-        }
-        if crawler::Handler::disabled() {
-            return done(Phase::Off(format!("the RPC Handler is switched off ({})", crawler::ENV_SWITCH)));
         }
         let found = locate();
         let (root, bin) = match found {
@@ -161,9 +160,9 @@ impl Tor {
     /// One line for the app's log view.
     pub fn describe(&self) -> String {
         match (&self.phase, &self.child) {
-            (Phase::Connecting { .. }, Some(c)) => format!("[ui] started Tor (pid {}); the RPC Handler starts once it is connected", c.id()),
+            (Phase::Connecting { .. }, Some(c)) => format!("[ui] started Tor (pid {}); waiting for it to connect", c.id()),
             (Phase::Ready, Some(c)) => format!("[ui] Tor (pid {}) is connected after {} s", c.id(), self.since.elapsed().as_secs()),
-            (Phase::Ready, None) => format!("[ui] using the Tor client already running on {}", crawler::TOR_SOCKS_ADDR),
+            (Phase::Ready, None) => format!("[ui] using the Tor client already running on {}", TOR_SOCKS_ADDR),
             (Phase::Off(why), _) => format!("[ui] Tor is off for this session: {why}"),
             (Phase::Connecting { .. }, None) => "[ui] Tor is starting".into(),
         }
@@ -171,7 +170,7 @@ impl Tor {
 
     fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {
-            crawler::stop(&mut child, Duration::from_millis(STOP_GRACE_MS));
+            proc::stop(&mut child, Duration::from_millis(STOP_GRACE_MS));
         }
     }
 }
@@ -306,9 +305,9 @@ mod tests {
     }
 
     #[test]
-    fn the_torrc_listens_where_the_handler_expects_tor() {
+    fn the_torrc_listens_on_tor_socks_addr() {
         let torrc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(TORRC);
         let text = fs::read_to_string(&torrc).expect("the bundled torrc");
-        assert!(text.contains(&format!("SocksPort {} ", crawler::TOR_SOCKS_ADDR)), "{} differs from TOR_SOCKS_ADDR", torrc.display());
+        assert!(text.contains(&format!("SocksPort {} ", TOR_SOCKS_ADDR)), "{} differs from TOR_SOCKS_ADDR", torrc.display());
     }
 }

@@ -315,18 +315,18 @@ fn pending<'a>(app: &'a App, act: &'a Value) -> El<'a> {
 
 // ---------------------------------------------------------------- network (RPC)
 
-/// How to get back to the local RPC Handler from an outside RPC, given where it comes from (`origin`) and what Reset
-/// would fall back to (`reset_to`). Reset only deletes this account's own choice, so it is offered only for "own".
-fn back_to_local(origin: &str, reset_to: &str, env_host: &str) -> String {
+/// Where the RPC in use comes from (`origin`) and what Reset would fall back to (`reset_to`). Reset only deletes this
+/// account's own choice, so it is offered only for "own".
+fn origin_note(origin: &str, reset_to: &str, env_host: &str) -> String {
     const ENV_HOW: &str = "remove POLICY_WALLET_RPC_URL (Windows: reg delete HKCU\\Environment /v POLICY_WALLET_RPC_URL /f), then start the app from a newly opened terminal: one opened earlier, and editors such as VS Code, keep the old value";
-    const SHARED_HOW: &str = "choose the Local RPC Handler preset above, or rename signer_data/policy_wallet/rpc.json (the older file every account on this computer falls back to)";
+    const SHARED: &str = "the older shared RPC file (signer_data/policy_wallet/rpc.json, which every account on this computer falls back to)";
     match (origin, reset_to) {
-        ("own", "default") => "Reset to use the local one.".into(),
-        ("own", "env") => format!("Reset goes back to POLICY_WALLET_RPC_URL ({env_host}), not the local one: choose the Local RPC Handler preset above, or {ENV_HOW}."),
-        ("own", _) => format!("Reset goes back to the older shared RPC file, not the local one: {SHARED_HOW}."),
-        ("shared", _) => format!("It comes from the older shared RPC file: {SHARED_HOW}."),
-        ("env", _) => format!("It comes from POLICY_WALLET_RPC_URL: choose the Local RPC Handler preset above, or {ENV_HOW}."),
-        _ => "Choose the Local RPC Handler preset above to use the local one.".into(),
+        ("own", "default") => "Reset goes back to the default public provider.".into(),
+        ("own", "env") => format!("Reset goes back to POLICY_WALLET_RPC_URL ({env_host})."),
+        ("own", _) => format!("Reset goes back to {SHARED}."),
+        ("shared", _) => format!("It comes from {SHARED}."),
+        ("env", _) => format!("It comes from POLICY_WALLET_RPC_URL: to change it, {ENV_HOW}."),
+        _ => String::new(),
     }
 }
 
@@ -344,7 +344,7 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         "own" => ("chosen here", p.ok),
         "shared" => ("older shared file", p.muted),
         "env" => ("from POLICY_WALLET_RPC_URL", p.muted),
-        _ => ("default: local RPC Handler", p.ok),
+        _ => ("default: public provider", p.muted),
     };
     // Presets as a dropdown (label -> id); picking the current one does nothing.
     let presets: Vec<(String, String)> = model::arr(&rpc, &["presets"])
@@ -379,14 +379,14 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         buttons,
     ]
     .spacing(10);
-    // Wallets are read and paid through the RPC chosen here. The local RPC Handler (started with the app) is the default;
-    // any other remote RPC sees every wallet address and the IP.
+    // Wallets are read and paid through the RPC chosen here. The default is a public provider; like any remote RPC it
+    // sees every wallet address and the IP. An RPC Handler run separately on this computer keeps the reads local.
     if rpc.get("external").and_then(Value::as_bool) == Some(true) {
         let env_host = model::s(&rpc, &["env_host"]).unwrap_or("?");
+        let how = origin_note(origin, model::s(&rpc, &["reset_to"]).unwrap_or("default"), env_host);
         col = col.push(warn_line(p, format!(
-            "Not the local RPC Handler: its operator sees your addresses, balances and IP. {}",
-            back_to_local(origin, model::s(&rpc, &["reset_to"]).unwrap_or("default"), env_host)
-        )));
+            "A remote RPC: its operator sees your addresses, balances and IP. To keep reads on this computer, run an RPC Handler on 127.0.0.1:8000 and choose its preset. {how}"
+        ).trim_end().to_owned()));
         col = col.push(note(p, "API keys in URLs stay on this computer; only the host is shown."));
     }
     if let Some(crawler) = rpc.get("crawler") {

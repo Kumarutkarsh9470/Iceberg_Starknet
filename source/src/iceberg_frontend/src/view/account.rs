@@ -786,7 +786,7 @@ pub fn loader(app: &App) -> El<'_> {
 }
 
 /// The launch screen while the app's Tor client connects (`App::tor_gate`): the dial turning, Tor's own words for the
-/// step, a bar for its percentage, and a way to go on without Tor (the RPC Handler then shows this computer's IP).
+/// step, a bar for its percentage, and a way to go on without Tor.
 pub fn tor_boot(app: &App) -> El<'_> {
     let p = app.pal;
     let t = app.now.saturating_duration_since(app.born).as_secs_f32();

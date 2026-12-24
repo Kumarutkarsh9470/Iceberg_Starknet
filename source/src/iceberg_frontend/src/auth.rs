@@ -260,9 +260,9 @@ impl Auth {
 /// The pages each role sees, in tab order. Logged out: only the login page and the engine.
 pub fn pages(role: Option<Role>) -> &'static [Page] {
     match role {
-        None => &[Page::Login, Page::VerifiedRpc, Page::Log],
-        Some(Role::Admin) => &[Page::Login, Page::Admin, Page::History, Page::Rules, Page::Wallet, Page::VerifiedRpc, Page::Log],
-        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::VerifiedRpc, Page::Log],
+        None => &[Page::Login, Page::Log],
+        Some(Role::Admin) => &[Page::Login, Page::Admin, Page::History, Page::Rules, Page::Wallet, Page::Log],
+        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::Log],
     }
 }
 

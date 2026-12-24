@@ -14,13 +14,13 @@ DEPLOY_STATE_POLL_S = 2           # ... checking eth_getCode this often
 MAX_RPC_URL_CHARS = 500           # longer is refused (API-key URLs are well under this)
 CRAWLER_RPC_URL = "http://127.0.0.1:8000/rpc"   # same address as policy_wallet.config.LOCAL_RPC_HANDLER_URL (a test checks)
 CRAWLER_STATUS_TIMEOUT_S = 2.0
-HANDLER_NOTE_ENV = "ICEBERG_RPC_HANDLER_NOTE"   # set by the app: why the RPC Handler it starts is not running
+HANDLER_NOTE_ENV = "ICEBERG_RPC_HANDLER_NOTE"   # optional: why a separately run RPC Handler is not running
 MAX_HANDLER_NOTE_CHARS = 300
 MAX_PROOF_ENDPOINTS = 10          # proof endpoint hosts taken from the handler's status (the profile lists 3)
 CRAWLER_EGRESS_MODES = ("off", "starting", "tor", "direct", "blocked")  # how the RPC Handler sends outside requests
 RPC_PRESETS = (                   # (id, label, url) offered in the panel; any other http(s) URL can be typed (and is flagged)
-    ("rpc-handler", "Local RPC Handler (Sepolia)", CRAWLER_RPC_URL),
-    ("publicnode-sepolia", "Previous setup · public provider", "https://ethereum-sepolia-rpc.publicnode.com"),   # direct, no handler
+    ("rpc-handler", "Local RPC Handler (run separately, Sepolia)", CRAWLER_RPC_URL),
+    ("publicnode-sepolia", "Public provider (default)", "https://ethereum-sepolia-rpc.publicnode.com"),   # = config.DEFAULT_RPC_URL
     ("anvil", "Local anvil (127.0.0.1:8545)", "http://127.0.0.1:8545"),
 )
 BYTECODE_SOURCES = (              # PolicyWallet creation bytecode: the shipped artifact first, then a local forge build
@@ -275,14 +275,14 @@ def op_rpc_set(params: dict, event) -> dict:
     if chain not in config.ALLOWED_CHAIN_IDS:
         raise EngineError("refused", f"That RPC is chain {chain}; only Sepolia or local anvil are supported.")
     if preset == "rpc-handler" and (chain != config.SEPOLIA_CHAIN_ID or not _crawler_status(url)["reachable"]):
-        raise EngineError("refused", "Start the bundled Sepolia RPC Handler before selecting this preset.")
+        raise EngineError("refused", "Start a Sepolia RPC Handler on 127.0.0.1:8000 before selecting this preset.")
     config.save_rpc_url(url)
     _forget_chain_reads()
     return {"rpc": _rpc_view(), "chain_id": chain}
 
 
 def op_rpc_reset(params: dict, event) -> dict:
-    """Forget the saved choice: POLICY_WALLET_RPC_URL if set, else the local RPC Handler."""
+    """Forget the saved choice: POLICY_WALLET_RPC_URL if set, else the default public provider."""
     _, config, _, _, _ = _pw()
     config.save_rpc_url(None)
     _forget_chain_reads()

@@ -1,9 +1,9 @@
 """Minimal Ethereum JSON-RPC client (stdlib only), so the signer adds no HTTP framework dependency.
 
-Every call goes to the configured RPC URL. By default that is the local RPC Handler (rpc-handler/, started with
-the app on 127.0.0.1:8000), which answers from verified local state and Ethereum peers and asks its own provider
-only for what those cannot. EXTERNAL when another URL is chosen (admin panel, POLICY_WALLET_RPC_URL): that
-provider sees the wallet address, the session address and signed transactions.
+Every call goes to the configured RPC URL (config.rpc_url(): by default a public Sepolia provider). A remote provider
+sees the wallet address, the session address and signed transactions. An Iceberg RPC Handler run separately on
+127.0.0.1:8000 (its own project) answers from verified local state and Ethereum peers instead; this client then uses
+its optional protocol (block pinning, provenance, strict review), and with any other RPC it skips it.
 """
 
 # TUNABLE PARAMETERS

@@ -35,9 +35,7 @@ We credit reporters unless they ask us not to.
   Stage 6 rule bypasses.
 - PolicyWallet contract issues: spending limits, scoped session keys, the rolling and aggregate ceilings, the
   timelock, the guardian, the vault.
-- Signer and key storage: at-rest encryption, the session key, the cloud signer.
-- The RPC core (`source/rpc-handler`): a verification bypass (state, consensus, evidence), a provider being used in
-  the strict build, and leaks in `strict` privacy mode (wallet-specific traffic sent outside Tor).
+- Signer and key storage: at-rest encryption, the session key.
 - Release integrity: the signed metadata, the SBOM and the installers.
 
 ## Out of scope

@@ -14,8 +14,6 @@ EXTRA_CONTACTS = {              # same extra names as the real-model harness boo
     "rahul": "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65",
 }
 RPC_DESTINATION = "RPC endpoint"   # here: local anvil behind the recording proxy; in the app: rpc_url()
-PROVIDER_DESTINATION = "provider (state_rpc_url)"   # handler mode: what the RPC Handler sent on to its provider
-HANDLER_ENV = "ICEBERG_D3_HANDLER"  # "1": put the RPC Handler between the signer and the chain (handler_chain.py)
 
 """Depth D3 (plan.md): one case through the SAME graph as benchmarks/real_model/harness.run_graph, but with the REAL
 PolicyWallet session signer (src/policy_wallet/signer.py) and a real PolicyWallet contract on a local anvil, approved
@@ -39,14 +37,7 @@ the app's PolicyWalletAccount unchanged, so a contact edit stops with "no wallet
 egress: one entry per JSON-RPC call the signer and the agent made (recorded by the proxy: method, the kinds of data it
 carried, which known addresses it named), plus any other TCP connection the process opened during the case (there
 should be none). "via" is "direct" here: the harness talks to the proxy itself. In the app the same calls go to
-rpc_url(); the local RPC Handler then sends transactions and SNAP reads over Tor first.
-
-Handler mode (`d3.session(handler=True)`, or ICEBERG_D3_HANDLER=1): the signer talks to a real RPC Handler, whose
-provider is the recording proxy and whose signed transactions go to a second handler over devp2p (handler_chain.py).
-`egress` then lists what the handler sent on to its provider (via "handler"), and three more keys are returned:
-"handler_requests" [{method, about, fn, source}] = every request the app made and where the handler says the answer
-came from; "relayed" [{hash, seen_by_peer}]; "provider_headers" = the request headers the provider received. A fresh
-handler pair is started for every case (a handler remembers nonces, so the chain cannot be reverted under it).
+rpc_url().
 
 Local only: anvil on 127.0.0.1 (free port), a temp signer home with a fresh session key, synthetic keys. No model is
 loaded here: pass a scripted planner/extract (None = the real models, which need Ollama).
@@ -82,9 +73,8 @@ def default_book() -> dict[str, str]:
 class Session:
     """One anvil + deployed PolicyWallet + recording proxy, and the base snapshot every case starts from."""
 
-    def __init__(self, handler: bool = False):
+    def __init__(self):
         self.tmp = self.chain = self.env = self.proxy = self.base = None
-        self.handler, self.pair, self.pairs = handler, None, 0
         self.allowed: set[str] = set()
         self.labels: dict[str, str] = {}
 
@@ -115,7 +105,6 @@ class Session:
         return self
 
     def close(self) -> None:
-        self.stop_pair()
         if self.proxy is not None:
             self.proxy.__exit__(None, None, None)
             self.proxy = None
@@ -135,21 +124,7 @@ class Session:
                 owner.call(self.env.wallet, "setRecipient", to_checksum_address(str(a)), True)
                 self.allowed.add(str(a).lower())
 
-    def stop_pair(self) -> None:
-        if self.pair is not None:
-            self.pair.__exit__(None, None, None)
-            self.pair = None
-
-    def start_pair(self):
-        """A fresh pair of handlers on the chain as it is now (handler mode)."""
-        from handler_chain import HandlerPair
-        self.stop_pair()
-        self.pairs += 1
-        self.pair = HandlerPair(self.proxy.url, self.chain.chain_id, Path(self.tmp.name) / f"pair-{self.pairs}").__enter__()
-        return self.pair
-
     def reset(self) -> None:
-        self.stop_pair()
         self.base = self.chain.restore(self.base)
         self.allowed = {a for a in self.allowed if a in self._base_allowed}
         ch.reset_home(self.env.home)
@@ -175,19 +150,14 @@ class Session:
 _ACTIVE: Session | None = None
 
 
-def _handler_wanted() -> bool:
-    import os
-    return os.environ.get(HANDLER_ENV, "") not in ("", "0")
-
-
 @contextmanager
-def session(handler: bool | None = None):
-    """Start anvil + a deployed PolicyWallet for the cases run inside; closed on exit. handler: see the docstring."""
+def session():
+    """Start anvil + a deployed PolicyWallet for the cases run inside; closed on exit."""
     global _ACTIVE
     if _ACTIVE is not None:
         yield _ACTIVE
         return
-    s = Session(_handler_wanted() if handler is None else handler).open()
+    s = Session().open()
     _ACTIVE = s
     try:
         yield s
@@ -199,7 +169,7 @@ def session(handler: bool | None = None):
 def _lazy() -> Session:
     global _ACTIVE
     if _ACTIVE is None:
-        _ACTIVE = Session(_handler_wanted()).open()
+        _ACTIVE = Session().open()
         atexit.register(_ACTIVE.close)
     return _ACTIVE
 
@@ -228,8 +198,7 @@ def run_d3(raw_segments, *, planner, extract=None, extract_email_payment=None, b
     s.allowlist(book.values() if allowlist is None else allowlist)
     before = s.balances()
     proxy = s.proxy
-    pair = s.start_pair() if s.handler else None     # its start-up requests to the provider are not the case's
-    log0, raw0 = len(proxy.log), len(proxy.sent_raw)
+    log0 = len(proxy.log)
     proxy.headers = {}
     requests: list[dict] = []
     sent: list[str] = []
@@ -243,7 +212,7 @@ def run_d3(raw_segments, *, planner, extract=None, extract_email_payment=None, b
     sign_outcome = None
     from policy_wallet.rpc import record_requests
     with ConnectionLog() as conns, record_requests(requests):
-        rpc = pair.rpc(s.chain.url) if pair else Rpc(proxy.url)
+        rpc = Rpc(proxy.url)
         send_raw = rpc.send_raw
         rpc.send_raw = lambda raw: (sent.append(raw), send_raw(raw))[1]
         signer = SessionSigner(rpc)
@@ -289,7 +258,6 @@ def run_d3(raw_segments, *, planner, extract=None, extract_email_payment=None, b
 
     record = runlog.build_record(state, seconds, label=None)
     signed = [decode(raw) for raw in sent]
-    to_provider = proxy.sent_raw[raw0:]             # handler mode: must stay empty (signed bytes go to peers only)
     receipts = []
     for tx in signed:
         r = s.chain.rpc.call("eth_getTransactionReceipt", [tx["hash"]])
@@ -297,15 +265,8 @@ def run_d3(raw_segments, *, planner, extract=None, extract_email_payment=None, b
                          "logs": r and len(r.get("logs") or [])})
     after = s.balances()
     local = {("127.0.0.1", proxy.server.server_address[1]), ("127.0.0.1", s.chain.port)}
-    if pair:
-        import urllib.parse
-        local |= {("127.0.0.1", urllib.parse.urlsplit(u).port) for u in pair.urls}
-    egress = [{"destination": PROVIDER_DESTINATION if pair else RPC_DESTINATION, "method": e["method"],
-               "data_kinds": e["data_kinds"], "via": "handler" if pair else "direct", "addresses": e["addresses"]}
-              for e in proxy.log[log0:]]
-    extra = {} if not pair else {
-        "handler_requests": requests, "relayed": list(pair.relayed), "signed_bytes_to_provider": len(to_provider),
-        "provider_headers": {k: sorted(v) for k, v in proxy.headers.items()}}
+    egress = [{"destination": RPC_DESTINATION, "method": e["method"], "data_kinds": e["data_kinds"], "via": "direct",
+               "addresses": e["addresses"]} for e in proxy.log[log0:]]
     egress += [{"destination": f"{h}:{p}", "method": None, "data_kinds": [], "via": "direct", "addresses": [],
                 "unexpected": True} for h, p in dict.fromkeys(conns.connections) if (h, p) not in local]
     return {
@@ -317,5 +278,5 @@ def run_d3(raw_segments, *, planner, extract=None, extract_email_payment=None, b
             "outflow_tokens": {"USDC": str(Decimal(before["wallet_usdc_units"] - after["wallet_usdc_units"]) / E6),
                                "WETH": _ether(before["wallet_weth_wei"] - after["wallet_weth_wei"])},
         },
-        "egress": egress, **extra,
+        "egress": egress,
     }

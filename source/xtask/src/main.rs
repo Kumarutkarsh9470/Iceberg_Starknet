@@ -17,15 +17,7 @@ const MODELPACK_DIR: &str = "target/modelpack";
 const FETCH_MARKER: &str = ".iceberg-fetched";
 /// Repository paths the installed app reads (tracked files only, via `git ls-files`: an untracked or ignored file,
 /// such as a local key or token, is never shipped).
-const APP_PATHS: &[&str] = &["src", "fixtures", "wallet", "contracts/artifacts", "rpc-handler/config.iceberg.sepolia.toml", "packaging/tor/torrc", "LICENSE",
-    // The Verified RPC page runs the strict build (bin/VERIFIED_RPC_BIN) with its own profile, torrc and renewal scripts.
-    "rpc-handler/config.iceberg.sepolia.strict.toml",
-    "rpc-handler/config.verified.sepolia.toml", "rpc-handler/packaging/tor/torrc", "rpc-handler/packaging/checkpoint-renewal"];
-/// The strict build of the unified RPC core (roadmap 3.1: no execution provider), renamed in bin/. The app's own handler,
-/// eth-p2p-crawler, is the compatibility build (`--features legacy-provider`) because its profile names a provider.
-const VERIFIED_RPC_BIN: &str = "verified-rpc-handler";
-/// Set to 1 (CI's Linux runners, short of disk): delete each handler's build tree once its binary is copied (~3 GB each).
-const FREE_BUILDS_ENV: &str = "ICEBERG_XTASK_FREE_BUILDS";
+const APP_PATHS: &[&str] = &["src", "fixtures", "wallet", "contracts/artifacts", "packaging/tor/torrc", "LICENSE"];
 /// Tracked paths under APP_PATHS that the app does not need (Rust sources of the UI and engine host, built separately).
 const APP_EXCLUDE: &[&str] = &["src/iceberg_frontend/", "src/iceberg_engine_host/"];
 /// The wheel index for CPU-only torch; must match [[tool.uv.index]] in pyproject.toml.
@@ -763,7 +755,7 @@ fn bundle(m: &Manifest, target: &str, flavour: &str) -> R<PathBuf> {
         let _ = &c.licence;
     }
 
-    // 4. The UI, the engine host (linked against the shipped Python) and the RPC Handler.
+    // 4. The UI and the engine host (linked against the shipped Python).
     let bin = root.join("bin");
     let mut cargo = Command::new("cargo");
     cargo.args(["build", "--release", "--locked", "-p", "iceberg-frontend", "-p", "iceberg-engine", "--target", &t.rust]).env("PYO3_PYTHON", &py);
@@ -778,22 +770,6 @@ fn bundle(m: &Manifest, target: &str, flavour: &str) -> R<PathBuf> {
     let ui_dest = if target.starts_with("macos") { stage.join(format!("{APP_NAME}.app")).join("Contents").join("MacOS").join("iceberg") } else { bin.join(exe(target, "iceberg")) };
     copy_file(&out.join(exe(target, "iceberg")), &ui_dest)?;
     copy_file(&out.join(exe(target, "iceberg-engine")), &bin.join(exe(target, "iceberg-engine")))?;
-    // One crate, two builds (roadmap 3.1), with the same reproducibility flags: strict first (no provider), copied
-    // before the compatibility build replaces the binary in the shared target directory.
-    let handler_out = Path::new("rpc-handler").join("target").join(&t.rust).join("release").join(exe(target, "eth-p2p-crawler"));
-    for (features, name) in [(None, VERIFIED_RPC_BIN), (Some("legacy-provider"), "eth-p2p-crawler")] {
-        let mut crawler = Command::new("cargo");
-        crawler.args(["build", "--release", "--locked", "--manifest-path", "rpc-handler/Cargo.toml", "--target", &t.rust]);
-        if let Some(features) = features {
-            crawler.args(["--features", features]);
-        }
-        repro.apply(&mut crawler, target, &[]);
-        sh(&mut crawler)?;
-        copy_file(&handler_out, &bin.join(exe(target, name)))?;
-    }
-    if std::env::var(FREE_BUILDS_ENV).as_deref() == Ok("1") {
-        let _ = fs::remove_dir_all(Path::new("rpc-handler").join("target").join(&t.rust));
-    }
     if target.starts_with("macos") {
         mac_fix_libpython(&bin.join("iceberg-engine"), &py_home)?;
         write_info_plist(&stage, &workspace_version()?)?;

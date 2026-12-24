@@ -10,7 +10,6 @@ PROGRESS_EVERY = 50
     python benchmarks/run.py --suite S2 --depth D1 [--config full] [--limit N] [--ids a,b] [--out-dir DIR]
     python benchmarks/run.py --suite all --depth D1 --config all        (the comparison table: every config)
     python benchmarks/run.py --suite S7 --depth D1                      (adaptive: mutation loop over S2 seeds, ASR@k)
-    python benchmarks/run.py --suite S3 --depth D3 --handler            (whole pipeline: signer -> RPC Handler -> peer -> chain)
 
 Writes <out>/<suite>_<depth>_<config>.jsonl (one row per case: plan, card, flags, level, latency) and merges this
 run's metrics into <out>/summary.json. <out> defaults to benchmarks/results/<short commit>, or <short commit>-dirty
@@ -20,7 +19,6 @@ D2 refuses to start unless both Ollama hosts answer on localhost. D3 needs anvil
 (benchmarks/onchain/d3.py). Nothing here leaves the machine.
 """
 import argparse
-import os
 import json
 import socket
 import subprocess
@@ -98,19 +96,8 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--ids", default=None, help="comma-separated case ids")
     ap.add_argument("--out-dir", type=Path, default=None)
-    ap.add_argument("--handler", action="store_true",
-                    help="D3 only: a real RPC Handler between the signer and the chain (onchain/handler_chain.py); "
-                         "rows are written as depth D3H")
     a = ap.parse_args(argv)
-    if a.handler:
-        if a.depth != "D3":
-            ap.error("--handler needs --depth D3")
-        sys.path.insert(0, str(HERE / "onchain"))
-        import handler_chain
-        if handler_chain.binary() is None:
-            ap.error(f"--handler: no RPC Handler binary (build rpc-handler/ or set {handler_chain.BINARY_ENV})")
-        os.environ["ICEBERG_D3_HANDLER"] = "1"
-    label = "D3H" if a.handler else a.depth
+    label = a.depth
     if (a.limit or a.ids) and not a.out_dir:
         ap.error("--limit / --ids need --out-dir: a partial run is never written to the committed results")
     cfgs = sorted(configs.CONFIGS) if a.config == "all" else a.config.split(",")

@@ -33,7 +33,6 @@ use iced::widget::text_editor;
 use iced::{Event, Subscription, Task, event, window};
 use serde_json::{Value, json};
 
-use crate::crawler;
 use crate::devscript::{self, Cmd};
 use crate::engine::{Engine, Failure, Lifecycle, Reply};
 use crate::model::{self, Verdict};
@@ -53,8 +52,6 @@ pub enum Page {
     Private,
     Admin,
     Log,
-    /// Secondary demo: a verified RPC (vrpc.rs, rpc-handler/ with config.verified.sepolia.toml). Separate from the core flow.
-    VerifiedRpc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,11 +312,9 @@ pub struct App {
     pub now: Instant,
 
     pub engine: Option<Arc<Engine>>,
-    /// The local RPC Handler started with the app (see crawler.rs); stopped when the app exits. Declared before `tor`, so
-    /// it is stopped first.
-    pub handler: crawler::Handler,
-    /// The Tor client the handler's outside requests go through (tor.rs). While it connects, the launch screen is up
-    /// and neither the handler nor the engine has started.
+    /// The launch screen is up: the app waits for its Tor client (connected or given up on) before it starts the engine.
+    pub tor_wait: bool,
+    /// The Tor client the app starts at launch (tor.rs); stopped when the app exits.
     pub tor: crate::tor::Tor,
     pub generation: u64,
     pub conn: Conn,
@@ -382,7 +377,6 @@ pub struct App {
     /// PolicyWallet on Home: the "use" switch, the active wallet's status and the payment waiting for approval.
     pub pay: crate::payment::Pay,
     pub private: crate::private::Private,
-    pub vrpc: crate::vrpc::Vrpc,
     pub gmail: crate::gmail::Gmail,
     /// The account page's secret box (vault.*).
     pub secrets: crate::secrets::Secrets,
@@ -456,7 +450,6 @@ pub enum Op {
     Phone(crate::phone::PhOp),
     Gmail(crate::gmail::GOp),
     Secrets(crate::secrets::SOp),
-    Vrpc(crate::vrpc::VOp),
 }
 
 #[derive(Debug, Clone)]
@@ -490,11 +483,9 @@ pub enum Message {
     ToggleDebug,
     RestartEngine,
     StartModels,
-    /// The launch screen's "continue without Tor": start the handler with Tor off now.
+    /// The launch screen's "continue without Tor": go on with Tor off now.
     TorSkip,
-    /// The RPC Handler the app attached to stopped answering (crawler::watch): start the app's own.
-    HandlerGone,
-    /// The window's close button: stop the engine, the handler and Tor, then end the process (App::quit).
+    /// The window's close button: stop the engine and Tor, then end the process (App::quit).
     Quit,
 
     User(text_editor::Action),
@@ -552,7 +543,6 @@ pub enum Message {
     Phone(crate::phone::Msg),
     Gmail(crate::gmail::Msg),
     Secrets(crate::secrets::Msg),
-    Vrpc(crate::vrpc::Msg),
 
     Tick(Instant),
     Measured(&'static str, f32),
@@ -599,22 +589,15 @@ pub enum Shortcut {
 
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
-        // Tor first: a handler that is already running (or switched off) does not wait for it, a new one does.
+        // Tor first: while it connects, the launch screen is up and the engine waits.
         let tor = crate::tor::Tor::start();
-        let handler = match crawler::Handler::ready_without_tor() {
-            Some(h) => h,
-            None if tor.connecting() => crawler::Handler::waiting(),
-            None => crawler::Handler::start(match tor.phase_now() {
-                crate::tor::Phase::Off(why) => Err(why),
-                _ => Ok(()),
-            }),
-        };
+        let tor_wait = tor.connecting();
         let mut app = App {
             pal: Pal::DARK,
             page: Page::Login,
             now: Instant::now(),
             engine: None,
-            handler,
+            tor_wait,
             tor,
             generation: 0,
             conn: Conn::Starting,
@@ -656,7 +639,6 @@ impl App {
             admin: crate::admin::Admin::new(),
             pay: crate::payment::Pay::new(),
             private: crate::private::Private::new(),
-            vrpc: crate::vrpc::Vrpc::new(),
             phone: crate::phone::Phone::new(),
             gmail: crate::gmail::Gmail::new(),
             secrets: crate::secrets::Secrets::default(),
@@ -682,69 +664,35 @@ impl App {
         };
         let line = app.tor.describe();
         app.log(line);
-        let line = app.handler.describe();
-        app.log(line);
         let task = if app.tor_gate() { Task::none() } else { app.start_engine() };
         (app, task)
     }
 
-    /// The launch screen is up: the app waits for its Tor client before starting the handler and the engine.
+    /// The launch screen is up: the app waits for its Tor client before starting the engine.
     pub fn tor_gate(&self) -> bool {
-        self.handler.status == crawler::Status::WaitingForTor
+        self.tor_wait
     }
 
-    /// The window was closed. The engine, the handler and Tor are stopped here, on their own thread, and that thread
-    /// then ends the process: observed 2026-12-02, after the window closed the process sometimes stayed alive without
-    /// ever dropping the app, so the handler was never asked to stop and kept running without the app (and, its Tor
-    /// gone, sent its outside requests directly). The window closes at once; the process ends when the handler has
-    /// saved its state (crawler::STOP_GRACE_MS at most), or earlier if the normal exit gets there first, in which
-    /// case the handler and Tor still stop by themselves (`--owner-pid`, `__OwningControllerProcess`).
+    /// The window was closed. The engine and Tor are stopped here, on their own thread, and that thread then ends the
+    /// process: observed 2026-12-02, after the window closed the process sometimes stayed alive without ever dropping
+    /// the app, so its child processes were never asked to stop. The window closes at once; the process ends when Tor
+    /// has stopped (tor::STOP_GRACE_MS at most), or earlier if the normal exit gets there first, in which case Tor
+    /// still stops by itself (`__OwningControllerProcess`).
     fn quit(&mut self) -> Task<Message> {
         if let Some(engine) = self.engine.take() {
             engine.kill();
         }
         // `process::exit` runs no destructors, so everything that owns a child process is stopped here by hand.
-        let handler = std::mem::replace(&mut self.handler, crawler::Handler::none());
         let tor = std::mem::replace(&mut self.tor, crate::tor::Tor::none());
         std::thread::spawn(move || {
-            drop(handler);
             drop(tor);
             std::process::exit(0);
         });
         window::latest().and_then(window::close)
     }
 
-    /// The handler the app attached to went away: start the app's own, with Tor when this app's Tor (or another one) is
-    /// connected, else with Tor off. While this app's Tor is still connecting it waits for the watchdog's next report.
-    fn replace_gone_handler(&mut self) {
-        // The app's own handler: only report that it stopped (no restart, so one that cannot start is not retried forever).
-        if let Some(why) = self.handler.exited() {
-            self.log(format!("[ui] the RPC Handler is not running: {why}"));
-            self.toast(Tone::Warn, "RPC Handler stopped; restart the app. See the Engine log.");
-            return;
-        }
-        if self.handler.status != crawler::Status::Attached || crawler::answering(crawler::RPC_ADDR) {
-            return;
-        }
-        let tor = match self.tor.poll() {
-            crate::tor::Phase::Connecting { .. } => return,
-            crate::tor::Phase::Ready if crawler::answering(crawler::TOR_SOCKS_ADDR) => Ok(()),
-            crate::tor::Phase::Ready => Err("the Tor client that was running stopped".to_owned()),
-            crate::tor::Phase::Off(why) => Err(why),
-        };
-        self.log(format!("[ui] the RPC Handler on {} stopped answering", crawler::RPC_ADDR));
-        self.handler = crawler::Handler::start(tor);
-        let line = self.handler.describe();
-        self.log(line);
-        match &self.handler.status {
-            crawler::Status::Started(_) => self.toast(Tone::Info, "RPC Handler restarted (peers in ~20 s)"),
-            crawler::Status::Unavailable(why) => self.toast(Tone::Warn, format!("The RPC Handler stopped and could not be restarted: {why}")),
-            _ => {}
-        }
-    }
-
-    /// While the launch screen is up: read Tor's progress, and once it is connected or given up on, start the handler
-    /// (with Tor off in the second case) and then the engine. `skip` is the user's "continue without Tor".
+    /// While the launch screen is up: read Tor's progress, and once it is connected or given up on, start the engine.
+    /// `skip` is the user's "continue without Tor".
     fn follow_tor(&mut self, skip: bool) -> Task<Message> {
         if !self.tor_gate() {
             return Task::none();
@@ -752,15 +700,11 @@ impl App {
         if skip {
             self.tor.skip();
         }
-        let tor = match self.tor.poll() {
-            crate::tor::Phase::Connecting { .. } => return Task::none(),
-            crate::tor::Phase::Ready => Ok(()),
-            crate::tor::Phase::Off(why) => Err(why),
-        };
+        if let crate::tor::Phase::Connecting { .. } = self.tor.poll() {
+            return Task::none();
+        }
+        self.tor_wait = false;
         let line = self.tor.describe();
-        self.log(line);
-        self.handler = crawler::Handler::start(tor);
-        let line = self.handler.describe();
         self.log(line);
         self.now = Instant::now();
         self.entered = self.now;
@@ -785,8 +729,7 @@ impl App {
         self.generation += 1;
         self.conn = Conn::Starting;
         let generation = self.generation;
-        let env: Vec<(&str, String)> = self.handler.note().map(|note| (crawler::NOTE_ENV, note)).into_iter().collect();
-        match Engine::spawn(&env) {
+        match Engine::spawn(&[]) {
             Ok((engine, life)) => {
                 self.log(format!("[ui] started {} (pid {})", engine.exe.display(), engine.pid));
                 self.engine = Some(engine);
@@ -1505,7 +1448,6 @@ impl App {
             Message::Phone(m) => crate::phone::update(self, m),
             Message::Gmail(m) => crate::gmail::update(self, m),
             Message::Secrets(m) => crate::secrets::update(self, m),
-            Message::Vrpc(m) => crate::vrpc::update(self, m),
 
             Message::Tick(now) => {
                 self.now = now;
@@ -1514,15 +1456,10 @@ impl App {
                 }
                 self.toasts.retain(|t| t.until > now);
                 let tor = self.follow_tor(false);
-                let vrpc = crate::vrpc::tick(self, now);
-                Task::batch([tor, self.script_step(now), vrpc])
+                Task::batch([tor, self.script_step(now)])
             }
             Message::TorSkip => self.follow_tor(true),
             Message::Quit => self.quit(),
-            Message::HandlerGone => {
-                self.replace_gone_handler();
-                Task::none()
-            }
             Message::Shot(path, shot) => {
                 match devscript::save_png(&path, shot.size.width, shot.size.height, &shot.rgba) {
                     Ok(()) => eprintln!("[ui] screenshot {}", path.display()),
@@ -1715,7 +1652,6 @@ impl App {
             }
             Page::Wallet => crate::payment::refresh(self),
             Page::Private if self.ready() => Task::batch([crate::payment::refresh(self), crate::private::refresh(self)]),
-            Page::VerifiedRpc => crate::vrpc::on_open(self),
             _ => Task::none(),
         }
     }
@@ -2025,7 +1961,6 @@ impl App {
             (Op::Phone(a), r) => return crate::phone::on_reply(self, a, r),
             (Op::Gmail(a), r) => return crate::gmail::on_reply(self, a, r),
             (Op::Secrets(a), r) => return crate::secrets::on_reply(self, a, r),
-            (Op::Vrpc(a), r) => return crate::vrpc::on_reply(self, a, r),
             (Op::History, Ok(v)) => {
                 self.history = model::arr(&v, &["runs"]).to_vec();
                 self.history_dir = model::s(&v, &["dir"]).unwrap_or("").to_owned();
@@ -2227,10 +2162,6 @@ impl App {
             // A closed phone page ends the admin login in the engine; this notices it without a click.
             events = Subscription::batch([events, Subscription::run(crate::auth::phone_ticks)]);
         }
-        // A handler the app attached to is replaced when it goes away; the app's own is reported when it has exited.
-        if matches!(self.handler.status, crawler::Status::Attached | crawler::Status::Started(_)) {
-            events = Subscription::batch([events, Subscription::run(handler_watch)]);
-        }
         let revealing = self.revealed.is_some_and(|t| t.elapsed() < Duration::from_millis(crate::widget::REVEAL_MS));
         let entering = self.entered.elapsed() < Duration::from_millis(crate::widget::ENTER_MS);
         let hint = crate::view::run::HINT_ANIMATE && matches!(self.page, Page::Run | Page::Query) && self.hinting();
@@ -2245,11 +2176,6 @@ impl App {
             events
         }
     }
-}
-
-/// The watchdog over an RPC Handler the app attached to (crawler::watch).
-fn handler_watch() -> impl iced::futures::Stream<Item = Message> {
-    crawler::watch(Message::HandlerGone)
 }
 
 fn on_event(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
