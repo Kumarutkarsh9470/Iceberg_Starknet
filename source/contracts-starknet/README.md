@@ -29,6 +29,9 @@ one allowed contract. IcebergAccount adds:
 `approve`, `transfer_from`, `increase_allowance` and every other selector are refused for the session key, so an
 approve-then-transfer_from pair cannot get around the allowlist.
 
+The two accounts under a compromised session key, on devnet with the same limits:
+`tests/benchmarks/starknet/onchain_compare.py`, results and caveats in [`docs/starknet.md`](../../docs/starknet.md) §5.
+
 ## Rules
 
 **Session-key transactions** (`__validate__`, then re-checked in `__execute__`):

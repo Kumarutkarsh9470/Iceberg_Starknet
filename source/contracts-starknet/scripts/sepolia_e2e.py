@@ -22,7 +22,9 @@ What runs, in order (each step's transaction hashes and answers are written to t
 --owner-file holds the throwaway account (address, class_hash, salt, public_key, private_key). It must live outside
 the repository and hold nothing of value: it is a testnet key. The engine's data folder (--work, default: a folder
 next to the owner file) gets the wallet's encrypted session key. The local planner must be running (Ollama; set
-ICEBERG_PLANNER_HOST when it is not on the default port). Sends requests to the --rpc and --l1-rpc providers only.
+ICEBERG_PLANNER_HOST, and ICEBERG_QLLM_HOST on its own server, when they are not on the default ports, written as
+http://127.0.0.1:PORT: without the scheme the quarantine check sees one shared server and refuses every
+extraction). Sends requests to the --rpc and --l1-rpc providers only.
 """
 import argparse
 import asyncio
