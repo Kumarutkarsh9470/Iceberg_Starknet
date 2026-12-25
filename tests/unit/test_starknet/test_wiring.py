@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import Address, Wei, chain, parse_address
+from core import Wei, chain, parse_address
 from signing.contract_actions import CHAIN_ID
 
 SN = chain.CHAINS["starknet-sepolia"]
@@ -263,3 +263,22 @@ def test_engine_wires_starknet_classes(starknet, monkeypatch):
     assert payments._rpc_url(config) == "http://127.0.0.1:5050/rpc"
     chain.set_active("ethereum-sepolia")
     assert payments._rpc_url(config) == "https://ethereum.example"
+
+
+def test_the_wallet_comes_back_as_its_own_class_after_the_approval_pause(starknet):
+    """The run's wallet is checkpointed at `approve`; the Starknet wallet class must be restored as itself (it came
+    back as a plain dict, so the run record built after the approval could not read it), and Ethereum's as before."""
+    from agent.graph import _STATE_MODULES
+    from policy_wallet.agent import PolicyWalletAccount
+    from policy_wallet.flow import attach_policy_wallet
+    from starknet_wallet.agent import StarknetWalletAccount
+
+    class Graph:   # attach_policy_wallet only adds nodes and edges here
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    saver = attach_policy_wallet(Graph(), None, SimpleNamespace(), _STATE_MODULES)
+    for cls, address in ((StarknetWalletAccount, BOB), (PolicyWalletAccount, "0x" + "1" * 40)):
+        wallet = cls(own_address=parse_address(address), chain_id=7, status={"daily_eth": "2"})
+        back = saver.serde.loads_typed(saver.serde.dumps_typed({"wallet": wallet}))["wallet"]
+        assert type(back) is cls and back.chain_id == 7 and back.status == {"daily_eth": "2"}

@@ -53,14 +53,29 @@ def _allowed_types(modules: Iterable[str]) -> list[tuple[str, str]]:
     return out
 
 
-def make_checkpointer(state_modules: Iterable[str]) -> InMemorySaver:
+def _wallet_types() -> list[tuple[str, str]]:
+    """PolicyWalletAccount and every subclass loaded so far (a chain's own wallet class, such as
+    starknet_wallet.agent.StarknetWalletAccount). The run's wallet is in the checkpointed state (state["wallet"]) and
+    must come back as its own class after the approval pause; a class missing here comes back as a plain dict.
+    Listed by class, not by module, so a subclass defined anywhere does not make its whole module allowed."""
+    from .agent import PolicyWalletAccount
+    found, todo = [], [PolicyWalletAccount]
+    while todo:
+        cls = todo.pop()
+        if (cls.__module__, cls.__qualname__) not in found:
+            found.append((cls.__module__, cls.__qualname__))
+            todo.extend(cls.__subclasses__())
+    return found
+
+
+def make_checkpointer(state_modules: Iterable[str], extra_types: Iterable[tuple[str, str]] = ()) -> InMemorySaver:
     """state_modules: modules whose dataclasses/enums may appear in checkpointed state (LangGraph's msgpack
-    serializer only restores allow-listed classes).
+    serializer only restores allow-listed classes). extra_types: single (module, class name) pairs to allow too.
 
     pickle_fallback: msgpack cannot encode ints >= 2**64, so state holding more than ~18.4 ETH in wei failed
     to checkpoint. Pickle is used only for such values and only loads bytes this process wrote into its own
     memory. Do NOT keep it if the saver is changed to one on disk."""
-    return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=_allowed_types(state_modules),
+    return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=[*_allowed_types(state_modules), *extra_types],
                                                   pickle_fallback=True))
 
 
@@ -293,4 +308,4 @@ def attach_policy_wallet(g, connector, signer, state_modules: Iterable[str]):
     g.add_conditional_edges("pw_cancel", _after_cancel, ["sanitize", "respond"])
     g.add_edge("pw_sign", END)
     g.add_edge("pw_contact", END)
-    return make_checkpointer([*state_modules, "policy_wallet.agent"])
+    return make_checkpointer([*state_modules, "policy_wallet.agent"], _wallet_types())
