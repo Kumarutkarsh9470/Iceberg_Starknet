@@ -9,8 +9,12 @@ MAX_QUEUE_SCAN = 16               # after a queue_call is mined, the newest queu
 SETTLED = ("ACCEPTED_ON_L2", "ACCEPTED_ON_L1")   # finality at which a receipt's execution status is final
 L1_RPC_ENV = "ICEBERG_L1_RPC_URL"  # the Ethereum RPC admin.chain.verify reads the settled Starknet block through;
                                   # unset: policy_wallet.config.DEFAULT_RPC_URL (a public Ethereum Sepolia provider)
-STARKNET_RPC_PRESETS = (          # (id, label, url) offered in the panel; any other http(s) URL can be typed
+STARKNET_RPC_PRESETS = (          # (id, label, url) offered in the panel; any other http(s) URL can be typed. The public
+                                  # ones see this computer's IP address and every request; both serve storage proofs
+                                  # (checked 2026-12-25), which admin.chain.verify needs
     ("devnet", "Local starknet-devnet (127.0.0.1:5050)", "http://127.0.0.1:5050/rpc"),
+    ("publicnode-sepolia", "Public provider: PublicNode", "https://starknet-sepolia-rpc.publicnode.com"),
+    ("zan-sepolia", "Public provider: ZAN", "https://api.zan.top/public/starknet-sepolia/rpc/v0_10"),
 )
 
 """Admin ops on Starknet: the IcebergAccount's owner actions, signed in the owner's own Starknet wallet (Argent X,
@@ -22,8 +26,9 @@ archive, delete, freeze, unfreeze, the session address book, open and cancel an 
 code over this chain's own data folder. Ops for what Starknet does not have here (private payments, the legacy
 single-wallet import) are refused with the chain's name.
 
-    admin.rpc.set / reset          a Starknet RPC: it must answer as Starknet Sepolia. No public endpoint is preset,
-                                   so nobody is sent a request before the admin chooses one
+    admin.rpc.set / reset          a Starknet RPC: it must answer as Starknet Sepolia. Public endpoints are offered
+                                   as presets, but none is the default: nobody is sent a request before the admin
+                                   chooses one
     admin.list                     wallets, the active one, the RPC, whether the shipped build can be deployed
     admin.create {label, password} a new wallet with its own Stark session key
     admin.status {id}              signer policy from disk and the account's settings through the RPC
