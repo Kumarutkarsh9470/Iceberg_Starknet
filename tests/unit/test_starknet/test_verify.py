@@ -85,3 +85,31 @@ def test_access_layer_reads_the_other_chain_as_another_network(starknet):
     m = intent.CHAIN.search("send 1 ETH to bob on starknet sepolia")
     assert intent.CHAIN_IDS[m.group(1).lower()] == chain.CHAINS["starknet-sepolia"].cedar_chain_id
     assert intent.CHAIN_IDS["sepolia"] == 11155111
+
+
+def _whole_balance(text):
+    return {"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": sp(text, "bob")},
+                                      {"id": "amt", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}},
+                                      SEND]}
+
+
+@pytest.mark.parametrize("text", ["send some strk to bob", "send it to bob", "pay bob"])
+def test_no_amount_in_the_request_is_a_question_not_a_whole_balance(starknet, text):
+    """The planner filled a missing amount with the whole balance; that was refused later ("an essential detail is
+    missing ... the amount differs") and the user was never asked. The verifier now asks, and the conversation keeps
+    the question open for the amount."""
+    from agent.conversation import field_question
+    from verify.trace import as_dicts
+    r = verify(_whole_balance(text), [Segment(Source.USER, text)], _contacts())
+    assert r.status == "clarify" and [i.code for i in r.issues] == ["missing_amount"]
+    assert field_question({"grounding": as_dicts(r.trace)}).startswith("How much should go to bob?")
+
+
+@pytest.mark.parametrize("text, verdict", [
+    ("send everything to bob", "ok"),          # a whole-balance cue: the existing tick-box path
+    ("send half to bob", "ok"),                # a share was asked for: not a missing amount
+    ("send 1 strk to bob", "ok"),              # an amount is there: the plan's mismatch is flagged as before
+])
+def test_a_request_with_an_amount_or_a_cue_is_not_asked(starknet, text, verdict):
+    r = verify(_whole_balance(text), [Segment(Source.USER, text)], _contacts())
+    assert r.status == verdict and "missing_amount" not in [i.code for i in r.issues]

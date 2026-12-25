@@ -326,6 +326,12 @@ def _amount_row(e: Effect, sk: IntentSketch, view: Sequence[Segment], this: str,
         if words:
             sources.append(words)
             cued = True
+        elif not (sk.amounts or sk.percents or sk.ratios or sk.fraction_ratios or sk.fraction_cue):
+            # The request gives no amount at all ("send some strk to bob"): the whole balance is the planner's guess,
+            # and a guess is not something to approve or refuse. Ask for the amount; the answer edits this plan.
+            issues.append(Issue("missing_amount", sid, "Your message doesn't say how much, so nothing was sent.",
+                                f"step '{sid}' sends the whole balance, but the request gives no amount: reply "
+                                "clarify and ask how much", False, True))
         else:
             issues.append(_flag("whole_balance_without_cue", sid, f"Your message doesn't say 'all' or 'everything'. {this}",
                                 f"step '{sid}' sends the whole balance; the request does not ask for all of it"))
