@@ -1868,6 +1868,13 @@ def op_chain_details(params: dict, event) -> dict:
     return out
 
 
+def op_chain_verify(params: dict, event) -> dict:
+    """Verified reads from storage proofs are a Starknet feature here (admin_starknet.op_chain_verify). On Ethereum the
+    reads are checked by a local Iceberg RPC Handler when one is the RPC (its own project; admin.chain.details shows
+    how many answers it did not verify)."""
+    raise EngineError("refused", "Checking the account with a storage proof is available on Starknet in this version.")
+
+
 OPS = {
     "admin.rpc.set": op_rpc_set,
     "admin.rpc.reset": op_rpc_reset,
@@ -1890,6 +1897,7 @@ OPS = {
     "admin.chain.open": op_chain_open,
     "admin.chain.cancel": op_chain_cancel,
     "admin.chain.details": op_chain_details,
+    "admin.chain.verify": op_chain_verify,
 }
 
 

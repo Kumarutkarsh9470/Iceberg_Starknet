@@ -201,6 +201,8 @@ pub enum Msg {
     CancelAction,
     /// Read the selected wallet's exact on-chain state (`true`, also "refresh"), or hide it.
     Details(bool),
+    /// Check the open details with a storage proof linked to Ethereum (admin.chain.verify; Starknet).
+    Verify,
     /// Show (`true`) or hide the one-transaction setup form of a wallet that already has a contract.
     SetupOpen(bool),
     /// Tick or untick an address-book contact (by address) for the setup's allowlist.
@@ -266,6 +268,7 @@ impl std::fmt::Debug for Msg {
             Msg::OpenAction => f.write_str("OpenAction"),
             Msg::CancelAction => f.write_str("CancelAction"),
             Msg::Details(b) => write!(f, "Details({b})"),
+            Msg::Verify => f.write_str("Verify"),
         }
     }
 }
@@ -282,6 +285,8 @@ pub enum AOp {
     Quiet,
     /// admin.chain.details for (wallet id, request number).
     Details(String, u64),
+    /// admin.chain.verify for (wallet id, request number).
+    Verify(String, u64),
 }
 
 /// The on-chain details panel of one wallet (admin.chain.details).
@@ -294,11 +299,19 @@ pub struct Details {
     loading: Option<(u64, u64)>,
     /// The newest request was an automatic re-read after an address change: never chain another one.
     auto: bool,
+    /// The last storage-proof check (admin.chain.verify), or why it failed; `proving` as `loading`.
+    pub proof: Option<Value>,
+    pub proof_error: Option<String>,
+    proving: Option<(u64, u64)>,
 }
 
 impl Details {
     pub fn loading(&self, generation: u64) -> bool {
         matches!(self.loading, Some((g, _)) if g == generation)
+    }
+
+    pub fn proving(&self, generation: u64) -> bool {
+        matches!(self.proving, Some((g, _)) if g == generation)
     }
 }
 
@@ -479,9 +492,27 @@ fn load_details(app: &mut App, auto: bool) -> Task<Message> {
             d.error = None;
             d.auto = auto;
         }
-        None => a.details = Some(Details { id: id.clone(), data: None, error: None, loading: Some((app.generation, seq)), auto }),
+        None => {
+            a.details = Some(Details { id: id.clone(), data: None, error: None, loading: Some((app.generation, seq)), auto, proof: None, proof_error: None, proving: None })
+        }
     }
     app.call(Op::Admin(AOp::Details(id.clone(), seq)), "admin.chain.details", json!({"id": id}))
+}
+
+/// Check the open details panel's wallet with a storage proof (admin.chain.verify). One check at a time.
+fn verify(app: &mut App) -> Task<Message> {
+    let Some(id) = app.admin.selected.clone() else { return Task::none() };
+    if !app.ready() {
+        return Task::none();
+    }
+    let generation = app.generation;
+    let a = &mut app.admin;
+    a.details_seq += 1;
+    let seq = a.details_seq;
+    let Some(d) = a.details.as_mut().filter(|d| d.id == id && !d.proving(generation)) else { return Task::none() };
+    d.proving = Some((generation, seq));
+    d.proof_error = None;
+    app.call(Op::Admin(AOp::Verify(id.clone(), seq)), "admin.chain.verify", json!({"id": id}))
 }
 
 /// Re-read the details if they are open for the selected wallet (after its on-chain state may have changed).
@@ -719,6 +750,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             None => Task::none(),
         },
         Msg::Details(true) => load_details(app, false),
+        Msg::Verify => verify(app),
         Msg::Details(false) => {
             a.details = None;
             Task::none()
@@ -1147,6 +1179,20 @@ pub fn on_reply(app: &mut App, op: AOp, r: Result<Value, Failure>) -> Task<Messa
                     }
                 }
                 Err(e) => d.error = Some(e.message), // an older read, if any, stays visible and is marked as such
+            }
+            Task::none()
+        }
+        (AOp::Verify(id, seq), r) => {
+            let Some(d) = app.admin.details.as_mut().filter(|d| d.id == id && matches!(d.proving, Some((_, s)) if s == seq)) else {
+                return Task::none(); // hidden, or another wallet was selected meanwhile
+            };
+            d.proving = None;
+            match r {
+                Ok(v) => {
+                    d.proof = Some(v);
+                    d.proof_error = None;
+                }
+                Err(e) => d.proof_error = Some(e.message),
             }
             Task::none()
         }

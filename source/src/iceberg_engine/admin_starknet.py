@@ -7,6 +7,8 @@ DEFAULT_FEE_PER_TX = "1"          # STRK the account may pay in network fees per
 DEFAULT_FEE_DAILY = "10"          # ... and per UTC day
 MAX_QUEUE_SCAN = 16               # after a queue_call is mined, the newest queued ids searched for it
 SETTLED = ("ACCEPTED_ON_L2", "ACCEPTED_ON_L1")   # finality at which a receipt's execution status is final
+L1_RPC_ENV = "ICEBERG_L1_RPC_URL"  # the Ethereum RPC admin.chain.verify reads the settled Starknet block through;
+                                  # unset: policy_wallet.config.DEFAULT_RPC_URL (a public Ethereum Sepolia provider)
 STARKNET_RPC_PRESETS = (          # (id, label, url) offered in the panel; any other http(s) URL can be typed
     ("devnet", "Local starknet-devnet (127.0.0.1:5050)", "http://127.0.0.1:5050/rpc"),
 )
@@ -40,6 +42,9 @@ single-wallet import) are refused with the chain's name.
                                    it changed: a deployment is recorded only when the account at the computed
                                    address has this build's class, this owner and exactly this setup
     admin.chain.details {id}       the account's settings, balances and allowlist read from the chain (starknet_views)
+    admin.chain.verify {id}        the same settings and balances from a storage proof, linked to the Starknet block
+                                   settled on Ethereum (starknet_wallet/verified.py), compared with the RPC's plain
+                                   answers at that block
 
 The account's rules decide what the owner may do; the engine only builds calls and reads the result. While the
 account has a delay, a call that adds power is queued (queue_call) and run from the panel once it is due
@@ -60,7 +65,7 @@ from .owner_bridge import BRIDGE, FINAL
 # What the admin page offers for this chain's wallet (admin.list "features"; admin.py lists Ethereum's): owner
 # transfers out of the account, network fee caps and the owner timelock. No session gas (the account pays its own
 # fees) and no private payments.
-ADMIN_FEATURES = ("withdraw", "send_token", "fee_caps", "timelock")
+ADMIN_FEATURES = ("withdraw", "send_token", "fee_caps", "timelock", "verified_reads")
 UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
 ACTION_NAMES = {"allow": "add_recipient", "disallow": "remove_recipient", "set_guardian": "guardian"}  # the page's
 MAX_DELAY_S = 30 * 86400          # the account's MAX_DELAY
@@ -985,6 +990,112 @@ def op_chain_details(params: dict, event) -> dict:
     return chain_details(pid)
 
 
+# ---------------------------------------------------------------- verified reads (admin.chain.verify)
+# per Starknet network: the newest block already linked to a block settled on Ethereum (verified.read_account)
+_LINKED: dict[str, dict] = {}
+
+
+def _l1_url() -> str:
+    import os
+    return os.environ.get(L1_RPC_ENV) or _sn()[0].DEFAULT_RPC_URL
+
+
+def _site(host: str | None) -> str:
+    """The last two labels of a host name: two URLs of one provider usually share them (a hint, not a proof)."""
+    return ".".join((host or "").lower().rstrip(".").split(".")[-2:])
+
+
+def op_chain_verify(params: dict, event) -> dict:
+    """The account's settings and balances from a storage proof (verified.read_account): every value bound to a block
+    hash, and that block linked through parent hashes to the block the Starknet core contract on Ethereum records.
+    The RPC's plain answers at the same block are compared with the proof: any difference is listed. When Ethereum
+    cannot be read, the proof is still checked against the RPC's own block and the reply says it is not linked."""
+    from urllib.parse import urlsplit
+    from policy_wallet.rpc import Rpc
+    from starknet_wallet import anchor as anchor_mod, proofs, verified
+    _, owner, _, tokens, _, _, rpc_error = _sn()
+    adm = _admin_mod()
+    pid = adm._id(params)
+    info = _mine(pid)
+    wallet = info.get("wallet")
+    if not wallet:
+        raise EngineError("refused", "This wallet has no account yet.")
+    account = int(wallet, 16)
+    listed = tokens.TOKENS[_spec().key]
+    addrs = {s: k.address for s, k in listed.items()}
+    book, book_error = adm._address_book(pid)
+    names = {}
+    for e in book:
+        try:
+            names.setdefault(int(e["address"], 16), e["name"])
+        except ValueError:
+            continue
+    recipients = tuple(names)
+    r = _checked_rpc(pid)
+    l1_url = _l1_url()
+    l1_host = urlsplit(l1_url).hostname
+    anchor, link_error = None, None
+    eth = None
+    try:
+        eth = Rpc(l1_url)
+        anchor = anchor_mod.read_anchor(eth, _chain_id())
+    except (anchor_mod.AnchorError, ValueError, OSError) as e:
+        link_error = str(e)
+    finally:
+        if eth is not None:
+            eth.close()
+    try:
+        v = verified.read_account(r, account, addrs, recipients, anchor=anchor,
+                                  linked=_LINKED.setdefault(_chain_id(), {}))
+    except proofs.ProofError as e:
+        return {"wallet": wallet, "ok": False, "proof_error": str(e), "rpc_host": _rpc_view()["host"]}
+    except rpc_error as e:
+        if e.transport or e.unreached:
+            raise EngineError("rpc", f"RPC: {e}") from None
+        raise EngineError("rpc", f"The RPC serves no storage proof for this account ({e}). Verified reads need a "
+                          "node that answers starknet_getStorageProof (Pathfinder, Juno; not starknet-devnet).") from None
+    at = {"block_number": v.block_number}
+    plain = _call(owner.read_state, r, account, addrs, recipients, block=at)
+    balances = _call(r.views, *[(k.address, "balance_of", account) for k in listed.values()], block=at)
+    mismatches = []
+    for key in ("owner", "guardian", "session_key", "session_expiry", "paused", "fee_per_tx", "fee_daily", "delay",
+                "queued_count"):
+        if plain[key] != getattr(v, key):
+            mismatches.append(key)
+    for (sym, row), bal in zip(v.tokens.items(), balances):
+        for key in ("per_tx", "daily"):
+            if plain["tokens"][sym][key] != row[key]:
+                mismatches.append(f"{sym} {key}")
+        if bal[0] + (bal[1] << 128) != row["balance"]:
+            mismatches.append(f"{sym} balance")
+    for rcp, allowed in v.recipients.items():
+        if plain["recipients"][rcp] != allowed:
+            mismatches.append(f"allowlist entry {_hex(rcp)}")
+    expected_class = owner.account_class()[0]
+    show = lambda units, k: _show(units, k.decimals)   # noqa: E731
+    return {
+        "wallet": wallet, "ok": not mismatches and v.deployed and v.class_hash == expected_class,
+        "rpc_host": _rpc_view()["host"], "block": v.block_number, "block_hash": _hex(v.block_hash),
+        "block_time": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(v.timestamp)),
+        "linked": None if anchor is None else {
+            "settled_block": anchor.block_number, "ethereum_block": anchor.l1_block, "ethereum_host": l1_host,
+            "ethereum_verified": anchor.l1_verified,
+            "same_provider": _site(l1_host) == _site(urlsplit(_rpc_url()).hostname)},
+        "link_error": link_error,
+        "deployed": v.deployed, "class_hash": _hex(v.class_hash), "class_is_this_build": v.class_hash == expected_class,
+        "nonce": v.nonce, "owner": _hex(v.owner), "guardian": _hex(v.guardian) if v.guardian else None,
+        "session_key": _hex(v.session_key), "session_expires": v.session_expiry,
+        "session_expires_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(v.session_expiry))
+        if v.session_expiry else None,
+        "paused": v.paused, "fee_per_tx": _show(v.fee_per_tx), "fee_daily": _show(v.fee_daily), "delay": v.delay,
+        "queued_count": v.queued_count, "unit": _native().symbol,
+        "tokens": [{"symbol": s, "per_tx": show(row["per_tx"], listed[s]), "daily": show(row["daily"], listed[s]),
+                    "balance": show(row["balance"], listed[s])} for s, row in v.tokens.items()],
+        "recipients": [{"address": _hex(a), "name": names[a], "allowed": ok} for a, ok in v.recipients.items()],
+        "address_book_error": book_error, "mismatches": mismatches,
+    }
+
+
 OPS = {
     "admin.rpc.set": op_rpc_set,
     "admin.rpc.reset": op_rpc_reset,
@@ -995,6 +1106,7 @@ OPS = {
     "admin.chain.begin": op_chain_begin,
     "admin.chain.wait": op_chain_wait,
     "admin.chain.details": op_chain_details,
+    "admin.chain.verify": op_chain_verify,
 }
 # admin.py's own op runs unchanged: it does not depend on the chain (files under this chain's own data folder, the
 # owner page's open / cancel, the session address book whose addresses follow core.chain)

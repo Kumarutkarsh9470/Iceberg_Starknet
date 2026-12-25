@@ -1768,6 +1768,9 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
     if provisional > 0 {
         col = col.push(warn_line(p, format!("{provisional} answers are from a block the provider named, not yet confirmed by the light client.")));
     }
+    if app.admin.has("verified_reads") {
+        col = col.push(proof_section(app, d));
+    }
 
     // contract
     let code = v.get("code").cloned().unwrap_or(Value::Null);
@@ -1975,6 +1978,100 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
     ));
     let tag = if complete { chip(p, format!("{} allowed", entries.len()), p.muted) } else { chip(p, "allowlist incomplete", p.warn) };
     details_frame(app, d, Some(tag), col)
+}
+
+/// The storage-proof check (admin.chain.verify): the account's settings and balances proven at one block, that block
+/// linked to the Starknet block settled on Ethereum, and the RPC's plain answers compared with the proof.
+fn proof_section<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
+    let p = app.ink();
+    let busy = d.proving(app.generation);
+    let label = if busy { "checking…" } else if d.proof.is_some() { "check again" } else { "check with a storage proof" };
+    let mut head = row![text("proof").size(SIZE_S).font(UI_SEMIBOLD).color(p.text)].spacing(10).align_y(Alignment::Center);
+    let mut col = column![].spacing(6);
+    if let Some(e) = &d.proof_error {
+        col = col.push(warn_line(p, if d.proof.is_some() { format!("Could not check again: {} (showing the previous check)", model::safe(e)) } else { model::safe(e) }));
+    }
+    match &d.proof {
+        None => {
+            col = col.push(note(
+                p,
+                "Reads the settings and balances from a storage proof and links its block, hash by hash, to the Starknet block settled on Ethereum: the Starknet RPC alone cannot change what it shows.",
+            ));
+        }
+        Some(v) if v.get("proof_error").is_some() => {
+            head = head.push(chip(p, "proof refused", p.danger));
+            col = col.push(warn_line(
+                p,
+                format!("The RPC's proof does not check out: {}. Do not rely on what this RPC reports.", model::safe(model::s(v, &["proof_error"]).unwrap_or("?"))),
+            ));
+        }
+        Some(v) => {
+            let block = v.get("block").map(model::show).unwrap_or_default();
+            let mismatches: Vec<String> = model::arr(v, &["mismatches"]).iter().filter_map(|x| x.as_str().map(model::safe)).collect();
+            head = head.push(if mismatches.is_empty() { chip(p, "proof checks out", p.ok) } else { chip(p, "RPC answers differ", p.danger) });
+            match v.get("linked").filter(|l| l.is_object()) {
+                Some(l) => {
+                    head = head.push(chip(p, "linked to Ethereum", p.ok));
+                    col = col.push(note(
+                        p,
+                        &format!(
+                            "Block {block} ({}): proven, and linked through block hashes to block {}, the block settled on Ethereum (read at Ethereum block {} through {}{}).",
+                            model::s(v, &["block_time"]).unwrap_or("?"),
+                            l.get("settled_block").map(model::show).unwrap_or_default(),
+                            l.get("ethereum_block").map(model::show).unwrap_or_default(),
+                            model::safe(model::s(l, &["ethereum_host"]).unwrap_or("?")),
+                            if l.get("ethereum_verified").and_then(Value::as_bool) == Some(true) { ", verified by its light client" } else { "" }
+                        ),
+                    ));
+                    if l.get("same_provider").and_then(Value::as_bool) == Some(true) {
+                        col = col.push(warn_line(p, "The Ethereum RPC and the Starknet RPC look like one provider: the link is only as independent as they are.".into()));
+                    }
+                }
+                None => {
+                    head = head.push(chip(p, "not linked to Ethereum", p.warn));
+                    col = col.push(warn_line(
+                        p,
+                        format!(
+                            "Block {block}: proven against the RPC's own block only, not linked to Ethereum ({}).",
+                            model::safe(model::s(v, &["link_error"]).unwrap_or("no Ethereum RPC"))
+                        ),
+                    ));
+                }
+            }
+            if mismatches.is_empty() {
+                col = col.push(line(p, "Owner, guardian, session, pause, fee caps, delay, token limits, allowlist entries and balances: the RPC's answers match the proof.".into()));
+            } else {
+                col = col.push(warn_line(p, format!("At block {block} the RPC's plain answers differ from its own proof: {}. Trust the proof, not the RPC.", mismatches.join(", "))));
+            }
+            if v.get("deployed").and_then(Value::as_bool) == Some(false) {
+                col = col.push(warn_line(p, "The proof shows no contract at this address.".into()));
+            } else if v.get("class_is_this_build").and_then(Value::as_bool) == Some(false) {
+                col = col.push(warn_line(p, "The proven class is not this repo's IcebergAccount build.".into()));
+            }
+            let balances: Vec<String> = model::arr(v, &["tokens"])
+                .iter()
+                .map(|t| format!("{} {}", model::s(t, &["balance"]).unwrap_or("?"), model::safe(model::s(t, &["symbol"]).unwrap_or("?"))))
+                .collect();
+            col = col.push(field(p, "proven balances", line(p, balances.join(" · "))));
+            let session = match model::s(v, &["session_expires_at"]) {
+                Some(t) => format!("{} until {t}", crate::view::account::short(&model::safe(model::s(v, &["session_key"]).unwrap_or("?")))),
+                None => "none".into(),
+            };
+            col = col.push(field(p, "proven session", line(p, session)));
+            let allowed: Vec<String> = model::arr(v, &["recipients"])
+                .iter()
+                .map(|r| {
+                    let mark = if r.get("allowed").and_then(Value::as_bool) == Some(true) { "allowed" } else { "not allowed" };
+                    format!("{} {mark}", model::safe(model::s(r, &["name"]).unwrap_or("?")))
+                })
+                .collect();
+            if !allowed.is_empty() {
+                col = col.push(field(p, "address book", line(p, allowed.join(" · "))));
+            }
+        }
+    }
+    head = head.push(space::horizontal()).push(small(p, label, (!busy && app.ready()).then(|| m(Msg::Verify))));
+    container(column![head, col].spacing(8)).padding(Padding::from([10, 12])).width(Length::Fill).style(move |_| theme::card(p)).into()
 }
 
 fn details_frame<'a>(app: &'a App, d: &'a crate::admin::Details, tag: Option<El<'a>>, body: iced::widget::Column<'a, Message>) -> El<'a> {

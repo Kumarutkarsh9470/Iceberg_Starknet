@@ -309,6 +309,16 @@ def test_the_details_view_and_the_account_home_read_the_account(engine, tmp_path
     assert (row["balance_eth"], row["unit"], row["daily_eth"], row["paused"]) == ("20", "STRK", "12", False)
 
 
+def test_verified_reads_need_a_node_with_storage_proofs(engine, monkeypatch):
+    monkeypatch.setenv("ICEBERG_L1_RPC_URL", "http://127.0.0.1:9/rpc")     # no Ethereum RPC: nothing leaves the machine
+    call = engine
+    assert "verified_reads" in call("admin.list")["features"]
+    pid, bob, done = _deployed_wallet(call, "Proofs")
+    out = call("admin.chain.verify", id=pid)
+    assert out["error"]["code"] == "rpc" and "serves no storage proof" in out["error"]["message"], out
+    assert "starknet-devnet" in out["error"]["message"]
+
+
 def test_session_login_then_its_payments_are_read_from_the_chain(engine):
     call = engine
     pid, bob, done = _deployed_wallet(call, "Spend")
@@ -371,7 +381,7 @@ def test_the_admin_pages_own_actions(engine):
     {duration, unit}); on Starknet they become the IcebergAccount's owner calls."""
     call = engine
     listed = call("admin.list")
-    assert set(listed["features"]) == {"withdraw", "send_token", "fee_caps", "timelock"}
+    assert set(listed["features"]) == {"withdraw", "send_token", "fee_caps", "timelock", "verified_reads"}
     assert listed["fee_defaults"] == {"per_tx": "1", "daily": "10", "unit": "STRK"}
     pid, bob, done = _deployed_wallet(call, "Page")
     wallet = done["recorded"]["wallet"]
