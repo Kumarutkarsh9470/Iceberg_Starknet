@@ -596,3 +596,26 @@ def test_managed_mode_refuses_a_missing_shipped_ollama(monkeypatch, tmp_path):
     monkeypatch.setattr(c.shutil, "which", lambda name: "ollama")   # a user's own Ollama must not be used instead
     ok, msg = c.ensure_server("http://127.0.0.1:11999")
     assert not ok and "shipped Ollama is missing" in msg
+
+
+@pytest.mark.parametrize("planner, qllm, shared", [
+    ("127.0.0.1:11436", "127.0.0.1:11435", False),          # written without the scheme: two servers
+    ("127.0.0.1:11436", "http://127.0.0.1:11436", True),    # one server, two spellings
+    ("localhost:11435", "http://127.0.0.1:11435", True),
+    (" http://127.0.0.1:11434 ", "127.0.0.1:11435", False),
+])
+def test_isolation_reads_every_spelling_of_a_server_address(monkeypatch, planner, qllm, shared):
+    """A model server address without "http://" names the same server the ollama client connects to. Read as no host
+    and no port, two different servers once compared equal and every Q-LLM extraction was refused."""
+    import llm.client as client_mod
+    monkeypatch.setattr(client_mod, "ALLOW_SHARED_INSTANCE", False)
+    monkeypatch.setattr(client_mod, "PLANNER_HOST", planner)
+    monkeypatch.setattr(client_mod, "QLLM_HOST", qllm)
+    assert (isolation_problem() is not None) is shared
+
+
+def test_server_address_is_what_the_client_connects_to():
+    from llm.client import server_address
+    assert server_address("127.0.0.1:11435") == "http://127.0.0.1:11435"
+    assert server_address("http://127.0.0.1:11435") == "http://127.0.0.1:11435"
+    assert server_address("localhost:11436") == "http://localhost:11436"

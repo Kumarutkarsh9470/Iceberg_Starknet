@@ -1,6 +1,4 @@
 # TUNABLE PARAMETERS
-from pathlib import Path
-
 import app_paths
 
 TIMEOUT_S = 300.0    # cold call after a model reload: load + full prompt prefill + schema grammar build (~60s+ seen)
@@ -35,6 +33,11 @@ OLLAMA_STORE = "ollama"         # model store folder under app_paths.model(): bl
 """Shared local-Ollama access for the P-LLM and Q-LLM. Each caller passes its own host and model,
 so the two can run on separate Ollama instances (e.g. different ports).
 
+A "host" here is the address of an Ollama server on this computer (Ollama is the program that runs the models
+locally), not a hosted service. Any spelling Ollama accepts works: "127.0.0.1:11435", "http://127.0.0.1:11435",
+"localhost:11435"; server_address() writes each in the one form the client connects to, so two spellings of the
+same server always compare equal.
+
 Never pass `tools` to chat(): neither model may call anything; they only return schema-forced JSON.
 Hosts must be local. Nothing here talks to a hosted API.
 """
@@ -52,8 +55,17 @@ from urllib.parse import urlsplit
 import httpx
 from ollama import Client, RequestError, ResponseError
 
-PLANNER_HOST = os.environ.get(ENV_PLANNER_HOST) or PLANNER_HOST
-QLLM_HOST = os.environ.get(ENV_QLLM_HOST) or QLLM_HOST
+
+
+def server_address(host: str) -> str:
+    """The Ollama server address exactly as the ollama client connects to it (scheme and port filled in, as its own
+    parser does: "127.0.0.1:11435" -> "http://127.0.0.1:11435", "http://localhost" -> "http://localhost:80")."""
+    from ollama._client import _parse_host
+    return _parse_host(host.strip() if isinstance(host, str) else host)
+
+
+PLANNER_HOST = server_address(os.environ.get(ENV_PLANNER_HOST) or PLANNER_HOST)
+QLLM_HOST = server_address(os.environ.get(ENV_QLLM_HOST) or QLLM_HOST)
 _owned: list = []      # servers this engine started in managed mode; stopped at exit
 
 _clients: dict = {}    # host -> Client (default timeout); (host, timeout) -> Client (custom timeout)
@@ -69,6 +81,7 @@ ChatFn = Callable[[str, str, dict], str]
 
 
 def _client(host: str, timeout: float | None = None) -> Client:
+    host = server_address(host)
     key = host if timeout is None else (host, timeout)
     if key not in _clients:
         from security import outbound
@@ -126,7 +139,7 @@ def ollama_chat(system: str, user: str, schema: dict) -> str:
 
 def _endpoint(host: str) -> tuple[str, int | None]:
     """(hostname, port) with localhost == 127.0.0.1, so two spellings of one instance compare equal."""
-    u = urlsplit(host)
+    u = urlsplit(server_address(host))
     name = "127.0.0.1" if u.hostname in LOCAL_HOSTS else u.hostname
     return name or "", u.port
 
@@ -191,6 +204,7 @@ def ensure_server(host: str) -> tuple[bool, str]:
     (ENV_OLLAMA_BIN set) it is the shipped Ollama with the shipped model store, and it stops with the engine.
     Its output goes to SERVE_LOG_DIR/ollama_<port>.log. Does not pull models.
     """
+    host = server_address(host)
     url = urlsplit(host)
     if url.hostname not in LOCAL_HOSTS or url.port is None:
         return False, f"not starting a server for non-local host {host}"   # checked first: never probe remote hosts
