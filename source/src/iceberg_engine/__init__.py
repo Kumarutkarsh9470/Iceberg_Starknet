@@ -66,6 +66,19 @@ from core import no_tracing as _no_tracing
 
 _no_tracing.disable()   # LangSmith never uploads a run, whatever the environment sets (core/no_tracing.py)
 
+
+def _hook_data_folder() -> None:
+    """Each chain keeps its wallet files in its own folder (policy_wallet/config.py data_folder, core.chain)."""
+    try:
+        from policy_wallet import config
+    except ModuleNotFoundError:
+        return
+    from core import chain
+    config.data_folder = lambda: chain.active().data_folder
+
+
+_hook_data_folder()
+
 _RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}-[0-9a-f]{6}$")
 _URL_TAIL = re.compile(r"(?i)\b((?:https?|wss?)://[^/\s'\"?#]+)[^\s'\"]*")   # scheme://host kept, path/query (API keys) dropped
 _SOURCES = ("user", "pasted", "document", "web", "tool")

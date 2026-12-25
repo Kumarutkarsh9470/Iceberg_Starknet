@@ -717,6 +717,7 @@ def op_payments_chain(params: dict, event) -> dict:
 
 def op_chain_details(params: dict, event) -> dict:
     """The logged-in session's on-chain rules (limits, allowlist, owner): admin.chain.details for its own wallet."""
+    _ethereum_only("The on-chain details view")
     from . import admin
     if not _P.use or not _P.login:
         raise EngineError("login_required", "Log in to a session first.")

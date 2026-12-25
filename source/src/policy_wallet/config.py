@@ -63,9 +63,16 @@ REPO_ROOT = app_paths.app_root()   # shipped files (wallet/ scripts and deployme
 PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 
 
+# Set by the engine (iceberg_engine/__init__.py, from core.chain): () -> the folder under signer_data/ of the chain this
+# process runs on. Each chain keeps its own wallets, local accounts, RPC choice and sealed files there (one chain per
+# process), so an Ethereum wallet or a saved Ethereum RPC never shows up in a Starknet run, nor the other way round.
+data_folder = lambda: "policy_wallet"   # noqa: E731
+
+
 def root() -> Path:
-    """signer_data/policy_wallet (gitignored), or ICEBERG_SESSION_ROOT. Holds the profiles and the active pointer."""
-    return Path(os.environ.get("ICEBERG_SESSION_ROOT") or app_paths.data("signer_data", "policy_wallet"))
+    """signer_data/<data_folder()> (gitignored; signer_data/policy_wallet on Ethereum), or ICEBERG_SESSION_ROOT. Holds
+    the profiles and the active pointer."""
+    return Path(os.environ.get("ICEBERG_SESSION_ROOT") or app_paths.data("signer_data", data_folder()))
 
 
 def active_profile() -> str | None:

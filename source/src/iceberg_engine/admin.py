@@ -76,6 +76,8 @@ import time
 import webbrowser
 from pathlib import Path
 
+from core import chain as _chain
+
 from . import EngineError
 from .owner_bridge import BRIDGE, FINAL
 
@@ -159,6 +161,9 @@ def _rpc(pid: str):
 
 
 def _rpc_host() -> str:
+    if _chain.active().is_starknet:          # no Ethereum default provider is shown on Starknet
+        from . import admin_starknet
+        return admin_starknet._rpc_view()["host"]
     _, config, _, _, _ = _pw()
     from urllib.parse import urlsplit
     return urlsplit(config.rpc_url()).hostname or "?"   # never the path or query: they often carry an API key
@@ -1885,3 +1890,17 @@ OPS = {
     "admin.chain.cancel": op_chain_cancel,
     "admin.chain.details": op_chain_details,
 }
+
+
+def _on_chain(name: str, ethereum_op):
+    """`name` as this process's chain runs it (core.chain, one chain per process): on Starknet, admin_starknet.op."""
+    def run(params: dict, event) -> dict:
+        if _chain.active().is_starknet:
+            from . import admin_starknet
+            return admin_starknet.op(name, ethereum_op)(params, event)
+        return ethereum_op(params, event)
+    run.__name__, run.__doc__ = ethereum_op.__name__, ethereum_op.__doc__
+    return run
+
+
+OPS = {name: _on_chain(name, fn) for name, fn in OPS.items()}

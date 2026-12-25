@@ -104,6 +104,28 @@ Results on 2026-12-25: `snforge test` 105 passed (99 unit, 6 fuzz × 256 runs); 
 deployment through the Universal Deployer, a session transfer, refusals in validation (recipient, per-payment
 limit, fee cap), a revert in `__execute__` keeping the charged fee bound, actual fee below the bound.
 
+## The build the app deploys
+
+The app never compiles. `artifacts/` holds the build it deploys, written by `build_artifact.py` (Scarb 2.14.0):
+
+```sh
+python build_artifact.py              # runs `scarb build` here, then writes artifacts/
+python build_artifact.py TARGET_DEV   # from a build already made (target/dev, or $SCARB_TARGET_DIR/dev)
+```
+
+- `artifacts/IcebergAccount.contract_class.json`: the Sierra class without its debug info (that part is not in the
+  class hash and names the build folder's statements, so two builds in different folders would differ there)
+- `artifacts/IcebergAccount.compiled_contract_class.json`: the CASM, needed once to declare the class
+- `artifacts/IcebergAccount.json`: the source hashes, the Scarb version and the class hash
+
+`tests/unit/test_starknet/test_contract_artifact.py` fails when a source changed without a rebuild, or the shipped
+class does not hash to the recorded value. Two builds made from the same sources in different folders on
+2026-12-25 gave byte-identical `artifacts/` files (class `0x03c4c7d6...6f67d`).
+
+The admin panel deploys this class through the Universal Deployer in the owner's own Starknet wallet
+(`src/iceberg_engine/admin_starknet.py`). The class must be declared on the network first, once per network: the
+panel checks that and refuses to build a deployment of an undeclared class.
+
 ## Files
 
 - `src/account.cairo`: the account
@@ -111,3 +133,4 @@ limit, fee cap), a revert in `__execute__` keeping the charged fee bound, actual
 - `src/mocks.cairo`: test-only contracts (an ERC-20 with public mint, a token whose transfer returns false, an
   owner account for SNIP-6 forwarding)
 - `tests/`: snforge tests; `scripts/devnet_check.py`: the devnet check
+- `build_artifact.py`, `artifacts/`: the build the app deploys (above)

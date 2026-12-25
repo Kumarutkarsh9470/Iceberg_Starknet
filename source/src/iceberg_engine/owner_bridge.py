@@ -20,6 +20,13 @@ A report needs the 128-bit token in the path and the page's own Origin.
 An action with meta["via"] == "phone" is signed by MetaMask on the admin's PHONE instead: it has no page here
 (GET and POST answer 404/403), and its reports arrive through phone_bridge's encrypted ticket (auth.py). The
 states, the checks in report() and everything the engine verifies afterwards are the same for both.
+
+On Starknet (tx["starknet"], admin_starknet.py) the page asks the owner's Starknet wallet (Argent X, Braavos,
+through the injected wallet API: wallet_requestAccounts, wallet_requestChainId, wallet_switchStarknetChain,
+wallet_addInvokeTransaction) to send the listed calls from the owner account. That API has no receipt call, so the
+page reports only "sent" with the hash (or "rejected" / "failed" before anything was sent); the engine settles every
+Starknet action from its own RPC's receipt (settle). A Starknet report never carries a contract address: the
+engine computed the deployed address itself and checks the account there.
 """
 
 import html
@@ -35,6 +42,9 @@ FINAL = frozenset({"confirmed", "failed", "rejected", "canceled", "expired", "si
 _HASH = re.compile(r"0x[0-9a-fA-F]{64}")
 _SIGNATURE = re.compile(r"0x[0-9a-fA-F]{130}")
 _ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
+_SN_FELT = re.compile(r"0x[0-9a-fA-F]{1,64}")   # a Starknet hash or account as a wallet writes it (leading zeros optional)
+_SN_ADDR = re.compile(r"0x[0-9a-f]{64}")        # ... as the engine writes it (settle)
+_SN_BOUND = 2 ** 251 + 17 * 2 ** 192 + 1        # the Stark field prime: hashes and addresses are below it
 _NEXT = {   # allowed state changes reported by the page
     "waiting": {"opened", "sent", "rejected", "failed"},
     "opened": {"opened", "sent", "rejected", "failed"},
@@ -44,6 +54,17 @@ _NEXT_SIGN = {   # a message-signing action (admin login): no transaction, only 
     "waiting": {"opened", "signed", "rejected"},
     "opened": {"opened", "signed", "rejected"},
 }
+_NEXT_STARKNET = {   # a Starknet owner action: once sent, only the engine's own RPC settles it (settle)
+    "waiting": {"opened", "sent", "rejected", "failed"},
+    "opened": {"opened", "sent", "rejected", "failed"},
+}
+
+
+def _felt(v) -> str | None:
+    """A Starknet hash or account in the engine's form (0x + 64 lowercase hex), or None when it is not one."""
+    if not (isinstance(v, str) and _SN_FELT.fullmatch(v)) or int(v, 16) >= _SN_BOUND:
+        return None
+    return f"0x{int(v, 16):064x}"
 
 
 @dataclass
@@ -52,7 +73,8 @@ class Action:
     title: str
     lines: list[str]
     tx: dict                      # chainId, to (None for a deploy), data, value (hex), deploy, owner (or None);
-                                  # or {"message": text} for a message the account signs (no transaction)
+                                  # or {"message": text} for a message the account signs (no transaction);
+                                  # or {"starknet": True, chainId, chain_name, calls, owner, deploy, expected}
     meta: dict                    # engine-side context (profile id, action name); never sent to the page
     created: float = field(default_factory=time.monotonic)
     state: str = "waiting"
@@ -168,14 +190,16 @@ class Bridge:
                     return a
                 self._cond.wait(min(left, 5.0))
 
-    def settle(self, token: str, ok: bool, contract: str | None) -> None:
+    def settle(self, token: str, ok: bool, contract: str | None, error: str | None = None) -> None:
         """Result read by the ENGINE's RPC for a sent transaction (the page may be closed by then)."""
         with self._cond:
             a = self._actions.get(token)
             if a and a.state == "sent":
                 a.state = "confirmed" if ok else "failed"
-                a.contract = contract if ok and isinstance(contract, str) and _ADDR.fullmatch(contract) else a.contract
-                a.error = None if ok else "The transaction reverted."
+                form = _SN_ADDR if a.tx.get("starknet") else _ADDR
+                a.contract = contract if ok and isinstance(contract, str) and form.fullmatch(contract) else a.contract
+                text = "".join(c for c in error if c.isprintable())[:200] if isinstance(error, str) else ""
+                a.error = None if ok else (text or "The transaction reverted.")
                 a.version += 1
                 self._cond.notify_all()
 
@@ -186,6 +210,8 @@ class Bridge:
             a = self._actions.get(token)
             if a is None:
                 return 404, "unknown action"
+            if a.tx.get("starknet"):
+                return self._report_starknet(a, body)
             state = body.get("state")
             if state not in (_NEXT_SIGN if "message" in a.tx else _NEXT).get(a.state, ()):
                 return 409, f"cannot go from {a.state} to {state}"
@@ -211,6 +237,29 @@ class Bridge:
             a.version += 1
             self._cond.notify_all()
             return 200, "ok"
+
+    def _report_starknet(self, a: Action, body: dict) -> tuple[int, str]:
+        """A Starknet page's report (under self._cond): a hash and the account that sent it, never a result."""
+        state = body.get("state")
+        if state not in _NEXT_STARKNET.get(a.state, ()):
+            return 409, f"cannot go from {a.state} to {state}"
+        if body.get("contract") is not None or body.get("signature") is not None:
+            return 400, "a Starknet report carries no contract or signature"
+        h, account, error = body.get("hash"), body.get("account"), body.get("error")
+        if h is not None and _felt(h) is None:
+            return 400, "bad hash"
+        if account is not None and _felt(account) is None:
+            return 400, "bad address"
+        if state == "sent" and h is None:
+            return 400, "sent needs a hash"
+        h, account = _felt(h) if h is not None else None, _felt(account) if account is not None else None
+        a.state = state
+        a.hash = h or a.hash
+        a.account = account or a.account
+        a.error = "".join(c for c in error if c.isprintable())[:200] if isinstance(error, str) else None
+        a.version += 1
+        self._cond.notify_all()
+        return 200, "ok"
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -283,6 +332,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
 
 def _page(a: Action, nonce: str) -> str:
+    if a.tx.get("starknet"):
+        return _starknet_page(a, nonce)
     if "message" in a.tx:
         accounts = a.tx.get("accounts") or []
         data = json.dumps({"message": a.tx["message"], "accounts": accounts}).replace("<", "\\u003c")
@@ -295,6 +346,25 @@ def _page(a: Action, nonce: str) -> str:
     raw = html.escape(a.tx["data"] if len(a.tx["data"]) <= 200 else a.tx["data"][:200] + f"… ({len(a.tx['data']) // 2 - 1} bytes)")
     return _TEMPLATE.format(nonce=nonce, title=html.escape(a.title), lines=lines, data=data, raw=raw,
                             to=html.escape(a.tx["to"] or "(new contract)"), style=_STYLE.format(nonce=nonce))
+
+
+def _starknet_page(a: Action, nonce: str) -> str:
+    tx = a.tx
+    chain_hex = hex(int.from_bytes(tx["chainId"].encode("ascii"), "big"))
+    data = json.dumps({"calls": tx["calls"], "owner": tx.get("owner"), "deploy": bool(tx.get("deploy")),
+                       "chainHex": chain_hex, "chainName": tx["chain_name"], "title": a.title}).replace("<", "\\u003c")
+    lines = "".join(f"<li>{html.escape(l)}</li>" for l in a.lines)
+    calls = []
+    for c in tx["calls"]:
+        raw = ", ".join(c["calldata"])
+        raw = raw if len(raw) <= 300 else raw[:300] + f"… ({len(c['calldata'])} values)"
+        calls.append(f"<div>call <code>{html.escape(c['entry_point'])}</code> on <code>{html.escape(c['contract_address'])}</code></div>"
+                     f"<div>calldata <code>{html.escape(raw) or '(none)'}</code></div>")
+    who = (f"Send from {tx['owner']}" + (" (the account logged in to Iceberg: the new account is bound to it)."
+                                          if tx.get("deploy") else ", the account's owner.")) if tx.get("owner") else ""
+    return _STARKNET_TEMPLATE.format(nonce=nonce, title=html.escape(a.title), lines=lines, calls="".join(calls),
+                                     who=html.escape(who), chain=html.escape(tx["chain_name"]), data=data,
+                                     style=_STYLE.format(nonce=nonce))
 
 
 _STYLE = """<style nonce="{nonce}">
@@ -446,6 +516,79 @@ $("no").addEventListener("click", async () => {{ await report({{ state: "rejecte
 window.addEventListener("pagehide", () => {{
   if (done) return;
   fetch(location.pathname + "/report", {{ method: "POST", keepalive: true, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ state: "rejected", error: "The MetaMask page was closed. You are not logged in." }}) }}).catch(() => null);
+}});
+</script></body></html>
+"""
+
+_STARKNET_TEMPLATE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iceberg · {title}</title>
+{style}</head><body><main>
+<h1>◆ {title}</h1>
+<p class="muted">Signed in your Starknet wallet (Argent X or Braavos) by your owner account, on {chain}. Iceberg never sees that key. Compare what the wallet shows with this page before you confirm.</p>
+<section><ul>{lines}</ul></section>
+<section class="muted">{calls}</section>
+<p><code>{who}</code></p>
+<p id="wallets"></p>
+<p><button id="no">cancel</button></p>
+<p id="msg" role="status"></p>
+</main>
+<script nonce="{nonce}">
+const A = {data};
+const $ = (id) => document.getElementById(id);
+const say = (t, cls) => {{ $("msg").textContent = t; $("msg").className = cls || ""; }};
+const report = (body) => fetch(location.pathname + "/report", {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify(body) }}).catch(() => null);
+const same = (a, b) => {{ try {{ return BigInt(a) === BigInt(b); }} catch (_) {{ return false; }} }};
+const refused = (e) => e && (e.code === 113 || /refused|reject|cancel/i.test(String(e.message || e)));
+let busy = false, sent = false;
+// Each wallet extension injects its own object (get-starknet names); the same object can appear under two names.
+const found = [window.starknet_argentX, window.starknet_braavos, window.starknet].filter((w, i, all) => w && typeof w.request === "function" && all.indexOf(w) === i);
+async function go(w, buttons) {{
+  if (busy) return; busy = true; buttons.forEach((b) => b.disabled = true); $("no").disabled = true;
+  try {{
+    const [account] = await w.request({{ type: "wallet_requestAccounts" }});
+    if (!account) throw new Error("The wallet returned no account.");
+    let chain = await w.request({{ type: "wallet_requestChainId" }});
+    if (!same(chain, A.chainHex)) {{
+      say("Switching the wallet to " + A.chainName + "…");
+      await w.request({{ type: "wallet_switchStarknetChain", params: {{ chainId: A.chainHex }} }});
+      chain = await w.request({{ type: "wallet_requestChainId" }});
+      if (!same(chain, A.chainHex)) throw new Error("The wallet is on another network; this wallet is on " + A.chainName + ".");
+    }}
+    if (A.owner && !same(account, A.owner))
+      throw new Error("Connected account " + account + " is not " + A.owner + (A.deploy ? ", the account logged in to Iceberg" : ", the account's owner") + ". Switch accounts in the wallet and try again.");
+    say("Confirm in the wallet…");
+    const res = await w.request({{ type: "wallet_addInvokeTransaction", params: {{ calls: A.calls }} }});
+    const hash = res && res.transaction_hash;
+    if (!hash) throw new Error("The wallet returned no transaction hash.");
+    sent = true;
+    await report({{ state: "sent", hash, account }});
+    say("Sent " + hash + ". Iceberg checks the result through its own RPC: you can close this tab and go back to Iceberg.", "ok");
+  }} catch (e) {{
+    // Before a hash exists nothing was sent: report the problem and let the owner fix it and retry here.
+    const text = refused(e) ? "Rejected in the wallet. Nothing was sent." : String(e && e.message || e).slice(0, 200);
+    if (!sent) await report({{ state: "opened", error: text }});
+    say(text, "bad");
+    if (!sent) {{ buttons.forEach((b) => b.disabled = false); $("no").disabled = false; busy = false; }}
+  }}
+}}
+if (!found.length) {{
+  say("No Starknet wallet was found in this browser. Open this page in the browser where Argent X or Braavos is installed.", "bad");
+}} else {{
+  const buttons = found.map((w) => {{
+    const b = document.createElement("button");
+    b.className = "primary";
+    b.textContent = "send with " + String(w.name || w.id || "wallet").slice(0, 40);
+    return b;
+  }});
+  buttons.forEach((b, i) => {{ b.addEventListener("click", () => go(found[i], buttons)); $("wallets").appendChild(b); }});
+}}
+$("no").addEventListener("click", async () => {{ await report({{ state: "rejected", error: "Canceled on the owner page." }}); say("Canceled. You can close this tab.", "bad"); $("no").disabled = true; document.querySelectorAll("#wallets button").forEach((b) => b.disabled = true); }});
+window.addEventListener("pagehide", () => {{
+  if (sent) return;
+  const error = busy ? "The page was closed while the wallet was open. If you confirmed there anyway, the transaction may still be mined."
+                     : "The owner page was closed. Nothing was sent.";
+  fetch(location.pathname + "/report", {{ method: "POST", keepalive: true, headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ state: "rejected", error }}) }}).catch(() => null);
 }});
 </script></body></html>
 """
