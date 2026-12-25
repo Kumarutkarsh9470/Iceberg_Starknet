@@ -47,10 +47,11 @@ def build_request(state: dict, now: float) -> ApprovalRequest:
         "kind": prepared.kind,
         "summary": list(prepared.summary),
         "payload": prepared.payload,  # full, untruncated: full addresses, full calldata
-        "risk_flags": [{"code": f.code, "high": f.high, "detail": f.detail, **({"content": f.content} if f.content else {})}
-                       for f in prepared.risk_flags]
-                      + amount_flags
-                      + [{"code": f.code, "high": False, "detail": f.detail} for f in dict((f.code, f) for f in user_text).values()],
+        "risk_flags": _one_per_code(
+            [{"code": f.code, "high": f.high, "detail": f.detail, **({"content": f.content} if f.content else {})}
+             for f in prepared.risk_flags]
+            + amount_flags
+            + [{"code": f.code, "high": False, "detail": f.detail} for f in user_text]),
         "injection_flags": [
             {"code": f.code, "segment": f.segment, "source": f.source, "match": f.match}
             for f in (injection.flags if injection is not None else [])
@@ -65,6 +66,24 @@ def build_request(state: dict, now: float) -> ApprovalRequest:
         "expires_at": expires_at,
     }
     return ApprovalRequest(d, now, expires_at, tuple(required), preview, view_digest(prepared))
+
+
+def _one_per_code(flags: list[dict]) -> list[dict]:
+    """The card's findings, one per code, in first-seen order. One finding can reach the card from two sources (the
+    transfer gate's flags are on the prepared payment and also among the executor's flags); listed twice it reads as
+    two problems. A repeat adds only what the first entry lacks: a required tick, other wording, the source text."""
+    out: dict[str, dict] = {}
+    for f in flags:
+        seen = out.get(f["code"])
+        if seen is None:
+            out[f["code"]] = dict(f)
+            continue
+        seen["high"] = bool(seen["high"] or f["high"])
+        if f["detail"] and f["detail"] not in seen["detail"]:
+            seen["detail"] = " ".join(x for x in (seen["detail"], f["detail"]) if x)
+        if f.get("content") and not seen.get("content"):
+            seen["content"] = f["content"]
+    return list(out.values())
 
 
 def _grounding(state: dict) -> list[dict]:

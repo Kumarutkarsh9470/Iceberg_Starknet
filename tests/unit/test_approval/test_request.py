@@ -225,3 +225,20 @@ def test_approval_request_fields():
     assert hasattr(req, "expires_at")
     assert hasattr(req, "required_acks")
     assert hasattr(req, "preview")
+
+
+def test_a_finding_from_two_sources_is_shown_once():
+    """The transfer gate's flags are on the prepared payment and among the executor's flags too: the card listed every
+    one of them twice (R7, R15, A4 ... R7, R15, A4). One entry per code; the ticks stay one per code."""
+    from core import Flag
+    gate = (RiskFlag("validation_R15_FIRST_TIME_RECIPIENT", True, "You haven't paid this address before."),
+            RiskFlag("untrusted_extraction", True, "read from a document", "the invoice text"))
+    state = base_state(dataclasses.replace(TX, risk_flags=gate))
+    state["exec"] = type("Exec", (), {"flags": [
+        Flag("validation_R15_FIRST_TIME_RECIPIENT", "You haven't paid this address before.", "s1"),
+        Flag("amount_scaled", "the amount was scaled", "s1")]})()
+    req = build_request(state, NOW)
+    codes = [f["code"] for f in req.preview["risk_flags"]]
+    assert codes == ["validation_R15_FIRST_TIME_RECIPIENT", "untrusted_extraction", "amount_scaled"]
+    assert req.preview["risk_flags"][1]["content"] == "the invoice text"
+    assert list(req.required_acks) == codes
