@@ -18,7 +18,7 @@ admin.py dispatches here when this process runs on Starknet (core.chain); the op
 the same as on Ethereum where the two chains share the idea. Ops that do not depend on the chain (activate,
 archive, delete, freeze, unfreeze, the session address book, open and cancel an owner action) run admin.py's own
 code over this chain's own data folder. Ops for what Starknet does not have here (private payments, the legacy
-single-wallet import, the on-chain details view) are refused with the chain's name.
+single-wallet import) are refused with the chain's name.
 
     admin.rpc.set / reset          a Starknet RPC: it must answer as Starknet Sepolia. No public endpoint is preset,
                                    so nobody is sent a request before the admin chooses one
@@ -35,12 +35,15 @@ single-wallet import, the on-chain details view) are refused with the chain's na
     admin.chain.wait {token, seen} the engine settles a sent transaction from its own RPC's receipt, then checks what
                                    it changed: a deployment is recorded only when the account at the computed
                                    address has this build's class, this owner and exactly this setup
+    admin.chain.details {id}       the account's settings, balances and allowlist read from the chain (starknet_views)
 
 The account's rules decide what the owner may do; the engine only builds calls and reads the result. While the
 account has a delay, a call that adds power is queued (queue_call) and run from the panel once it is due
 (run_queued). Only the owner's wallet holds the owner key.
 """
 
+import contextvars
+import functools
 import re
 import time
 from decimal import Decimal
@@ -103,18 +106,45 @@ def _rpc(pid: str | None = None):
         raise EngineError("rpc", f"Choose a {_spec().name} RPC first (RPC, in the admin panel).")
     StarknetRpc = _sn()[5]
     try:
-        return StarknetRpc(url, wallet=pid)
+        client = StarknetRpc(url, wallet=pid)
     except ValueError as e:
         raise EngineError("rpc", str(e)) from None
+    opened = _OPENED.get()
+    if opened is not None:
+        opened.append(client)
+    return client
+
+
+# the RPC clients opened while one admin op runs (op() closes them when it ends: each keeps a connection alive)
+_OPENED: contextvars.ContextVar = contextvars.ContextVar("starknet_admin_rpc_clients", default=None)
+
+
+def _closing_rpcs(fn):
+    """`fn`, with every RPC client it opens through _rpc closed when it returns or raises."""
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        opened: list = []
+        token = _OPENED.set(opened)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _OPENED.reset(token)
+            for client in opened:
+                client.close()
+    return run
 
 
 def _checked_rpc(pid: str | None = None):
     """The RPC, after checking it is on this chain: a call built for one network is never checked on another."""
     from starknet_wallet.policy import chain_id_int
     r = _rpc(pid)
-    got = _call(r.chain_id)
-    if got != chain_id_int(_chain_id()):
-        raise EngineError("refused", f"The RPC is not on {_spec().name} (it reports chain {got:#x}).")
+    try:
+        got = _call(r.chain_id)
+        if got != chain_id_int(_chain_id()):
+            raise EngineError("refused", f"The RPC is not on {_spec().name} (it reports chain {got:#x}).")
+    except BaseException:
+        r.close()
+        raise
     return r
 
 
@@ -666,6 +696,11 @@ def _deployed(a) -> dict:
     if problems:
         raise EngineError("refused", "The deployed account is not as built: " + " ".join(problems))
     _call(profiles.record_wallet, pid, _hex(address), _hex(me), _chain_id())
+    try:   # the on-chain views read the account's events from here instead of searching for its deploy block
+        (receipt,) = r.receipts([a.hash])
+        profiles.remember_deploy_block(pid, _hex(address), _chain_id(), int(receipt["block_number"]))
+    except Exception:   # noqa: BLE001 - optional: the views find the block themselves
+        pass
     return {"wallet": _hex(address), "owner": _hex(me), "chain_id": _chain_id()}
 
 
@@ -734,6 +769,28 @@ def op_chain_wait(params: dict, event) -> dict:
     return out
 
 
+def chain_details(pid: str) -> dict:
+    """The account's on-chain settings, balances, queued calls and allowlist (starknet_views.details), with the address
+    book's names (admin.chain.details, and pw.chain.details for a session's own wallet)."""
+    from . import starknet_views
+    adm = _admin_mod()
+    info = adm._pw()[2].describe(pid)
+    out = starknet_views.details(pid, info)
+    book, book_error = adm._address_book(pid)
+    names = {e["address"].lower(): e["name"] for e in book}
+    out["allowlist"]["entries"] = [{"address": a, "name": names.get(a.lower())} for a in out["allowlist"].pop("addresses")]
+    out["address_book_error"] = book_error
+    out["rpc_host"] = _rpc_view()["host"]
+    return out
+
+
+def op_chain_details(params: dict, event) -> dict:
+    adm = _admin_mod()
+    pid = adm._id(params)
+    _mine(pid)
+    return chain_details(pid)
+
+
 OPS = {
     "admin.rpc.set": op_rpc_set,
     "admin.rpc.reset": op_rpc_reset,
@@ -743,19 +800,20 @@ OPS = {
     "admin.wallet.use": op_wallet_use,
     "admin.chain.begin": op_chain_begin,
     "admin.chain.wait": op_chain_wait,
+    "admin.chain.details": op_chain_details,
 }
 # admin.py's own op runs unchanged: it does not depend on the chain (files under this chain's own data folder, the
 # owner page's open / cancel, the session address book whose addresses follow core.chain)
 SHARED = frozenset({"admin.activate", "admin.archive", "admin.delete", "admin.freeze", "admin.unfreeze",
                     "admin.session_book.add", "admin.session_book.remove", "admin.chain.open", "admin.chain.cancel"})
 NAMES = {"admin.adopt": "Importing a single-wallet setup is", "admin.private.add": "Private payments are",
-         "admin.private.remove": "Private payments are", "admin.chain.details": "The on-chain details view is"}
+         "admin.private.remove": "Private payments are"}
 
 
 def op(name: str, ethereum_op):
     """The op `name` as it runs on Starknet."""
     if name in OPS:
-        return OPS[name]
+        return _closing_rpcs(OPS[name])
     if name in SHARED:
         return ethereum_op
     return unavailable(NAMES.get(name, f"{name} is"))

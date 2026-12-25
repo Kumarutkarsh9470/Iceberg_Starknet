@@ -554,13 +554,28 @@ def op_account_logout(params: dict, event) -> dict:
     return status()
 
 
+def _rpc_scope() -> str | None:
+    """Whose RPC choice applies: the logged-in account, else the admin who signed. On Starknet a session uses the
+    choice of the admin who made its wallet: there are no PC accounts there in this version and no public default."""
+    who = _A.account or _A.admin
+    if who or not _chain.active().is_starknet or session_id() is None:
+        return who
+    try:
+        from policy_wallet import profiles
+        info = profiles.describe(session_id())
+    except Exception:   # noqa: BLE001 - wallet folder gone: no RPC choice
+        return None
+    admin = info.get("admin")
+    return admin if isinstance(admin, str) else None
+
+
 def _hook_rpc_scope() -> None:
-    """Whose RPC choice applies: the logged-in account, else the admin who signed (policy_wallet/config.py)."""
+    """Whose RPC choice applies (policy_wallet/config.py rpc_scope): _rpc_scope."""
     try:
         from policy_wallet import config
     except ModuleNotFoundError:
         return
-    config.rpc_scope = lambda: _A.account or _A.admin
+    config.rpc_scope = _rpc_scope
 
 
 _hook_rpc_scope()

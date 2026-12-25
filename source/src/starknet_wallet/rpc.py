@@ -85,10 +85,11 @@ class StarknetRpc(Rpc):
         return int(self.call("starknet_chainId", []), 16)
 
     @staticmethod
-    def view_req(contract: int, function: str, *calldata: int) -> tuple[str, list]:
+    def view_req(contract: int, function: str, *calldata: int, block="latest") -> tuple[str, list]:
+        """`block`: a block id ("latest", {"block_number": n}); every read of one view can name the same block."""
         return ("starknet_call", [{"contract_address": _hex(contract),
                                    "entry_point_selector": _hex(get_selector_from_name(function)),
-                                   "calldata": [_hex(v) for v in calldata]}, "latest"])
+                                   "calldata": [_hex(v) for v in calldata]}, block])
 
     @staticmethod
     def decode_view(out) -> list[int]:
@@ -99,13 +100,14 @@ class StarknetRpc(Rpc):
         except (TypeError, ValueError):
             raise StarknetRpcError("RPC sent a malformed call result", transport=True) from None
 
-    def view(self, contract: int, function: str, *calldata: int) -> list[int]:
-        return self.decode_view(self.call(*self.view_req(contract, function, *calldata)))
+    def view(self, contract: int, function: str, *calldata: int, block="latest") -> list[int]:
+        return self.decode_view(self.call(*self.view_req(contract, function, *calldata, block=block)))
 
-    def views(self, *reads: tuple) -> list[list[int]]:
-        """Several (contract, function, *calldata) reads in ONE HTTP request; the first error is raised."""
+    def views(self, *reads: tuple, block="latest") -> list[list[int]]:
+        """Several (contract, function, *calldata) reads in ONE HTTP request, all at `block`; the first error is
+        raised."""
         out = []
-        for r in self.batch([self.view_req(*read) for read in reads]):
+        for r in self.batch([self.view_req(*read, block=block) for read in reads]):
             if isinstance(r, RpcError):
                 raise r
             out.append(self.decode_view(r))

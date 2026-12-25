@@ -95,10 +95,11 @@ def test_queue_and_execute_carry_the_same_call():
 class _Views:
     """read_state's one batched request, answered from a table."""
     def __init__(self, answers):
-        self.answers, self.asked = answers, []
+        self.answers, self.asked, self.blocks = answers, [], []
 
-    def views(self, *reads):
+    def views(self, *reads, block="latest"):
         self.asked.append(reads)
+        self.blocks.append(block)
         return [self.answers[r[1]] for r in reads]
 
 
@@ -111,3 +112,6 @@ def test_read_state_decodes_one_batched_request():
     assert s["owner"] == OWNER and s["paused"] and s["session_key"] == 0x1234 and s["session_expiry"] == 99
     assert s["tokens"]["STRK"] == {"per_tx": 1, "daily": 2 ** 128, "spent_today": 7}
     assert s["recipients"] == {OTHER: True} and (s["fee_per_tx"], s["fee_daily"]) == (5, 50)
+    assert r.blocks == ["latest"]
+    owner.read_state(r, ACCOUNT, {"STRK": STRK}, block={"block_number": 7})   # every read at the block named
+    assert r.blocks[-1] == {"block_number": 7}

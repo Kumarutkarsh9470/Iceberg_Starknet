@@ -17,6 +17,7 @@ Ethereum wallet never shows up in a Starknet run, nor the other way round:
         wallet.json             {"address", "chainId", "owner"}: written only after the engine read the account's owner
                                 through its own RPC (iceberg_engine/admin_starknet.py)
         queued.json             owner calls queued on the account's timelock, so they can be run when due
+        deploy_block.json       the block the account was deployed in (the on-chain views read events from there)
         audit.jsonl, spend.json, PAUSED     as on Ethereum (the signer's own files)
 
 Listing, activating, archiving, deleting and the off-chain freeze switch do not depend on the chain: they are
@@ -133,6 +134,19 @@ def record_wallet(pid: str, address: str, owner: str, chain_id: str) -> None:
     if policy_raw(pid).get("chainId") != chain_id:
         raise ProfileError(f"The RPC is on {chain_id}, but this wallet is set up for {policy_raw(pid).get('chainId')}.")
     _base._write_json(paths_in(d).wallet, {"address": wallet, "chainId": chain_id, "owner": owner})
+
+
+def deploy_block(pid: str, address: str, chain_id: str) -> int | None:
+    """The block the account at `address` was deployed in, as recorded for it on `chain_id`; None when unknown."""
+    raw = _base._read_json(folder(pid) / _base.DEPLOY_BLOCK_FILE)
+    b = raw.get("block")
+    same = str(raw.get("address", "")).lower() == str(address).lower() and raw.get("chainId") == chain_id
+    return b if same and type(b) is int and b >= 0 else None
+
+
+def remember_deploy_block(pid: str, address: str, chain_id: str, block: int) -> None:
+    _base._write_json(folder(pid) / _base.DEPLOY_BLOCK_FILE,
+                      {"address": _account(address, "The account"), "chainId": chain_id, "block": int(block)})
 
 
 # ---- owner calls waiting on the account's timelock (queue_call ... execute_queued)

@@ -223,9 +223,9 @@ def call_hash(call: OwnerCall) -> int:
     return poseidon_hash_many([get_selector_from_name(call.entrypoint), len(call.calldata), *call.calldata])
 
 
-def read_queued(rpc, account: int, queued_id: int) -> dict:
+def read_queued(rpc, account: int, queued_id: int, block="latest") -> dict:
     """The account's QueuedCall `queued_id`: {hash, eta, queued_at, slow, executed, cancelled}."""
-    h, eta, queued_at, slow, executed, cancelled = rpc.view(account, "get_queued", queued_id)[:6]
+    h, eta, queued_at, slow, executed, cancelled = rpc.view(account, "get_queued", queued_id, block=block)[:6]
     return {"hash": h, "eta": eta, "queued_at": queued_at, "slow": bool(slow), "executed": bool(executed),
             "cancelled": bool(cancelled)}
 
@@ -234,10 +234,10 @@ def _u256(lo: int, hi: int) -> int:
     return lo + (hi << 128)
 
 
-def read_state(rpc, account: int, tokens: dict[str, int], recipients: tuple[int, ...] = ()) -> dict:
-    """The account's settings in ONE request (starknet_wallet.rpc.StarknetRpc.views): owner, guardian, session, paused,
-    fee caps and today's fees, delay, queued calls, each token's limits and today's spend, and whether each of
-    `recipients` is allowed. `tokens` maps a label to the token's address."""
+def read_state(rpc, account: int, tokens: dict[str, int], recipients: tuple[int, ...] = (), block="latest") -> dict:
+    """The account's settings in ONE request (starknet_wallet.rpc.StarknetRpc.views), all at `block`: owner, guardian,
+    session, paused, fee caps and today's fees, delay, queued calls, each token's limits and today's spend, and
+    whether each of `recipients` is allowed. `tokens` maps a label to the token's address."""
     labels = list(tokens)
     reads = [(account, "get_owner"), (account, "get_guardian"), (account, "get_session"), (account, "is_paused"),
              (account, "get_fee_limits"), (account, "get_fee_spent_today"), (account, "get_delay"),
@@ -245,7 +245,7 @@ def read_state(rpc, account: int, tokens: dict[str, int], recipients: tuple[int,
     reads += [(account, "get_token_limits", tokens[s]) for s in labels]
     reads += [(account, "get_token_spent_today", tokens[s]) for s in labels]
     reads += [(account, "is_allowed_recipient", r) for r in recipients]
-    out = rpc.views(*reads)
+    out = rpc.views(*reads, block=block)
     owner, guardian, session, paused, fees, fee_spent, delay, queued = out[:8]
     n = len(labels)
     limits, spent, allowed = out[8:8 + n], out[8 + n:8 + 2 * n], out[8 + 2 * n:]
@@ -259,11 +259,11 @@ def read_state(rpc, account: int, tokens: dict[str, int], recipients: tuple[int,
     }
 
 
-def class_hash_at(rpc, address: int) -> int | None:
-    """The class of the contract at `address`, or None when there is none (the node's CONTRACT_NOT_FOUND)."""
+def class_hash_at(rpc, address: int, block="latest") -> int | None:
+    """The class of the contract at `address` at `block`, or None when there is none (the node's CONTRACT_NOT_FOUND)."""
     from .rpc import StarknetRpcError
     try:
-        return int(rpc.call("starknet_getClassHashAt", ["latest", f"0x{address:064x}"]), 16)
+        return int(rpc.call("starknet_getClassHashAt", [block, f"0x{address:064x}"]), 16)
     except StarknetRpcError as e:
         if e.transport or e.unreached:
             raise

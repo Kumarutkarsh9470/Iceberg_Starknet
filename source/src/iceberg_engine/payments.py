@@ -687,7 +687,8 @@ def _ethereum_only(what: str) -> None:
 
 def op_payments_chain(params: dict, event) -> dict:
     """The session wallet's payments read from the chain (payments_chain.chain), merged with the local log."""
-    _ethereum_only("The on-chain payment history")
+    if chain.active().is_starknet:
+        return _starknet_payments_chain()
     from policy_wallet import profiles
     from policy_wallet import rpc as rpc_module
     from . import payments_chain
@@ -715,9 +716,30 @@ def op_payments_chain(params: dict, event) -> dict:
         raise EngineError("rpc", f"The RPC failed while reading payments: {e}") from None
 
 
+def _starknet_payments_chain() -> dict:
+    """pw.payments.chain on Starknet: the account's outgoing token transfers (starknet_views.history)."""
+    from policy_wallet import profiles
+    from . import starknet_views
+    config = _pw()[0]
+    if not _P.use or not _P.login:
+        raise EngineError("login_required", "Log in to a session first.")
+    try:
+        wallet = profiles.describe(_P.login).get("wallet")
+    except profiles.ProfileError as e:
+        raise EngineError("refused", str(e)) from None
+    if not wallet:
+        raise EngineError("refused", "This wallet has no account yet.")
+    book = _book(config)
+    return starknet_views.history(_P.login, wallet, _local_payments(config, book), _names(book))
+
+
 def op_chain_details(params: dict, event) -> dict:
     """The logged-in session's on-chain rules (limits, allowlist, owner): admin.chain.details for its own wallet."""
-    _ethereum_only("The on-chain details view")
+    if chain.active().is_starknet:
+        from . import admin_starknet
+        if not _P.use or not _P.login:
+            raise EngineError("login_required", "Log in to a session first.")
+        return admin_starknet.chain_details(_P.login)
     from . import admin
     if not _P.use or not _P.login:
         raise EngineError("login_required", "Log in to a session first.")
@@ -772,6 +794,8 @@ def _find_wallet(name: str) -> dict:
 def _cache_private_address(pid: str, key: bytes) -> None:
     """First login: derive and remember the wallet's public private-vault address, so the Private tab can show it
     without asking for the password again. Best effort (needs Node)."""
+    if not chain.has("private"):
+        return
     from policy_wallet import profiles, receive
     try:
         folder = profiles.folder(pid)
@@ -850,7 +874,9 @@ def _end_user_state() -> None:
 
 def _verify_session_onchain(w: dict) -> None:
     """Verify the wallet's session is valid both locally and on-chain before allowing session login."""
-    _ethereum_only("Session login")
+    if chain.active().is_starknet:
+        from . import starknet_views
+        return starknet_views.verify_session(w)
     from policy_wallet import config, profiles
     from policy_wallet.rpc import Rpc, RpcError
     from policy_wallet.signer_policy import PolicyFileError, SignerPolicy
@@ -907,7 +933,8 @@ def op_login(params: dict, event) -> dict:
         _invalidate()
     from . import auth, warmup
     auth.on_session_login()
-    warmup.start(w["id"], w.get("wallet"), w.get("session_address"))
+    if not chain.active().is_starknet:      # the keeper warms the Ethereum RPC Handler's reads of this wallet
+        warmup.start(w["id"], w.get("wallet"), w.get("session_address"))
     return op_status({}, event)
 
 
@@ -1055,7 +1082,8 @@ def op_overview(params: dict, event) -> dict:
     from . import admin, auth
     if not (auth._A.account or auth.role() == "admin"):
         raise EngineError("login_required", "Log in to your account first.")
-    _ethereum_only("The account overview")
+    if chain.active().is_starknet:
+        return _starknet_overview()
     _, _, _, rpc, signer_policy = admin._pw()
     wallets = _wallets()
     rows = [{"id": w["id"], "last": _last_payment(w["id"])} for w in wallets]
@@ -1084,6 +1112,24 @@ def op_overview(params: dict, event) -> dict:
                 row["error"] = "unreadable" if isinstance(got, (rpc.RpcError, EngineError, ValueError)) else type(got).__name__
     from . import disclosure
     return {"wallets": rows, "egress": disclosure.reads() if on_chain else None}   # who saw those reads
+
+
+def _starknet_overview() -> dict:
+    """pw.overview on Starknet: one row per wallet (starknet_views.summary), each read on its own."""
+    from policy_wallet.rpc import RpcError
+    from . import starknet_views
+    wallets = _wallets()
+    rows = []
+    for w in wallets:
+        row = {"id": w["id"], "last": _last_payment(w["id"])}
+        if w.get("wallet"):
+            try:
+                row.update(starknet_views.summary(w["id"], w["wallet"]))
+            except Exception as e:   # noqa: BLE001 - the RPC is down: this row says so, the names still show
+                row["error"] = "unreadable" if isinstance(e, (RpcError, EngineError, ValueError, OSError)) \
+                    else type(e).__name__
+        rows.append(row)
+    return {"wallets": rows, "egress": None}
 
 
 OPS = {

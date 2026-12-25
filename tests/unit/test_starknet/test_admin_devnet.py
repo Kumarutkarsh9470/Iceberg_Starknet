@@ -259,7 +259,91 @@ def test_what_starknet_does_not_have_is_refused_by_name(engine):
     out = call("admin.private.add", id=pid, name="x", pv1="pv1")
     assert out["error"] == {"code": "refused",
                             "message": "Private payments are not available on Starknet Sepolia in this version."}
-    assert "not available on Starknet Sepolia" in call("admin.chain.details", id=pid)["error"]["message"]
+    assert call("admin.adopt", id=pid)["error"]["message"].startswith("Importing a single-wallet setup is not available")
+    assert call("admin.chain.details", id=pid)["error"] == {
+        "code": "refused", "message": "This wallet has no account yet. Deploy one or enter its address first."}
     assert call("admin.create", label="v", password=PASSWORD, chain_id=11155111)["error"]["code"] == "refused"
     assert call("admin.rpc.set", url="http://127.0.0.1:1/rpc")["error"]["code"] == "rpc"
     assert call("admin.chain.begin", id=pid, action="pause", args={})["error"]["message"].startswith("Deploy this")
+
+
+def test_the_details_view_and_the_account_home_read_the_account(engine, tmp_path):
+    call = engine
+    pid, bob, done = _deployed_wallet(call, "Views")
+    wallet = done["recorded"]["wallet"]
+    d = call("admin.chain.details", id=pid)
+    assert d.get("error") is None and "wallet" in d, d
+    assert d["wallet"] == wallet and d["owner"] == d["owner_expected"] and d["code"]["matches_build"] is True
+    assert d["session"]["is_ours"] and not d["session"]["expired"] and not d["paused"] and d["delay"] == 0
+    assert (d["session"]["per_tx_eth"], d["session"]["daily_eth"], d["unit"]) == ("5", "12", "STRK")
+    assert d["allowlist"]["complete"] and d["allowlist"]["entries"] == [{"address": bob, "name": None}]
+    assert [t["symbol"] for t in d["tokens"]] == ["ETH"] and d["fees"]["per_tx"] == "0.5"
+    assert d["balance_eth"] == "20" and {"symbol": "STRK", "amount": "20"} in d["balances"]
+    assert "vault" not in d and "mandates" not in d and isinstance(d["block"], int) and d["rpc_host"]
+    # the deploy block was recorded at deployment; without it, the view finds the same block itself
+    block_file = tmp_path / "profiles" / pid / "deploy_block.json"
+    recorded = json.loads(block_file.read_text())["block"]
+    assert d["allowlist"]["from_block"] == recorded
+    block_file.unlink()
+    again = call("admin.chain.details", id=pid)
+    assert again["allowlist"]["from_block"] == recorded and again["allowlist"]["entries"] == d["allowlist"]["entries"]
+    rows = call("pw.overview")["wallets"]
+    row = next(r for r in rows if r["id"] == pid)
+    assert (row["balance_eth"], row["unit"], row["daily_eth"], row["paused"]) == ("20", "STRK", "12", False)
+
+
+def test_session_login_then_its_payments_are_read_from_the_chain(engine):
+    call = engine
+    pid, bob, done = _deployed_wallet(call, "Spend")
+    out = call("pw.login", name="Spend", password="wrong password!")
+    assert out["error"]["code"] in ("refused", "bad_password"), out
+    out = call("pw.login", name="Spend", password=PASSWORD)
+    assert "error" not in out, out
+    assert call("auth.status")["role"] == "session"
+    from starknet_wallet.rpc import StarknetRpc
+    from starknet_wallet.signer import StarknetSessionSigner
+    signer = StarknetSessionSigner(StarknetRpc(DEVNET))          # the active wallet's own folder (the login set it)
+    prepared = signer.prepare_send(bob, 2 * UNIT, "bob")
+    result = signer.approve_and_send(prepared.payload["pendingId"], digest(prepared), PASSWORD)
+    assert result.status == "sent" and result.extra.get("mined"), result
+    history = call("pw.payments.chain")
+    assert history.get("error") is None and "rows" in history, history
+    paid = [r for r in history["rows"] if r["status"] == "confirmed"]
+    assert len(paid) == 1 and paid[0]["to"] == bob and paid[0]["amount"] == "2 STRK" and paid[0]["source"] == "both"
+    assert paid[0]["fee"].endswith(" STRK") and float(paid[0]["fee"].split()[0]) > 0
+    assert paid[0]["tx"] == f"0x{int(result.tx_hash, 16):064x}" and history["complete"]
+    mine = call("pw.chain.details")
+    assert mine["wallet"] == done["recorded"]["wallet"] and mine["allowlist"]["entries"][0]["address"] == bob
+    from iceberg_engine import payments
+    payments._logout("test end")
+
+
+def test_the_details_view_reads_every_value_at_one_block(engine, monkeypatch):
+    """The panel says "every value below is from this one block": each read names that block."""
+    call = engine
+    pid, bob, done = _deployed_wallet(call, "Pinned")
+    from starknet_wallet.rpc import StarknetRpc
+    seen = []
+
+    def block_of(method, params):
+        if method == "starknet_call":
+            seen.append(json.dumps(params[1]))
+        elif method == "starknet_getClassHashAt":
+            seen.append(json.dumps(params[0]))
+        elif method == "starknet_getEvents":
+            seen.append(json.dumps(params[0]["to_block"]))
+    real_call, real_batch = StarknetRpc.call, StarknetRpc.batch
+
+    def spy_call(self, method, params):
+        block_of(method, params)
+        return real_call(self, method, params)
+
+    def spy_batch(self, calls):
+        for method, params in calls:
+            block_of(method, params)
+        return real_batch(self, calls)
+    monkeypatch.setattr(StarknetRpc, "call", spy_call)
+    monkeypatch.setattr(StarknetRpc, "batch", spy_batch)
+    d = call("admin.chain.details", id=pid)
+    assert d.get("error") is None and "wallet" in d, d
+    assert len(seen) > 10 and set(seen) == {json.dumps({"block_number": d["block"]})}
