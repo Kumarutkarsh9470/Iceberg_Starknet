@@ -245,6 +245,8 @@ def build(planner, connector, gmail_client=False, nft_image: bytes | None = None
     """Graph, config and signer for one PolicyWallet run. Replaces any open flow (its payment is cancelled).
     nft_image: the file attached for an NFT mint; the run's wallet carries it outside graph state.
     private: the user's private-mode toggle: the planner sees only private recipients and the private_send tool."""
+    if private and not chain.has("private"):    # before any RPC read, and an open flow stays open
+        raise EngineError("refused", f"Private payments are not available on {chain.active().name} in this version.")
     from agent import graph
     _, PolicyWalletAccount, _, RpcError, _, _ = _pw()
     signer = _signer()

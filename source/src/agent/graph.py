@@ -110,7 +110,8 @@ def build_graph(
     g.add_node("prompt_guard", timed("prompt_guard", make_prompt_guard_node(prompt_guard)))
     planner = planner or PLLM()
     if policy_wallet is not None and hasattr(planner, "for_wallet"):   # test doubles may not have it
-        planner = planner.for_wallet("policy_wallet")
+        from llm.planner import default_wallet_mode
+        planner = planner.for_wallet(default_wallet_mode())     # policy_wallet on Ethereum, starknet_wallet on Starknet
     current_rules = connector.current_rules if bridge_node.LLM_RULE_EDITS else tuple
     g.add_node("pllm_plan", timed("pllm_plan", make_pllm_node(planner, contact_names, current_rules)))
     g.add_node("verify_plan", timed("verify_plan", make_verify_node(planner, contacts, current_rules)))

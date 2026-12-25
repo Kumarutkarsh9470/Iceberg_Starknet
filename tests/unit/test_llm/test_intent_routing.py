@@ -30,7 +30,8 @@ import pytest
 
 from core import Segment, Source
 from llm.client import PLLMUnavailable
-from llm.planner import (ALWAYS_MODULES, INTENT_MODULES, KB_MODULES, PLLM, ROUTED_ONLY_MODULES, WALLET_MODES, intents_for, kb_module,
+from llm.planner import (ALWAYS_MODULES, INTENT_MODULES, KB_MODULES, PLLM, ROUTED_ONLY_MODULES, ROUTERS, WALLET_MODES,
+                         always_modules, intents_for, kb_module,
                          modules_for, parse_route, plan_json_schema, router_prompt, router_schema, system_prompt_for)
 
 REFUSE = '{"kind": "refuse", "reason": "x"}'
@@ -105,7 +106,7 @@ def test_every_intent_is_covered_and_resolves(mode):
     assert intents[-1] == "other" and set(intents) - {"other"} <= set(INTENT_MODULES)
     for intent in intents[:-1]:
         mods = modules_for(mode, (intent,))
-        assert mods[:2] == ALWAYS_MODULES and set(mods) <= set(KB_MODULES[mode] + ROUTED_ONLY_MODULES[mode])
+        assert mods[:2] == always_modules(mode) and set(mods) <= set(KB_MODULES[mode] + ROUTED_ONLY_MODULES[mode])
 
 
 def test_protocol_routes_to_the_aave_file():
@@ -113,7 +114,7 @@ def test_protocol_routes_to_the_aave_file():
     assert parse_route(_route("protocol"), PW) == ("protocol",)
     assert modules_for(PW, ("protocol",)) == (*ALWAYS_MODULES, "protocol.policy_wallet")
     assert "protocol.policy_wallet" not in KB_MODULES[PW]
-    for mode in WALLET_MODES:
+    for mode in ROUTERS:       # the modes with an intent router (starknet_wallet has no Aave and no router)
         assert "protocol" in router_schema(mode)["properties"]["intents"]["items"]["enum"]
 
 

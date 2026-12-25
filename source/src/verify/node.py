@@ -28,7 +28,8 @@ def make_verify_node(planner: PLLM, contacts: Mapping[str, Address],
                      current_rules: Callable[[], Sequence[dict]] = tuple,
                      repair_rounds: int = REPAIR_ROUNDS) -> Callable[[dict], dict]:
     names = tuple(sorted(contacts))
-    policy_wallet = getattr(planner, "wallet_mode", None) == "policy_wallet"
+    from llm.planner import WALLET_MODES
+    policy_wallet = getattr(planner, "wallet_mode", None) in WALLET_MODES    # a signer-backed wallet (either chain)
     follow_up = bool(getattr(planner, "questions", ()))   # the request includes answers to earlier questions
 
     def verify_plan_node(state: dict) -> dict:

@@ -31,17 +31,24 @@ FOLLOW_UP_TASK = ("ANSWERED FOLLOW-UP. Before this, you planned the request, the
 # Planner knowledge base: kb/core.md (output format, step ops, operands) plus one file per kind of request, each
 # with its API (`call` tools), rules and examples. A wallet mode lists the files its prompt is built from, in order.
 KB_DIR = Path(__file__).with_name("kb")
-WALLET_MODES = ("policy_wallet",)
+WALLET_MODES = ("policy_wallet", "starknet_wallet")
 DEFAULT_WALLET_MODE = "policy_wallet"
+MODE_CHAINS = {"policy_wallet": "ethereum-sepolia", "starknet_wallet": "starknet-sepolia"}   # core.chain key per mode
 KB_MODULES = {   # token and swap sections come before ETH payments: the small model leans toward the first match
     "policy_wallet": ("core", "tokens.policy_wallet", "swaps.policy_wallet", "eth_send",
                       "balance_history", "email", "spending_rules"),
+    # IcebergAccount on Starknet: STRK payments, the ETH token, balances, email; its own core (STRK units)
+    "starknet_wallet": ("core.starknet_wallet", "tokens.starknet_wallet", "native_send.starknet_wallet",
+                        "balance_history.starknet_wallet", "email", "spending_rules"),
 }
 ROUTED_ONLY_MODULES = {   # loaded only when the router names their intent: not in the "other" fallback, which is
     # already at the context budget. A misrouted request then lacks the tool and is refused.
     "policy_wallet": ("nft.policy_wallet", "private.policy_wallet", "fees.policy_wallet", "protocol.policy_wallet",
                       "contacts.policy_wallet", "wrap.policy_wallet"),
+    "starknet_wallet": ("fees.starknet_wallet",),     # loaded for a fee question (PLLM.route's fee hint)
 }
+ROUTERS = {"policy_wallet": "router"}   # mode -> intent router file. Without one (starknet_wallet: a knowledge base
+                                        # small enough to send whole) the planner gets the full prompt.
 # Private mode (the UI's "private" toggle, a click by the user, never a model choice): no router, only these files and
 # the one tool they document. `private_send` is in no other prompt or schema.
 PRIVATE_MODULES = ("core", "private.policy_wallet", "spending_rules")
@@ -79,14 +86,23 @@ MODULE_TOOLS = {     # the `call` tools each kb file documents (tests check its 
     "wrap.policy_wallet": ("prepare_wrap_eth", "prepare_unwrap_weth"),
     "protocol.policy_wallet": ("get_lending_position", "prepare_supply", "prepare_withdraw", "prepare_borrow",
                                "prepare_repay"),
+    "core.starknet_wallet": (),
+    "tokens.starknet_wallet": ("get_token_balance", "prepare_send_token"),
+    "native_send.starknet_wallet": ("send_transaction",),
+    "balance_history.starknet_wallet": ("get_balance", "get_transaction_history"),
+    "fees.starknet_wallet": ("estimate_transfer_fee", "estimate_token_transfer_fee"),
 }
 KB_HASHES = {   # Keccak-256 of each kb/<name>.md (CRLF -> LF); after editing one, re-pin with `python src/llm/pin_kb.py`
     "balance_history": "66b59aa44ee9b68169d72c3b5a4af6051072c24ef18a857055285c777c99a886",
+    "balance_history.starknet_wallet": "aa638fe8368de87d579d2568abfa6c5fceb8f85f5c9bfba1daa3bddf84639301",
     "contacts.policy_wallet": "cee53b01c4ca0972c627bfa984e4a4a7c79dcc4791d0a647c2760c678f3c8286",
     "core": "90a178bd79fa18d6cdb674e0a07274b5f746c58641f4811666a67551e298f16e",
+    "core.starknet_wallet": "1423ca4bb91e231844176eb2cffe5c8860647a0a7e5aefe3d61814aab3cc0942",
     "email": "4de05acfa5731edde744b2fcfd33d4306985fe1a3c6d7122269adc1864aaaf8e",
     "eth_send": "527b25b9ad79d8fa00dedbb366f9ebd4ab1e94041bcf434a7bd45ac81ab992c1",
     "fees.policy_wallet": "92ad7c556ced58eaa8411fcc7a435075eb5016e411a655a53a78cd6930ef85fc",
+    "fees.starknet_wallet": "c505df9f947133979ae39d299434282a7237884f95b0aabaf29cff0b9d04ad8c",
+    "native_send.starknet_wallet": "edd729db18b602bcc93bd46b59990169788f0cc2b0ac0173381ad2da333497c1",
     "nft.policy_wallet": "eed1a8d75919808a62124d8f86b76b3f9d3b8151f478a8360d7288af8e59719d",
     "private.policy_wallet": "86e44339cb4dde83d4a43f3243083dd3dfc4c96687253a489a2a9c1c8eae9f91",
     "protocol.policy_wallet": "f25a02717a60b8a282d8096c3fbad9c04470cd16abc22082d0ac4ab472599112",
@@ -94,6 +110,7 @@ KB_HASHES = {   # Keccak-256 of each kb/<name>.md (CRLF -> LF); after editing on
     "spending_rules": "6694885a978c3b4489a1e2730781daa18f312417edd56d1a23a323c81ed871c1",
     "swaps.policy_wallet": "16823b31c0af0a03e8392cb852dcc3ca53551f833c2fac515b3eee5132463c45",
     "tokens.policy_wallet": "253b542d3e216046a1d7f6bccc7dc3b4e9a5279a01b6e3545440205ad35968c7",
+    "tokens.starknet_wallet": "6911637e57b6b9cee1798fd9941d009639b4a30f502700d684c05a5263899250",
     "wrap.policy_wallet": "1b33a00d26702883198672ab66c5f0d60ed0fd44f43ad5b930701f1a332703c5",
 }
 
@@ -122,11 +139,11 @@ from typing import Any, Literal
 
 from Crypto.Hash import keccak
 
-from core import Segment, Source
+from core import Segment, Source, chain
 from core.amount_tokens import address_tokens, amount_tokens, is_whole, tokenize
 from core.tool_specs import ASSET_TOOL_ARGS, LENDING_ACTIONS, OPTIONAL_ASSET_ARGS
 from access_layer import strict_loads
-from .direct_plans import asset_request_problem, direct_plan, reviewed_transfer_plan
+from .direct_plans import asset_request_problem, direct_plan, reviewed_transfer_plan, unavailable_request
 from security import Severity
 from .client import PLANNER_NUM_CTX, ChatFn, PLLMUnavailable, ollama_chat
 
@@ -154,6 +171,27 @@ def kb_module(name: str) -> str:
 def _verify_prompt_hash() -> None:
     for name in KB_HASHES:
         kb_module(name)
+
+
+def default_wallet_mode() -> str:
+    """The wallet mode of the active chain (core.chain): policy_wallet on Ethereum, starknet_wallet on Starknet."""
+    key = chain.active().key
+    return next(mode for mode, chain_key in MODE_CHAINS.items() if chain_key == key)
+
+
+def follow_up_task() -> str:
+    """FOLLOW_UP_TASK in the active chain's native asset (unchanged on Ethereum)."""
+    native, a_native = chain.active().native_symbol, chain.a_native()
+    return (FOLLOW_UP_TASK.replace("'just 0.5 eth'", f"'just 0.5 {native.lower()}'")
+            .replace("amount of ETH", f"amount of {native}")
+            .replace("An ETH payment is a", f"{a_native[0].upper()}{a_native[1:]} payment is a"))
+
+
+def repeated_question() -> str:
+    """REPEATED_QUESTION with an example the active chain can do (a swap on Ethereum, a payment where it has none)."""
+    if chain.has("swap"):
+        return REPEATED_QUESTION
+    return REPEATED_QUESTION.replace("'swap 0.01 ETH for USDC'", f"'send 1 {chain.active().native_symbol} to bob'")
 
 
 def system_prompt_for(mode: str = DEFAULT_WALLET_MODE) -> str:
@@ -187,13 +225,19 @@ def modules_for(mode: str, intents: Sequence[str]) -> tuple[str, ...]:
     # Load the balance tool only when the router also identifies a balance request.
     active = (i for i in intents if not (i == "eth_payment" and "fee_quote" in intents))
     wanted = {_resolve(m, mode) for i in active for m in INTENT_MODULES[i]}
-    return ALWAYS_MODULES + tuple(m for m in _routable(mode) if m in wanted and m not in ALWAYS_MODULES)
+    always = always_modules(mode)
+    return always + tuple(m for m in _routable(mode) if m in wanted and m not in always)
 
 
-def router_prompt() -> str:
+def always_modules(mode: str) -> tuple[str, ...]:
+    """ALWAYS_MODULES as the mode's files: core -> core.starknet_wallet in that mode."""
+    return tuple(_resolve(m, mode) for m in ALWAYS_MODULES)
+
+
+def router_prompt(mode: str = DEFAULT_WALLET_MODE) -> str:
     """router.md alone. Measured on qwen3.5:4b: prefixing core + spending_rules (to share the planner's cached
     prefix) dropped intent accuracy 15/15 -> 13/15 and slowed the router call 1.4 s -> 2.9 s."""
-    return kb_module("router")
+    return kb_module(ROUTERS[mode])
 
 
 def router_schema(mode: str) -> dict:
@@ -257,7 +301,7 @@ def follow_up_input(message: str, questions: Sequence[tuple[int, str]], previous
     turns += [{"turn": len(turns) + n, "you_asked": asked[s["segment"]], "segment": s["segment"], "user_answered": s["text"]}
               for n, s in enumerate((s for s in payload["user_segments"] if s["segment"] in asked), 1)]
     # first in the input: a small model that reads the request before the conversation plans turn 1 alone
-    follow_up = {"task": FOLLOW_UP_TASK, "turns": turns}
+    follow_up = {"task": follow_up_task(), "turns": turns}
     if previous_plan:   # the plan before the question: the answer changes one value of it, not the whole request
         follow_up["previous_plan"] = previous_plan
     return json.dumps({"follow_up": follow_up, **payload}, ensure_ascii=False)
@@ -265,13 +309,14 @@ def follow_up_input(message: str, questions: Sequence[tuple[int, str]], previous
 
 class PLLM:
     def __init__(self, chat: ChatFn = ollama_chat, allow_policy_edit: bool = False, *,
-                 reviewed_transfer: str | None = None, wallet_mode: str = DEFAULT_WALLET_MODE,
+                 reviewed_transfer: str | None = None, wallet_mode: str | None = None,
                  route_chat: ChatFn | None | bool = True, private_names: Sequence[str] | None = None,
                  questions: Sequence[tuple[int, str]] = (), previous_plan: dict | None = None):
         """allow_policy_edit: let the model emit `policy_edit` (old LLM_RULE_EDITS path). Default False:
         rules are changed only with the UI buttons, so the model's schema has no way to express an edit
         and the prompt tells it to refuse and point to the Rules panel.
-        wallet_mode: which wallet runs the plan; only "policy_wallet" (the PolicyWallet contract) exists.
+        wallet_mode: which wallet runs the plan: "policy_wallet" (the PolicyWallet contract on Ethereum) or
+        "starknet_wallet" (the IcebergAccount on Starknet). None: the active chain's (default_wallet_mode).
         route_chat: the model call that classifies intents first (ROUTE_INTENTS). True: the same model, but only
         when `chat` is the real one (tests that inject `chat` keep one call per attempt); None/False: no routing.
         private_names: private mode (PolicyWallet only): the planner sees these private recipient names, only the
@@ -281,9 +326,10 @@ class PLLM:
         previous_plan: the plan made before the last question (blocked by the checker): the answer edits it."""
         self.questions = tuple(questions)
         self.previous_plan = previous_plan if self.questions else None
+        wallet_mode = wallet_mode or default_wallet_mode()
         if route_chat is True:
             route_chat = ollama_chat if (chat is ollama_chat and ROUTE_INTENTS) else None
-        self.route_chat = route_chat or None
+        self.route_chat = (route_chat or None) if wallet_mode in ROUTERS else None   # no router: the full prompt
         self.reviewed_transfer = reviewed_transfer
         self.chat = chat
         self.allow_policy_edit = allow_policy_edit
@@ -321,7 +367,7 @@ class PLLM:
                 system, schema = self.routed_prompt(("fee_quote",))
                 return ("fee_quote",), system, schema, None
             return (), self.system_prompt, self.schema, None
-        system, schema = router_prompt(), router_schema(self.wallet_mode)
+        system, schema = router_prompt(self.wallet_mode), router_schema(self.wallet_mode)
         trace = {"system": system, "schema": schema, "output": None, "error": None}
         started = time.perf_counter()
         try:
@@ -341,7 +387,7 @@ class PLLM:
         if modules == KB_MODULES[self.wallet_mode]:
             return self.system_prompt, self.schema
         tools = frozenset(t for m in modules for t in MODULE_TOOLS[m])
-        if "fees.policy_wallet" in modules:
+        if any(m.split(".")[0] == "fees" for m in modules):   # its examples pay with send_transaction
             tools |= {"send_transaction"}
         system = "\n\n".join(kb_module(name).strip() for name in modules) + "\n"
         return system, plan_json_schema(self.allow_policy_edit, self.wallet_mode, tools=tools)
@@ -356,6 +402,10 @@ class PLLM:
         message = build_input(segments, contacts, current_rules)
         if self.questions:
             message = follow_up_input(message, self.questions, self.previous_plan)
+        if self.private_names is None and (unavailable := unavailable_request(segments)):
+            # e.g. "privately send 1 strk to bob" where the chain has no private payments: refused here, never
+            # handed to the model, which could plan it as a public send.
+            return PlanResult("refuse", None, unavailable, 0, input=message, system=self.system_prompt)
         if feedback:
             message += ("\n\nA checker rejected your previous plan for this request:\n" + feedback[:MAX_FEEDBACK_CHARS]
                         + "\nReply with a corrected plan, or clarify if the request is unclear.")
@@ -418,7 +468,7 @@ class PLLM:
                              "Use that answer; clarify only something that is still missing")
                     continue
                 if again is not None:     # asked twice already: end the conversation instead of looping
-                    return result("refuse", None, REPEATED_QUESTION, attempt)
+                    return result("refuse", None, repeated_question(), attempt)
                 return result("clarify", None, out["question"], attempt,
                               ask={"asks_for": out["asks_for"], "suggests": out["suggests"]})
             if out["kind"] == "refuse":
@@ -766,7 +816,7 @@ from executor.ops import MAX_FRACTION_DEN, MAX_QUESTION_CHARS, OPTIONAL_FIELDS
 from signing.edit_schema import CHANGE_SCHEMAS, MAX_CHANGES
 
 MAX_PLAN_STEPS = _EXEC_MAX_STEPS   # schema maxItems; same limit the executor enforces
-UNITS = ("ETH", "gwei", "wei")     # must match wallet_types.UNIT_DECIMALS
+UNITS = ("ETH", "gwei", "wei")     # Ethereum's units; a mode's schema takes its chain's units (step_schemas)
 ARITH_FNS = ("add", "sub", "mul", "floordiv")
 COMPARE_FNS = ("gt", "ge", "lt", "le", "eq", "ne")
 EXTRACT_FIELDS = ("address", "amount", "payment_details")   # must match executor.ops.EXTRACT_FIELDS
@@ -786,9 +836,10 @@ REF = _obj({"ref": ID})
 WHEN = {"anyOf": [REF, _obj({"not": ID})]}   # {"not": c}: the step runs when compare c is false ("otherwise")
 # The model writes only the text (+ "nth" for a repeat); fix_spans finds start/end in code (exact match, whole
 # tokens only). LLMs miscount character offsets; copying text is what they do reliably.
+SPAN_TEXT = {"type": "string", "maxLength": MAX_SPAN_CHARS}   # one object, shared: a mode may lengthen it (span_chars)
 SPAN = _obj({"span": _obj({
     "segment": {"type": "integer"},
-    "text": {"type": "string", "maxLength": MAX_SPAN_CHARS},
+    "text": SPAN_TEXT,
     "nth": {"type": "integer", "minimum": 1, "maximum": MAX_SPAN_NTH},
 }, required=["segment", "text"])})
 SELF = _obj({"self": {"const": True}})
@@ -868,7 +919,8 @@ CONTACT_PLANNER_ARGS: dict[str, dict] = {"save_contact": {"name": SPAN, "address
 
 def tool_args(wallet_mode: str = DEFAULT_WALLET_MODE) -> dict[str, dict]:
     """TOOL_ARGS with the PolicyWallet's limits: token payments go to a contact or address (not the wallet
-    itself), and slippage is capped at the signer's limit."""
+    itself), and slippage is capped at the signer's limit. Only the tools the mode's knowledge base documents: on
+    Starknet no swap, wrap, lending, NFT, private or contact-book tool."""
     from policy_wallet.assets import MAX_SLIPPAGE_BPS as PW_MAX_SLIPPAGE_BPS
     if wallet_mode not in WALLET_MODES:
         raise ValueError(f"wallet mode must be one of {WALLET_MODES}, got {wallet_mode!r}")
@@ -877,15 +929,17 @@ def tool_args(wallet_mode: str = DEFAULT_WALLET_MODE) -> dict[str, dict]:
     out["prepare_swap"] = {**TOOL_ARGS["prepare_swap"], "max_slippage_bps": _bps(PW_MAX_SLIPPAGE_BPS)}
     out.update(PRIVATE_TOOL_ARGS)
     out.update(CONTACT_PLANNER_ARGS)
-    return out
+    documented = {t for m in KB_MODULES[wallet_mode] + ROUTED_ONLY_MODULES[wallet_mode] for t in MODULE_TOOLS[m]}
+    return {fn: args for fn, args in out.items() if fn in documented}
 
 
 def step_schemas(wallet_mode: str = DEFAULT_WALLET_MODE, tools: frozenset[str] | None = None) -> list[dict]:
     """tools: only these `call` tools (None: every tool of the mode's full knowledge base, i.e. not the tools of
-    ROUTED_ONLY_MODULES)."""
+    ROUTED_ONLY_MODULES). An `amount` step's unit is one of the units of the mode's chain (core.chain)."""
     if tools is None:
         routed = {t for m in ROUTED_ONLY_MODULES[wallet_mode] for t in MODULE_TOOLS[m]}
         tools = frozenset(fn for fn in tool_args(wallet_mode) if fn not in routed)
+    units = list(chain.CHAINS[MODE_CHAINS[wallet_mode]].units)      # Ethereum: ETH, gwei, wei; Starknet: STRK, fri
     steps = []
     for op, fields in STEP_FIELDS.items():
         if op == "extract":
@@ -895,7 +949,7 @@ def step_schemas(wallet_mode: str = DEFAULT_WALLET_MODE, tools: frozenset[str] |
             props_ref = {"id": ID, "op": {"const": "extract"}, "ref": fields["ref"], **base, "when": WHEN}
             steps.append(_obj(props_ref, required=["id", "op", "ref", "field", "question"]))
         else:
-            steps.append(_step(op, fields))
+            steps.append(_step(op, {**fields, "unit": {"enum": units}} if op == "amount" else fields))
     for fn, args in tool_args(wallet_mode).items():
         if tools is not None and fn not in tools:
             continue
@@ -907,7 +961,9 @@ def step_schemas(wallet_mode: str = DEFAULT_WALLET_MODE, tools: frozenset[str] |
 
 def plan_json_schema(allow_policy_edit: bool = False, wallet_mode: str = DEFAULT_WALLET_MODE,
                      tools: frozenset[str] | None = None) -> dict:
-    """tools: a routed request admits only its kb files' tools (None: everything the mode's full prompt has)."""
+    """tools: a routed request admits only its kb files' tools (None: everything the mode's full prompt has).
+    A span or a suggested value holds a whole address of the mode's chain (66 characters on Starknet)."""
+    suggest = max(MAX_SUGGEST_CHARS, _address_chars(wallet_mode))
     plan = _obj({
         "kind": {"const": "plan"},
         "intent": FRAME,
@@ -922,13 +978,36 @@ def plan_json_schema(allow_policy_edit: bool = False, wallet_mode: str = DEFAULT
         "kind": {"const": "clarify"}, "question": REPLY_TEXT,
         "asks_for": {"type": "array", "items": {"enum": list(CLARIFY_FIELDS)}, "minItems": 1, "maxItems": len(CLARIFY_FIELDS)},
         "suggests": {"type": "object", "additionalProperties": False, "required": [],   # every key optional
-                     "properties": {f: {"type": "string", "maxLength": MAX_SUGGEST_CHARS} for f in SUGGEST_FIELDS}},
+                     "properties": {f: {"type": "string", "maxLength": suggest} for f in SUGGEST_FIELDS}},
     }, required=["kind", "question", "asks_for"])
     refuse = _obj({"kind": {"const": "refuse"}, "reason": REPLY_TEXT})
     variants = [plan, clarify, refuse]
     if allow_policy_edit:
         variants.append(policy_edit)
-    return _any(*variants)
+    schema = _any(*variants)
+    spans = span_chars(wallet_mode)
+    return schema if spans == MAX_SPAN_CHARS else _with_span_chars(schema, spans)
+
+
+def _address_chars(wallet_mode: str) -> int:
+    """A whole address of the mode's chain as typed: 0x + 40 hex digits on Ethereum, up to 0x + 64 on Starknet."""
+    return 2 + chain.CHAINS[MODE_CHAINS[wallet_mode]].max_text_digits
+
+
+def span_chars(wallet_mode: str = DEFAULT_WALLET_MODE) -> int:
+    """The longest span text in a mode's plans: MAX_SPAN_CHARS, or a whole address of its chain when that is longer."""
+    return max(MAX_SPAN_CHARS, _address_chars(wallet_mode))
+
+
+def _with_span_chars(node, limit: int):
+    """A copy of the schema in which each span text (the shared SPAN_TEXT object) has maxLength `limit`."""
+    if node is SPAN_TEXT:
+        return {**SPAN_TEXT, "maxLength": limit}
+    if isinstance(node, dict):
+        return {k: _with_span_chars(v, limit) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_with_span_chars(v, limit) for v in node]
+    return node
 
 
 # Graph node: pllm_plan. Runs the planner on the sanitized segments (never the spotlighted LLM

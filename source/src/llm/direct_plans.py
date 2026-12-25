@@ -10,7 +10,7 @@ call. Anything else goes to the P-LLM. Plans are still checked by the executor a
 import re
 from collections.abc import Sequence
 
-from core import MAX_WHOLE_DIGITS, Segment, Source
+from core import MAX_WHOLE_DIGITS, Segment, Source, chain
 
 
 def max_slippage_bps() -> int:
@@ -19,37 +19,81 @@ def max_slippage_bps() -> int:
     return MAX_SLIPPAGE_BPS
 
 _NUMBER = r"(?P<amount>[0-9]+(?:\.[0-9]+)?)"
-_TOKEN = r"(?P<asset>usdc|weth)"
-_BALANCE_ASSET = r"\b(?:usdc|weth|eth)\b"
-_BALANCE_ITEM = rf"(?:my\s+)?{_BALANCE_ASSET}(?:\s+balances?)?"
-_BALANCE_REQUEST = re.compile(
+
+
+def send_tokens(spec: chain.ChainSpec | None = None) -> tuple[str, ...]:
+    """Lowercase symbols of the tokens prepare_send_token sends on the chain's wallet: the native asset is not one.
+    Ethereum (the PolicyWallet's registry): usdc, weth; Starknet (the IcebergAccount's pinned tokens): eth."""
+    spec = spec or chain.active()
+    if spec.is_starknet:
+        from starknet_wallet import tokens
+        native = tokens.native(spec.key)
+        return tuple(t.symbol.lower() for t in tokens.TOKENS[spec.key].values() if t != native)
+    from policy_wallet import assets
+    registry = assets.for_chain(spec.cedar_chain_id)
+    return () if registry is None else tuple(symbol.lower() for symbol in registry.tokens)
+
+
+def _alternation(words) -> str:
+    """words as a regex alternation; a pattern that never matches when there are none."""
+    return "|".join(words) or "(?!)"
+
+
+def _address(spec: chain.ChainSpec, digits: str = "0-9a-f") -> str:
+    """An address typed in a request: 0x + 40 hex digits on Ethereum, 0x + 50 to 64 on Starknet."""
+    lo, hi = spec.min_text_digits, spec.max_text_digits
+    return f"0x[{digits}]{{{lo}}}" if lo == hi else f"0x[{digits}]{{{lo},{hi}}}"
+
+
+def _networks(spec: chain.ChainSpec) -> str:
+    """The chain's own names in a request ("on sepolia")."""
+    return "|".join(re.escape(n).replace(r"\ ", r"\s+") for n in spec.text_names)
+
+
+def _balance_item(spec: chain.ChainSpec) -> str:
+    assets = _alternation((*send_tokens(spec), spec.native_symbol.lower()))     # Ethereum: usdc|weth|eth
+    return rf"(?:my\s+)?\b(?:{assets})\b(?:\s+balances?)?"
+
+
+_BALANCE_REQUEST = chain.spec_pattern(lambda s: (
     r"(?:please\s+)?(?:(?:what(?:['’]?s|\s+(?:is|are))|show(?:\s+me)?|check|get)\s+)?"
-    rf"(?P<items>{_BALANCE_ITEM}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_BALANCE_ITEM})*)"
-    r"(?:\s+on\s+sepolia)?[?.!]?", re.IGNORECASE,
-)
-_RULES = (
-    ("prepare_send_token", rf"send {_NUMBER} {_TOKEN} to (?P<to>0x[0-9a-f]{{40}}|[a-z][a-z0-9_-]*"
-                           rf"(?: [a-z][a-z0-9_-]*){{0,{MAX_CONTACT_WORDS - 1}}})"),
-    ("prepare_wrap_eth", rf"wrap {_NUMBER} eth(?: into weth)?"),
-    ("prepare_unwrap_weth", rf"unwrap {_NUMBER} weth(?: into eth)?"),
-    ("swap", rf"(?P<mode>quote (?:a )?swap|swap) "
-             rf"{_NUMBER} (?P<asset_in>usdc|weth|eth) (?:for|to|into) (?P<asset_out>usdc|weth|eth)"
-             r"(?: with (?P<slippage>[0-9]{1,3}) bps slippage)?"),
-)
+    rf"(?P<items>{_balance_item(s)}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+){_balance_item(s)})*)"
+    rf"(?:\s+on\s+(?:{_networks(s)}))?[?.!]?"), re.IGNORECASE)
+
+
+def _rules(spec: chain.ChainSpec) -> tuple:
+    tokens = _alternation(send_tokens(spec))
+    # Where the chain has no swaps, a swap between any assets it names still becomes a swap plan, which the
+    # wallet refuses (its capabilities): never left to the model to reread as something else.
+    swap_assets = ("usdc|weth|eth" if "swap" in spec.capabilities
+                   else _alternation(re.escape(w) for w in sorted(spec.whole_asset_words, key=len, reverse=True)))
+    return (
+        ("prepare_send_token", rf"send {_NUMBER} (?P<asset>{tokens}) to (?P<to>{_address(spec)}|[a-z][a-z0-9_-]*"
+                               rf"(?: [a-z][a-z0-9_-]*){{0,{MAX_CONTACT_WORDS - 1}}})"),
+        ("prepare_wrap_eth", rf"wrap {_NUMBER} eth(?: into weth)?"),
+        ("prepare_unwrap_weth", rf"unwrap {_NUMBER} weth(?: into eth)?"),
+        ("swap", rf"(?P<mode>quote (?:a )?swap|swap) "
+                 rf"{_NUMBER} (?P<asset_in>{swap_assets}) (?:for|to|into) (?P<asset_out>{swap_assets})"
+                 r"(?: with (?P<slippage>[0-9]{1,3}) bps slippage)?"),
+    )
+
+
+_RULES = chain.spec_seq(_rules)
 
 
 def _balance_steps(source: str, segment: int, offset: int) -> list[dict]:
     request = _BALANCE_REQUEST.fullmatch(source)
     if request is None or not re.search(r"\bbalances?\b", request["items"], re.IGNORECASE):
         return []
+    tokens, native = send_tokens(), chain.active().native_symbol.lower()
     items = {}
-    for match in re.finditer(_BALANCE_ASSET, request["items"], re.IGNORECASE):
+    for match in re.finditer(rf"\b(?:{_alternation((*tokens, native))})\b", request["items"], re.IGNORECASE):
         items.setdefault(match[0].lower(), match)
-    if not (items.keys() & {"usdc", "weth"}):
-        return []  # Standalone ETH requests retain the existing balance workflow.
+    if not (items.keys() & set(tokens)):
+        return []  # Standalone native-asset requests (ETH; STRK) retain the existing balance workflow.
     steps = []
     for asset, match in items.items():
-        if asset == "eth":
+        if asset == native:
             fn, args = "get_balance", {"address": {"self": True}}
         else:
             start = offset + request.start("items") + match.start()
@@ -141,14 +185,13 @@ def asset_plan(segments: Sequence[Segment]) -> dict | None:
     return None
 
 
-_HISTORY_REQUEST = re.compile(
+_HISTORY_REQUEST = chain.spec_pattern(lambda s: (
     r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?"
     r"(?:(?P<verb>show(?: me)?|get(?: me)?|find|fetch|list|retrieve|check|display|give me|what(?:['’]s| is| was))\s+)?"
-    r"(?P<object>(?:my\s+)?(?:last\s+|latest\s+|recent\s+|past\s+)?(?:sepolia\s+)?"
+    rf"(?P<object>(?:my\s+)?(?:last\s+|latest\s+|recent\s+|past\s+)?(?:(?:{_networks(s)})\s+)?"
     r"(?:transaction history|transactions?|transfers?|wallet activity))"
-    r"(?:\s+(?:for|of)\s+(?:my (?:wallet|account)|(?P<address>0x[0-9a-f]{40})))?"
-    r"(?:\s+on\s+sepolia)?[?.!]*", re.IGNORECASE | re.ASCII,
-)
+    rf"(?:\s+(?:for|of)\s+(?:my (?:wallet|account)|(?P<address>{_address(s)})))?"
+    rf"(?:\s+on\s+(?:{_networks(s)}))?[?.!]*"), re.IGNORECASE | re.ASCII)
 
 
 def history_plan(segments: Sequence[Segment]) -> dict | None:
@@ -250,6 +293,19 @@ def _pick_attachment(text: str, indexes: list[int]) -> int | None:
     return indexes[k] if -len(indexes) <= k < len(indexes) else None
 
 
+def unavailable_request(segments: Sequence[Segment]) -> str | None:
+    """Why the user's own words ask for something this chain does not offer, or None: a privacy word
+    ("privately send 1 strk to bob") where the chain has no private payments. Such a request is refused before
+    planning, so it can never come back as a public send."""
+    from policy_wallet.plans import PRIVACY_WORDS
+    if chain.has("private"):
+        return None
+    words = rf"\b(?:{'|'.join(PRIVACY_WORDS)})\b"
+    if any(s.source is Source.USER and re.search(words, s.text, re.IGNORECASE) for s in segments):
+        return f"Nothing was done: private payments are not available on {chain.active().name} in this version."
+    return None
+
+
 def direct_plan(segments: Sequence[Segment]) -> dict | None:
     """A code-built plan for a standalone wallet request, or None to ask the model.
     PolicyWallet requests ("privately send ...", "freeze my wallet") are matched first: a request for privacy
@@ -267,10 +323,15 @@ def reviewed_transfer_plan(segments: Sequence[Segment], reviewed: str) -> dict:
         return token_plan
     if problem := asset_request_problem(segments):
         raise ValueError(problem)
-    match = re.fullmatch(r"send (?P<amount>[0-9]+(?:\.[0-9]+)? ETH) to (?P<recipient>0x[0-9a-fA-F]{40}|[A-Za-z][A-Za-z0-9 _-]{0,63})", reviewed)
+    native = chain.active().native_symbol
+    match = re.fullmatch(rf"send (?P<amount>[0-9]+(?:\.[0-9]+)? {native}) to "
+                         rf"(?P<recipient>{_address(chain.active(), '0-9a-fA-F')}|[A-Za-z][A-Za-z0-9 _-]{{0,63}})",
+                         reviewed)
     if match is None:
-        raise ValueError("Nothing was sent: the draft must be an ETH, USDC or WETH transfer.")
-    if problem := amount_problem(match["amount"][:-4]):
+        assets = [native, *(t.upper() for t in send_tokens())]   # "an ETH, USDC or WETH transfer"; "a STRK or ETH ..."
+        listed = ", ".join(assets[:-1]) + " or " + assets[-1]
+        raise ValueError(f"Nothing was sent: the draft must be {chain.a_native().split()[0]} {listed} transfer.")
+    if problem := amount_problem(match["amount"][: -(len(native) + 1)]):
         raise ValueError(problem)
 
     def span(field):
@@ -280,7 +341,7 @@ def reviewed_transfer_plan(segments: Sequence[Segment], reviewed: str) -> dict:
     direct = match["recipient"].lower().startswith("0x")
     return {"kind": "plan", "steps": [
         {"id": "recipient", "op": "address" if direct else "contact", "value" if direct else "name": span("recipient")},
-        {"id": "amount", "op": "amount", "value": span("amount"), "unit": "ETH"},
+        {"id": "amount", "op": "amount", "value": span("amount"), "unit": native},
         {"id": "transfer", "op": "call", "fn": "send_transaction",
          "args": {"to": {"ref": "recipient"}, "amount": {"ref": "amount"}}},
     ]}

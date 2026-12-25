@@ -46,8 +46,8 @@ def test_every_kb_file_is_pinned_and_used():
     assert files - {"router"} == {m for d in (KB_MODULES, ROUTED_ONLY_MODULES) for mods in d.values() for m in mods}
     for name in files:
         assert kb_hash((KB_DIR / f"{name}.md").read_bytes()) == KB_HASHES[name], name
-    for modules in KB_MODULES.values():
-        assert modules[0] == "core"
+    for mode, modules in KB_MODULES.items():
+        assert modules[0] in ("core", f"core.{mode}")
 
 
 @pytest.mark.parametrize("mode", WALLET_MODES)
@@ -62,8 +62,8 @@ def test_each_tool_the_schema_admits_is_documented_once_with_its_args(mode):
     assert all(len(where) == 1 for where in documented.values()), documented
 
 
-def test_policy_wallet_is_the_only_mode():
-    assert WALLET_MODES == ("policy_wallet",)
+def test_the_wallet_modes():
+    assert WALLET_MODES == ("policy_wallet", "starknet_wallet")    # PolicyWallet on Ethereum, IcebergAccount on Starknet
     with pytest.raises(ValueError, match="wallet mode"):
         system_prompt_for("metamask")
 
