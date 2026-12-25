@@ -152,7 +152,7 @@ class CedarConnector:
         """Owner-facing reason for a denial. Diagnostics stay in verdict.reasons / verdict.errors."""
         return verdict.explanation or NO_RULE_TEXT
 
-    def send_eth(
+    def send_native(
         self,
         to: Address,
         amount: Wei,
@@ -177,8 +177,9 @@ class CedarConnector:
         return res.tx_hash or f"APPROVED:{res.tx.digest()[:16]}"
 
     def prepare_transfer(self, segments, plan, sends, extractions, wallet, step=None, token=None):
-        """token: {"symbol", "units", "amount", "contract"} for an ERC-20 send (sends then holds base units as Wei).
-        Cedar's ETH limits do not apply to it: the USDC limits are checked where the token action is prepared."""
+        """token: {"symbol", "units", "amount", "contract"} for a token send (sends then holds base units as Wei).
+        Cedar's amount limits are the native asset's and do not apply to it: its amount is capped on-chain by the
+        account's per-token limits; Cedar's recipient rules are checked where the token action is prepared."""
         from access_layer import refused, validate_transfer
         chain_id = self.security_module.engine.chain_id
         wallet_chain = getattr(wallet, "chain_id", None)

@@ -1,14 +1,18 @@
 # TUNABLE PARAMETERS
-MAX_SESSION_DAYS = 365            # longest session the admin panel sets on the account (as on Ethereum)
+MAX_SESSION_DAYS = 365            # longest session the admin panel sets on the account
 MAX_FUND_STRK = "500"             # largest STRK top-up the panel builds (guards against a mistyped amount)
 DEFAULT_FEE_PER_TX = "1"          # STRK the account may pay in network fees per session transaction. The signer bounds
                                   # a transaction's fee at 1.5x the estimated amounts at 2x the estimated prices
                                   # (starknet_wallet/tx.py); a devnet transfer's bound is far below 0.1 STRK
 DEFAULT_FEE_DAILY = "10"          # ... and per UTC day
+WAIT_SLICE_S = 60                 # admin.chain.wait returns at least this often so the UI can show progress
+RECEIPT_CHECK_S = 10              # while a transaction is sent, the engine checks its receipt this often itself
+MAX_RPC_URL_CHARS = 500           # longer is refused (API-key URLs are well under this)
 MAX_QUEUE_SCAN = 16               # after a queue_call is mined, the newest queued ids searched for it
 SETTLED = ("ACCEPTED_ON_L2", "ACCEPTED_ON_L1")   # finality at which a receipt's execution status is final
-L1_RPC_ENV = "ICEBERG_L1_RPC_URL"  # the Ethereum RPC admin.chain.verify reads the settled Starknet block through;
-                                  # unset: policy_wallet.config.DEFAULT_RPC_URL (a public Ethereum Sepolia provider)
+L1_RPC_ENV = "ICEBERG_L1_RPC_URL"  # the Ethereum RPC admin.chain.verify reads the settled Starknet block through (the
+                                  # L1 that Starknet settles on; reads only, never a transaction); unset: L1_DEFAULT_RPC_URL
+L1_DEFAULT_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"   # a public Ethereum Sepolia provider
 STARKNET_RPC_PRESETS = (          # (id, label, url) offered in the panel; any other http(s) URL can be typed. The public
                                   # ones see this computer's IP address and every request; both serve storage proofs
                                   # (checked 2026-12-25), which admin.chain.verify needs
@@ -20,11 +24,8 @@ STARKNET_RPC_PRESETS = (          # (id, label, url) offered in the panel; any o
 """Admin ops on Starknet: the IcebergAccount's owner actions, signed in the owner's own Starknet wallet (Argent X,
 Braavos) on the owner page (owner_bridge.py), and the Starknet wallet files (starknet_wallet/profiles.py).
 
-admin.py dispatches here when this process runs on Starknet (core.chain); the op names, parameters and replies are
-the same as on Ethereum where the two chains share the idea. Ops that do not depend on the chain (activate,
-archive, delete, freeze, unfreeze, the session address book, open and cancel an owner action) run admin.py's own
-code over this chain's own data folder. Ops for what Starknet does not have here (private payments, the legacy
-single-wallet import) are refused with the chain's name.
+admin.py holds the ops that do not depend on the chain (activate, archive, delete, freeze, unfreeze, the session
+address book, open and cancel an owner action) and serves these with them (admin.OPS).
 
     admin.rpc.set / reset          a Starknet RPC: it must answer as Starknet Sepolia. Public endpoints are offered
                                    as presets, but none is the default: nobody is sent a request before the admin
@@ -38,7 +39,7 @@ single-wallet import) are refused with the chain's name.
                     fund}: one owner transaction deploys the account through the Universal Deployer with the whole
                     setup (and funds it)
         apply       {per_tx, daily, duration, unit, tokens}: the session renewed and every limit that differs from
-                    the account's now, in one owner transaction (the panel's session card, as on Ethereum)
+                    the account's now, in one owner transaction (the panel's session card)
         pause, unpause, revoke_session, session {duration, unit (or days)}, add_recipient / remove_recipient
         (allow / disallow) {address}, token_limits {symbol, per_tx, daily}, fee_limits {per_tx, daily}, guardian
         (set_guardian) {address}, delay {seconds}, fund {amount}, withdraw {amount, to}, send_token {symbol,
@@ -67,9 +68,8 @@ from core import chain
 from . import EngineError
 from .owner_bridge import BRIDGE, FINAL
 
-# What the admin page offers for this chain's wallet (admin.list "features"; admin.py lists Ethereum's): owner
-# transfers out of the account, network fee caps and the owner timelock. No session gas (the account pays its own
-# fees) and no private payments.
+# What the admin page offers (admin.list "features"): owner transfers out of the account, network fee caps, the owner
+# timelock and verified reads. No session gas (the account pays its own fees).
 ADMIN_FEATURES = ("withdraw", "send_token", "fee_caps", "timelock", "verified_reads")
 UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
 ACTION_NAMES = {"allow": "add_recipient", "disallow": "remove_recipient", "set_guardian": "guardian"}  # the page's
@@ -117,7 +117,7 @@ def _chain_id() -> str:
 
 
 def _rpc_url() -> str:
-    """The saved choice, else POLICY_WALLET_RPC_URL; never an Ethereum default (payments._rpc_url does the same)."""
+    """The saved choice, else POLICY_WALLET_RPC_URL; no default: nobody is sent a request before the admin chooses."""
     import os
     config = _sn()[0]
     return config.saved_rpc_url() or os.environ.get("POLICY_WALLET_RPC_URL", "")
@@ -224,7 +224,7 @@ def _admin() -> str:
 
 
 def _session_seconds(args: dict) -> tuple[int, str]:
-    """How long a session lasts: the panel's {duration, unit} (as on Ethereum), or {days}. (seconds, "3 days")."""
+    """How long a session lasts: the panel's {duration, unit}, or {days}. (seconds, "3 days")."""
     if "duration" in args:
         n, unit = args.get("duration"), args.get("unit", "days")
         if unit not in UNIT_SECONDS:
@@ -243,13 +243,6 @@ def _block_time(r) -> int:
     if type(t) is not int or t <= 0:
         raise EngineError("rpc", "RPC sent a block without a time.")
     return t
-
-
-def unavailable(subject: str):
-    """An op for what this chain does not have here. `subject` carries its verb ("Private payments are")."""
-    def op(params: dict, event) -> dict:
-        raise EngineError("refused", f"{subject} not available on {_spec().name} in this version.")
-    return op
 
 
 # ---------------------------------------------------------------- RPC choice
@@ -285,7 +278,7 @@ def op_rpc_set(params: dict, event) -> dict:
         if url is None:
             raise EngineError("bad_request", "unknown preset")
     else:
-        url = adm._str(params, "url", adm.MAX_RPC_URL_CHARS).strip()
+        url = adm._str(params, "url", MAX_RPC_URL_CHARS).strip()
     parts = urlsplit(url)
     local = parts.hostname in ("127.0.0.1", "localhost", "::1")
     if parts.scheme not in ("http", "https") or not parts.hostname or (parts.scheme == "http" and not local):
@@ -403,8 +396,8 @@ def op_status(params: dict, event) -> dict:
 
 
 def _chain_state(r, info: dict, wallet: str, queued: list | None = None) -> dict:
-    """admin.status "chain": the account at one block. The keys the two chains share are Ethereum's (admin.py
-    _chain_state): the native asset's balance and limits as "*_eth" (named by "unit"), the session as session_key /
+    """admin.status "chain": the account at one block. The keys are the panel's (kept from the earlier Ethereum
+    version, which the panel still reads): the native asset's balance and limits as "*_eth" (named by "unit"), the session as session_key /
     session_is_ours / session_expired, the tokens as {"token_support", "tokens", "swaps"}. Then what only the
     IcebergAccount has: fee caps, delay, queued changes. There is no session gas: the account pays its own fees.
     Each entry of `queued` (admin.status "queued") gets its eta and state at the same block."""
@@ -810,7 +803,7 @@ def _session_step(r, info: dict, state: dict, account: int, args: dict, title: s
 
 
 def _apply_steps(r, info: dict, state: dict, account: int, args: dict, listed: dict) -> list:
-    """`apply`, the panel's session card (as on Ethereum): the session renewed, then the native asset's limits and
+    """`apply`, the panel's session card: the session renewed, then the native asset's limits and
     each listed token's, where they differ from the account's now."""
     native = _native()
     per, day = _strk(args.get("per_tx"), "the per-payment limit"), _strk(args.get("daily"), "the daily limit")
@@ -934,7 +927,7 @@ def op_chain_wait(params: dict, event) -> dict:
     current = adm._my_action(token)
     if current is None:
         raise EngineError("no_action", "That owner action is gone. Start it again.")
-    a = BRIDGE.wait(token, seen, adm.RECEIPT_CHECK_S if current.state == "sent" else adm.WAIT_SLICE_S)
+    a = BRIDGE.wait(token, seen, RECEIPT_CHECK_S if current.state == "sent" else WAIT_SLICE_S)
     if a is None:
         raise EngineError("no_action", "That owner action is gone. Start it again.")
     if a.state == "sent":
@@ -978,7 +971,7 @@ def chain_details(pid: str) -> dict:
     book's names (admin.chain.details, and pw.chain.details for a session's own wallet)."""
     from . import starknet_views
     adm = _admin_mod()
-    info = adm._pw()[2].describe(pid)
+    info = adm._pw()[1].describe(pid)
     out = starknet_views.details(pid, info)
     book, book_error = adm._address_book(pid)
     names = {e["address"].lower(): e["name"] for e in book}
@@ -1002,7 +995,7 @@ _LINKED: dict[str, dict] = {}
 
 def _l1_url() -> str:
     import os
-    return os.environ.get(L1_RPC_ENV) or _sn()[0].DEFAULT_RPC_URL
+    return os.environ.get(L1_RPC_ENV) or L1_DEFAULT_RPC_URL
 
 
 def _site(host: str | None) -> str:
@@ -1113,18 +1106,8 @@ OPS = {
     "admin.chain.details": op_chain_details,
     "admin.chain.verify": op_chain_verify,
 }
-# admin.py's own op runs unchanged: it does not depend on the chain (files under this chain's own data folder, the
-# owner page's open / cancel, the session address book whose addresses follow core.chain)
-SHARED = frozenset({"admin.activate", "admin.archive", "admin.delete", "admin.freeze", "admin.unfreeze",
-                    "admin.session_book.add", "admin.session_book.remove", "admin.chain.open", "admin.chain.cancel"})
-NAMES = {"admin.adopt": "Importing a single-wallet setup is", "admin.private.add": "Private payments are",
-         "admin.private.remove": "Private payments are"}
 
 
-def op(name: str, ethereum_op):
-    """The op `name` as it runs on Starknet."""
-    if name in OPS:
-        return _closing_rpcs(OPS[name])
-    if name in SHARED:
-        return ethereum_op
-    return unavailable(NAMES.get(name, f"{name} is"))
+def ops() -> dict:
+    """These ops as admin.OPS serves them: each closes the RPC clients it opened."""
+    return {name: _closing_rpcs(fn) for name, fn in OPS.items()}

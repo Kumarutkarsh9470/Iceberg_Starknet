@@ -81,7 +81,6 @@ class ExecContext:
     search_emails: Callable[[str, int], list[dict]] | None = None
     read_email: Callable[[str], dict[str, Any]] | None = None
     extract_email_payment: Any | None = None
-    validate_send: Callable[[Any, str, Address, Wei], Any] | None = None   # inline deterministic transfer validation (ETH: (ex, sid, to, wei); ERC-20: same plus token=<spec dict>)
-    wallet_action: Callable[[str, dict], Any] | None = None   # PolicyWallet tools (policy_wallet.specs); None -> unavailable
-    edit_contact: Callable[[str, dict], Any] | None = None    # session address-book edits (policy_wallet.contact_edit)
+    validate_send: Callable[[Any, str, Address, Wei], Any] | None = None   # inline deterministic transfer validation (native: (ex, sid, to, base units); token: same plus token=<spec dict>)
+    wallet_action: Callable[[str, dict], Any] | None = None   # wallet tools (policy_wallet.specs); None -> unavailable
     send_with_fee_condition: Callable[[Any, str, Address, Wei], Any] | None = None

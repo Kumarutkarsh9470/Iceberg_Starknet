@@ -1,12 +1,12 @@
 """Value types the interpreter works with: Address and Wei (integer base units).
 
-Address is a format check only, in the active chain's form (core.chain: Ethereum 0x + 40 hex; Starknet a field
-element, stored as 0x + 64 hex). Amounts never pass through float: text is parsed with a regex into integer base
-units of the chain's native asset (wei on Ethereum, fri on Starknet; the type keeps the name Wei).
+Address is a format check only, in the active chain's form (core.chain: a Starknet field element, stored as 0x + 64
+hex). Amounts never pass through float: text is parsed with a regex into integer base units of the chain's native
+asset (fri for STRK; the type keeps the name Wei, for "smallest unit").
 """
 
 # TUNABLE PARAMETERS
-# UNIT_DECIMALS: the active chain's units (core.chain); Ethereum {"ETH": 18, "gwei": 9, "wei": 0}
+# UNIT_DECIMALS: the active chain's units (core.chain); Starknet Sepolia {"STRK": 18, "fri": 0}
 MAX_WHOLE_DIGITS = 30            # rejects absurd amounts before they reach policy
 MAX_WEI = 10 ** (MAX_WHOLE_DIGITS + 18) - 1  # representation bound, not a spending authorization
 ALLOWED_PADDING = " \t\r\n"
@@ -85,7 +85,7 @@ class Wei:
 
 
 def parse_amount(text: str, unit: str) -> Wei:
-    """'0.5', 'ETH' -> Wei(5 * 10**17). Rejects signs, commas, exponents and sub-wei fractions."""
+    """'0.5', 'STRK' -> Wei(5 * 10**17). Rejects signs, commas, exponents and sub-wei fractions."""
     if not isinstance(unit, str) or unit not in UNIT_DECIMALS:
         raise TypeErrorInPlan(f"unknown unit {unit!r}")
     if not isinstance(text, str):
@@ -103,7 +103,7 @@ def parse_amount(text: str, unit: str) -> Wei:
 
 
 def format_wei(w: Wei) -> str:
-    """Exact string in the native asset, no rounding: Wei(5*10**17) -> '0.5 ETH' (Starknet: '0.5 STRK')."""
+    """Exact string in the native asset, no rounding: Wei(5*10**17) -> '0.5 STRK'."""
     spec = chain.active()
     decimals = spec.units[spec.native_symbol]
     whole, frac = divmod(w.value, 10 ** decimals)

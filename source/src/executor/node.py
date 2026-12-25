@@ -1,9 +1,9 @@
 """Graph node: interpret. Runs the planner's plan through the Executor with the given wallet tools and
 Q-LLM, and records the ExecResult in state["exec"].
 
-Without a PolicyWallet (tests and offline runs) every send_transaction call is routed through the
+Without a wallet session (tests and offline runs) every send_transaction call is routed through the
 TransactionSecurityModule via via_signer(), which re-checks the rulebook at the point of execution and records a
-simulated send. With the PolicyWallet the tools only PREPARE; the human approves and the signer signs later.
+simulated send. With the wallet the tools only PREPARE; the human approves and the session signer signs later.
 """
 
 # TUNABLE PARAMETERS
@@ -20,9 +20,6 @@ GATE_FLAGS_COVERED = {         # gate finding -> verifier warnings that already 
 }
 QLLM_ACK_CODE = "untrusted_extraction"   # required ack when a send's recipient/amount came from a Q-LLM extraction
 MAX_ACK_SOURCE_CHARS = 4000              # source text shown with that ack; longer text is cut with a marker
-NFT_PUBLIC_ACK_CODE = "nft_public"       # required ack on every NFT mint: its content is published permanently
-NFT_PUBLIC_ACK_TEXT = ("The image, name and description will be stored on a public blockchain: anyone can see them "
-                       "and they can never be deleted.")
 
 from collections.abc import Callable, Mapping
 from functools import partial
@@ -31,11 +28,11 @@ from typing import TYPE_CHECKING
 from core import Address, Label, Labeled, Segment, Source, Wei, chain, parse_address
 from executor.check import Allowed as Allowed_, Denied as Denied_, Decision, check as _check_fn
 from core.tool_specs import CONTRACT_ACTIONS
-from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_WRITE_TOOLS
+from policy_wallet.specs import PW_WRITE_TOOLS
 from signing import PolicyEngine, TransactionSecurityModule
 from security.runtime_screen import make_tool_screen
 
-_PREPARING_TOOLS = frozenset({"send_transaction", *PW_WRITE_TOOLS, *CONTACT_TOOL_ARGS})   # return a PreparedAction in PW mode
+_PREPARING_TOOLS = frozenset({"send_transaction", *PW_WRITE_TOOLS})   # return a PreparedAction in wallet mode
 
 from .engine import execute
 from .models import ExecContext, ExtractFn, PolicyCheck, ScreenFn
@@ -82,133 +79,63 @@ def with_capabilities(base: PolicyCheck, grant, segments) -> PolicyCheck:
 def via_signer(rules: "CedarConnector", wallet) -> Callable[[Address, Wei], str]:
     """Mandatory gateway: send_transaction always goes through TransactionSecurityModule."""
     def send(to: Address, amount: Wei) -> str:
-        result = rules.send_eth(to, amount)
+        result = rules.send_native(to, amount)
         wallet.would_send.append((to, amount))
         return result
     return send
 
 
 def via_policy_wallet(rules: "CedarConnector", wallet, segments, plan) -> Callable:
-    """PolicyWallet mode: the wallet_action for the PolicyWallet tools. Cedar has already run in check_fn for
-    send_transaction (wallet.send_transaction only PREPARES; the human approves and the signer signs later in
-    policy_wallet.flow, which records the amount in the Cedar 24h ledger once it is sent)."""
+    """Wallet mode: the wallet_action for the wallet tools (freeze_wallet, get_wallet_limits). They run only from a
+    code-built plan of the user's exact request (policy_wallet.plans.policy_plan), never from a model's plan."""
     from policy_wallet.plans import policy_plan
 
     def action(name: str, args: dict):
-        # private_send may also come from the planner, but only in private mode: the user's own toggle, never a model choice
-        private_mode = name == "private_send" and getattr(wallet, "private_mode", False) is True
-        if name in PW_WRITE_TOOLS and not private_mode and policy_plan(segments) != plan:
-            examples = ("'privately send 0.01 ETH to bob' or 'freeze my wallet'" if chain.has("private")
-                        else "'freeze my wallet'")      # no private payments on Starknet in this version
-            raise ValueError("Nothing was done: I run PolicyWallet actions only when you ask for them directly, e.g. "
-                             f"{examples}.")
-        if name == "private_send":
-            # The vault hides the recipient, so Cedar sees the vault as the payee: an 'only to contacts' rule
-            # blocks private sends (fail closed); amount rules still apply.
-            vault = wallet.status.get("private_vault")
-            if not vault:
-                raise ValueError("Nothing was sent: private payments are not enabled on this PolicyWallet.")
-            verdict = rules.is_authorized(Labeled(parse_address(vault), frozenset({Label.SYSTEM})),
-                                          Labeled(args["amount"], frozenset({Label.SYSTEM})),
-                                          caller=Label.SYSTEM, guard=frozenset())
-            if not verdict.allowed:
-                raise ValueError(rules.explain(verdict))
+        if name in PW_WRITE_TOOLS and policy_plan(segments) != plan:
+            raise ValueError("Nothing was done: I run wallet actions only when you ask for them directly, e.g. "
+                             "'freeze my wallet'.")
         return wallet.action(name, args)
 
     return action
 
 
-def policy_wallet_asset(rules: "CedarConnector", wallet) -> Callable:
-    """PolicyWallet mode: the asset tools go to the PolicyWallet signer (transferToken / swap / Aave from the
-    contract), after a Cedar check: USDC is held to the USDC limits (refused while an ETH limit has no USDC
-    counterpart); ETH and WETH amounts are evaluated against the recipient, the swap router for a swap, or the
-    Aave pool for a supply."""
+def wallet_asset(rules: "CedarConnector", wallet) -> Callable:
+    """Wallet mode: the token tools go to the session signer after a Cedar check. The native asset is checked
+    against the amount rules; a token against the recipient rules (its amount is bounded on-chain by the account's
+    per-token limits). Swaps, lending, wraps and NFT mints are refused by the wallet itself
+    (StarknetWalletAccount)."""
     from policy_wallet import assets
+    from starknet_wallet import tokens as starknet_tokens
+    from starknet_wallet.agent import number
 
     def check(asset: str, amount: int, target: str) -> None:
-        asset = asset.upper()
-        spec = chain.active()
-        if spec.is_starknet:
-            # The native asset against the amount rules; a token against the recipient rules (its amount is bounded
-            # on-chain by the account's per-token limits).
-            if asset == spec.native_symbol:
-                verdict = rules.is_authorized(Labeled(parse_address(target), frozenset({Label.SYSTEM})),
-                                              Labeled(Wei(amount), frozenset({Label.SYSTEM})),
-                                              caller=Label.SYSTEM, guard=frozenset())
-                if not verdict.allowed:
-                    raise ValueError(rules.explain(verdict))
-            else:
-                verdict, explanation = rules.security_module.check_token_recipient(parse_address(target))
-                if not verdict.allowed:
-                    raise ValueError(explanation)
-            return
-        if asset == "USDC":
-            verdict, explanation = rules.security_module.check_usdc_spend(parse_address(target), int(amount))
+        asset, spec = asset.upper(), chain.active()
+        if asset == spec.native_symbol:
+            verdict = rules.is_authorized(Labeled(parse_address(target), frozenset({Label.SYSTEM})),
+                                          Labeled(Wei(amount), frozenset({Label.SYSTEM})),
+                                          caller=Label.SYSTEM, guard=frozenset())
+            if not verdict.allowed:
+                raise ValueError(rules.explain(verdict))
+        else:
+            verdict, explanation = rules.security_module.check_token_recipient(parse_address(target))
             if not verdict.allowed:
                 raise ValueError(explanation)
-            return
-        if asset not in ("ETH", "WETH"):
-            raise ValueError(f"Nothing was sent: your spending rules have no limits for {asset}, so I can't check "
-                             "this payment.")
-        verdict = rules.is_authorized(Labeled(parse_address(target), frozenset({Label.SYSTEM})),
-                                      Labeled(Wei(amount if asset in ("ETH", "WETH") else 0), frozenset({Label.SYSTEM})),
-                                      caller=Label.SYSTEM, guard=frozenset())
-        if not verdict.allowed:
-            raise ValueError(rules.explain(verdict))
 
     def action(name: str, args: dict):
-        if chain.active().is_starknet:
-            # Token sends only: the Starknet wallet refuses swaps, lending, wraps and NFT mints itself
-            # (StarknetWalletAccount), before anything is prepared.
-            if name == "prepare_send_token":
-                from policy_wallet.agent import _number
-                from starknet_wallet import tokens as starknet_tokens
-                symbol = str(args["asset"]).strip().upper()
-                try:
-                    decimals = starknet_tokens.token(chain.active().key, symbol).decimals
-                except ValueError as e:
-                    raise ValueError(f"Nothing was sent: {e}.") from None
-                check(symbol, assets.to_units(_number(args["amount"], symbol), decimals), str(args["to"]))
-            return wallet.asset_action(name, args)
         if name == "prepare_send_token":
             symbol = str(args["asset"]).strip().upper()
-            reg = assets.for_chain(wallet.chain_id)
-            if reg is None:
-                raise ValueError(f"Nothing was sent: I have no token list for this network (chain {wallet.chain_id}).")
-            check(symbol, assets.to_units(args["amount"], reg.token(symbol).decimals), str(args["to"]))
-        elif name == "prepare_swap":
-            quote, reg = args["quote"], assets.for_chain(wallet.chain_id)
-            if reg is None or reg.router is None:
-                raise ValueError("I didn't swap anything: I don't know a swap router on this network.")
-            check(getattr(quote, "asset_in", ""), getattr(quote, "amount_in", 0), reg.router)
-        elif name == "prepare_supply":
-            # A supply moves the wallet's money into the Aave pool: the spending rules see it as a payment to the
-            # pool (ETH rules for ETH, the USDC rules for Aave's USDC). Withdraw and repay only return money or
-            # reduce debt, and a borrow brings money in; the contract's health-factor floor bounds those.
-            symbol, units = wallet.lend_amount(args["asset"], args["amount"])
-            reg = assets.for_chain(wallet.chain_id)
-            if units != "max":
-                check(symbol, units, reg.lending.pool)
-        elif name == "prepare_mint_nft":
-            # The receiver (the wallet owner) is read on-chain by the signer while preparing, so the rules are
-            # checked on the prepared mint; a denied mint is cancelled before it reaches the approval card.
-            prepared = wallet.asset_action(name, args)
-            owner = str((prepared.payload.get("call") or {}).get("owner") or "")
-            verdict, explanation = rules.security_module.check_nft_mint(parse_address(owner))
-            if not verdict.allowed:
-                wallet.signer.cancel(prepared.payload["pendingId"], "denied by a spending rule")
-                raise ValueError(explanation)
-            return prepared
-        # prepare_wrap_eth / prepare_unwrap_weth: ETH <-> WETH inside the wallet. Nothing leaves it, so no spending
-        # rule applies (like withdraw / repay); spending the WETH later is checked above as ETH (and on-chain
-        # against WETH's token limits).
+            try:
+                decimals = starknet_tokens.token(chain.active().key, symbol).decimals
+            except ValueError as e:
+                raise ValueError(f"Nothing was sent: {e}.") from None
+            check(symbol, assets.to_units(number(args["amount"], symbol), decimals), str(args["to"]))
         return wallet.asset_action(name, args)
 
     return action
 
 
 def _no_asset_tools(name: str, args: dict):
-    raise ValueError("Nothing was done: token, swap, lending and NFT actions need the PolicyWallet.")
+    raise ValueError("Nothing was done: token actions need a wallet session. Log in to a wallet first.")
 
 
 def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn | None,
@@ -216,12 +143,12 @@ def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn
                         gmail_client: object | None = None,
                         extract_email_payment: object | None = None,
                         prompt_guard: object | None = None) -> Callable[[dict], dict]:
-    """A PolicyWallet account (has `policy_wallet = True`) leaves a successful plan's PreparedAction in
+    """A wallet account (has `policy_wallet = True`) leaves a successful plan's PreparedAction in
     state["prepared"] for the approval step; any other wallet gets a simulated send through via_signer()."""
 
     def interpret_node(state: dict) -> dict:
         """Reads state["pllm"].plan and state["sanitized"]. Writes state["exec"], state["wallet"]
-        (+ "prepared" in PolicyWallet mode)."""
+        (+ "prepared" in wallet mode)."""
         wallet = wallet_factory()
         rules = spend_rules
         if rules is None:
@@ -249,18 +176,18 @@ def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn
                                      fee.operator, sid == fee.when_true)
             return wallet.send_transaction(to, amount, fee_condition=condition)
 
-        # Swaps and token payments are treated like ETH payments: the label check already limits their args to
-        # what the user typed (or the address book), the contract approves exactly amountIn and resets it, keeps
-        # the output, enforces minOut and the on-chain limits, and the approval card shows the exact action
-        # before anything is signed.
-        execute_asset = policy_wallet_asset(rules, wallet) if policy_mode else _no_asset_tools
+        # Token payments are treated like native payments: the label check already limits their args to what the
+        # user typed (or the address book), the account enforces its per-token limits, and the approval card shows
+        # the exact call before anything is signed.
+        execute_asset = wallet_asset(rules, wallet) if policy_mode else _no_asset_tools
         review_box: list[dict | None] = [None]
 
-        advised: set[str] = set()   # verifier-style advisories raised for an ERC-20 send (the verifier does not model it)
+        advised: set[str] = set()   # verifier-style advisories raised for a token send (the verifier does not model it)
 
         def validate_send(ex, sid: str, to: Address, amount: Wei, token: dict | None = None):
-            """ETH: Stage 6 on (to, wei). token (an ERC-20 send, amount = base units): Stage 6 when the layer's
-            registry holds the token, else the recipient checks only; then the advisories ETH gets from verify()."""
+            """Native asset: Stage 6 on (to, base units). token (a token send, amount = base units): Stage 6 when
+            the layer's registry holds the token, else the recipient checks only; then the advisories a native
+            payment gets from verify()."""
             review_segments, review_plan = segments, plan
             if fee is not None:
                 # Stage 6 checks the chosen payment. The verifier has already bound both branches to USER spans.
@@ -317,7 +244,6 @@ def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn
             send_with_fee_condition=send_with_fee_condition if fee is not None else None,
             validate_send=validate_send if fee is not None or getattr(rules, "validate_transfers", False) else None,
             wallet_action=pw_action,
-            edit_contact=getattr(wallet, "contact_action", None) if policy_mode else None,
             search_emails=search_fn,
             read_email=read_fn,
             extract_email_payment=extract_email_fn,
@@ -347,18 +273,12 @@ def make_interpret_node(wallet_factory: Callable[[], object], extract: ExtractFn
                 prepared = update["prepared"]
                 flags = tuple(RiskFlag(code, True, msg) for code, msg in _gate_flags(review["review"], state.get("verify"), advised))
                 update["prepared"] = replace(prepared, risk_flags=prepared.risk_flags + flags)
-                update["wallet_review"] = {**review, "family": "sepolia"}
             if update.get("prepared") is not None:
                 from dataclasses import replace
                 flag = qllm_source_flag(result, segments)
                 if flag is not None:
                     prepared = update["prepared"]
                     update["prepared"] = replace(prepared, risk_flags=prepared.risk_flags + (flag,))
-                if update["prepared"].action == "policy_wallet_mint_nft":
-                    from approval.models import RiskFlag
-                    prepared = update["prepared"]
-                    update["prepared"] = replace(prepared, risk_flags=prepared.risk_flags + (
-                        RiskFlag(NFT_PUBLIC_ACK_CODE, True, NFT_PUBLIC_ACK_TEXT),))
         return update
 
     return interpret_node
@@ -409,17 +329,13 @@ def qllm_source_flag(result, segments):
     if len(content) > MAX_ACK_SOURCE_CHARS:
         content = content[:MAX_ACK_SOURCE_CHARS] + "\n[... cut: the rest is not shown]"
     fields = sorted(k for c in sends for k, v in c.args.items() if Label.QLLM in v.labels)
-    if all(c.fn in CONTACT_TOOL_ARGS for c in sends):
-        detail = (f"The {' and '.join(fields)} of this contact were read from an email or document by the extraction "
-                  "model. I have read that text below and it is the contact I want to save.")
-    else:
-        detail = (f"The {' and '.join(fields)} of this payment were read from an email or document by the extraction "
-                  "model. I have read that text below and it is what I want to pay.")
+    detail = (f"The {' and '.join(fields)} of this payment were read from an email or document by the extraction "
+              "model. I have read that text below and it is what I want to pay.")
     return RiskFlag(QLLM_ACK_CODE, True, detail, content or "(source text unavailable)")
 
 
 def _stage6_tokens(rules) -> frozenset[str]:
-    """Tokens the Stage 6 registry can review on the rules' chain (USDC on Sepolia; WETH is not in it)."""
+    """Tokens the Stage 6 registry can review on the rules' chain."""
     from access_layer.world import REGISTRY
     return frozenset(REGISTRY.get(rules.security_module.engine.chain_id, {}))
 

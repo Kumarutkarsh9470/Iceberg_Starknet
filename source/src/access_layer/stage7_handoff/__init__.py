@@ -1,5 +1,4 @@
-"""Stage 7: Approval binding, wallet context, and receipt settlement (H1-H5, O1-O4)."""
-from .approval_binding import Ledger as AaveLedger, handoff
-from .receipts import decode_transfer_receipt
+"""Stage 7: Approval binding and wallet context at handoff (H1-H4)."""
+from .approval_binding import handoff
 
-__all__ = ["AaveLedger", "decode_transfer_receipt", "handoff"]
+__all__ = ["handoff"]

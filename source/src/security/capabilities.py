@@ -11,11 +11,9 @@ the planner's output exists.
 
 | family | tools | granted when the typed words |
 | --- | --- | --- |
-| lookup | balances, history, fee estimates, quotes, limits, showing an extraction | always (read-only, local) |
+| lookup | balances, history, fee estimates, limits, showing an extraction | always (read-only, local) |
 | mail | search_emails, read_email | mention email, inbox, mail or Gmail |
-| pay | send_transaction, private_send, prepare_send_token | name a payment verb, or an amount with a unit |
-| swap / wrap / lend / mint | the matching prepare_* tools | name that action |
-| contacts | save_contact, remove_contact | ask to save, add, remember, remove or forget a contact |
+| pay | send_transaction, prepare_send_token | name a payment verb, or an amount with a unit |
 | freeze | freeze_wallet | ask to freeze, lock or pause the wallet |
 
 The recipient and amount of a payment stay bound to the typed words by the label checks and Stage 6, as before;
@@ -28,26 +26,20 @@ from dataclasses import dataclass
 
 from core import chain
 from core.segments import Source
-from core.tool_specs import LENDING_ACTIONS
 
 LOOKUP = "lookup"
-MAIL, PAY, SWAP, WRAP, LEND, MINT, CONTACTS, FREEZE = "mail", "pay", "swap", "wrap", "lend", "mint", "contacts", "freeze"
+MAIL, PAY, FREEZE = "mail", "pay", "freeze"
 
 FAMILY = {
     **{fn: LOOKUP for fn in ("get_balance", "get_transaction_history", "estimate_transfer_fee", "estimate_token_transfer_fee",
-                              "estimate_swap_fee", "get_token_balance", "get_swap_quote", "get_lending_position",
-                              "get_wallet_limits", "display_extraction")},
+                              "get_token_balance", "get_wallet_limits", "display_extraction")},
     "search_emails": MAIL, "read_email": MAIL,
-    "send_transaction": PAY, "private_send": PAY, "prepare_send_token": PAY,
-    "prepare_swap": SWAP, "prepare_wrap_eth": WRAP, "prepare_unwrap_weth": WRAP,
-    **{fn: LEND for fn in LENDING_ACTIONS},
-    "prepare_mint_nft": MINT,
-    "save_contact": CONTACTS, "remove_contact": CONTACTS,
+    "send_transaction": PAY, "prepare_send_token": PAY,
     "freeze_wallet": FREEZE,
 }
 
 _W = r"(?<![\w-])(?:{})(?![\w-])"
-_UNIT = r"(?:{assets}|weth|tokens?|\$|usd|dollars?|bucks)"   # {assets}: the active chain's asset words (core.chain)
+_UNIT = r"(?:{assets}|tokens?|\$|usd|dollars?|bucks)"   # {assets}: the active chain's asset words (core.chain)
 _CUES = {
     MAIL: _W.format(r"e-?mails?|e-?mailed|inbox|mail(?:box|ed)?|gmail|my\s+messages"),
     PAY: (_W.format(r"pay|pays|paying|paid|send|sends|sending|sent|transfer|transfers|transferring|wire|wiring|settle|"
@@ -55,26 +47,14 @@ _CUES = {
                     r"private(?:ly)?|anonymous(?:ly)?") +
           r"|(?:\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|twenty|fifty|hundred|half|quarter)\b)[\d.,\s]*"
           + _UNIT + r"(?![a-z])"),
-    SWAP: _W.format(r"swap|swaps|swapping|exchange|convert|trade|buy|sell|quote"),
-    WRAP: _W.format(r"wrap|wraps|wrapping|unwrap|unwraps|unwrapping|weth"),
-    LEND: _W.format(r"lend|supply|supplies|deposit|deposits|borrow|borrows|repay|repays|withdraw|withdraws|aave|loan|debt"),
-    MINT: _W.format(r"mint|mints|minting|nft"),
-    CONTACTS: _W.format(r"save|saves|add|adds|remember|store|remove|removes|delete|forget|contacts?|address\s+book"),
     FREEZE: _W.format(r"freeze|frozen|lock\s+(?:my|the)\s+wallet|pause\s+(?:my|the)\s+wallet|emergency"),
 }
 _RX = {k: chain.spec_pattern(lambda s, v=v: v.replace("{assets}", s.asset_alternation()), re.I) if "{assets}" in v else re.compile(v, re.I)
        for k, v in _CUES.items()}
 
 # What a tool needs from the chain (core.chain capabilities); a tool not listed needs nothing chain-specific.
-CHAIN_CAPABILITY = {
-    "send_transaction": "send", "prepare_send_token": "send_token", "private_send": "private",
-    "prepare_swap": "swap", "get_swap_quote": "swap", "estimate_swap_fee": "swap",
-    "prepare_wrap_eth": "wrap", "prepare_unwrap_weth": "wrap",
-    **{fn: "lend" for fn in LENDING_ACTIONS}, "get_lending_position": "lend",
-    "prepare_mint_nft": "nft", "freeze_wallet": "pause",
-}
-_CHAIN_WHAT = {"send": "payments are", "send_token": "token payments are", "private": "private payments are", "swap": "swaps are",
-               "wrap": "wrapping ETH is", "lend": "lending is", "nft": "NFT minting is", "pause": "freezing the wallet is"}
+CHAIN_CAPABILITY = {"send_transaction": "send", "prepare_send_token": "send_token", "freeze_wallet": "pause"}
+_CHAIN_WHAT = {"send": "payments are", "send_token": "token payments are", "pause": "freezing the wallet is"}
 
 
 def _typed(segments) -> list[str]:
@@ -117,9 +97,8 @@ def issue(segments, now: float | None = None) -> Grant:
     return Grant(request_digest(segments), frozenset(families), now, now + GRANT_TTL_S)
 
 
-_WHAT = {MAIL: "read your email", PAY: "send a payment", SWAP: "swap tokens", WRAP: "wrap or unwrap ETH",
-         LEND: "use lending", MINT: "mint an NFT", CONTACTS: "change your address book", FREEZE: "freeze the wallet"}
-_OUTCOME = {MAIL: "I didn't read your email", CONTACTS: "Nothing was changed in your address book"}
+_WHAT = {MAIL: "read your email", PAY: "send a payment", FREEZE: "freeze the wallet"}
+_OUTCOME = {MAIL: "I didn't read your email"}
 
 
 def refusal(grant: Grant | None, fn: str, segments, now: float | None = None) -> tuple[str, str] | None:

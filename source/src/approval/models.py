@@ -25,9 +25,9 @@ class RiskFlag:
 @dataclass(frozen=True)
 class PreparedAction:
     kind: Kind
-    action: str             # intent action name, e.g. prepare_send_eth
+    action: str             # intent action name, e.g. starknet_transfer
     payload: dict           # exactly what will be signed / applied; JSON-serializable
-    summary: tuple[str, ...]  # decoded effects in plain words, e.g. "-0.5 ETH to 0x5290…"
+    summary: tuple[str, ...]  # decoded effects in plain words, e.g. "-0.5 STRK to 0x0529…"
     risk_flags: tuple[RiskFlag, ...] = ()
     expires_at: float | None = None
 

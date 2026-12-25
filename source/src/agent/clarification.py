@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-CLOSE_MATCH = .65   # difflib ratio for "Did you mean the saved contact X?" / "Did you mean ETH?" (one close value only)
+CLOSE_MATCH = .65   # difflib ratio for "Did you mean the saved contact X?" / "Did you mean STRK?" (one close value only)
 
 """Resolve model interpretations into reviewable, revision-scoped action drafts.
 
@@ -17,7 +17,6 @@ import re
 
 from core import MAX_WHOLE_DIGITS, parse_address
 from core import chain
-from signing.contract_actions import CHAIN_ID, TOKENS, ZERO_ADDRESS
 
 NUMBER = r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
 MAX_REPLY = 1000
@@ -56,7 +55,7 @@ class Network:
 
 def _starknet_network(key: str) -> Network:
     """A Starknet network from its pinned tokens (starknet_wallet.tokens); aliases are the chain's other words for an
-    asset (core.chain asset_words: "ether" for ETH). Transfers only in this version."""
+    asset (core.chain asset_words: "ether" for ETH). Transfers only."""
     from starknet_wallet import tokens as starknet_tokens
     spec = chain.CHAINS[key]
     native = starknet_tokens.native(key)
@@ -71,10 +70,6 @@ def _starknet_network(key: str) -> Network:
 
 
 NETWORKS = {
-    CHAIN_ID: Network("Sepolia", (
-        Asset("ETH", 18, None, ("ether", "ethereum")),
-        *(Asset(symbol, spec["decimals"], spec["address"]) for symbol, spec in TOKENS.items()),
-    ), frozenset({"transfer", "swap_quote"})),
     chain.CHAINS["starknet-sepolia"].cedar_chain_id: _starknet_network("starknet-sepolia"),
 }
 
@@ -93,8 +88,6 @@ class Action:
     fields: tuple[Field, ...]
     command_template: str
     amount_asset: str
-    tokens_only: bool = False
-    distinct_assets: tuple[str, str] | None = None
 
     def command(self, values):
         if all(field.name in values for field in self.fields):
@@ -108,11 +101,6 @@ ACTIONS = {
         Field("asset", "asset", "Asset", "Which asset would you like to send?"),
         Field("recipient", "contact", "Recipient", "Who should receive the transfer?"),
     ), "send {amount} {asset} to {recipient}", "asset"),
-    "swap_quote": Action("Swap quote", (
-        Field("asset_in", "asset", "From", "Which asset would you like a quote for selling?"),
-        Field("asset_out", "asset", "To", "Which asset would you like to receive?"),
-        Field("amount", "amount", "Amount", "How much of the source asset should I quote?"),
-    ), "quote swap {amount} {asset_in} for {asset_out}", "asset_in", tokens_only=True, distinct_assets=("asset_in", "asset_out")),
 }
 
 
@@ -153,8 +141,7 @@ def suggestion_for(conversation, field, network, book):
         elif unknown:
             candidates = tuple(by_name[m] for m in get_close_matches(unknown.casefold(), sorted(by_name), n=2, cutoff=CLOSE_MATCH))
     elif field.kind == "asset":
-        action = action_for(conversation)
-        usable = [a for a in network.assets if not action.tokens_only or a.address]
+        usable = list(network.assets)
         spelled = {alias.casefold(): a.symbol for a in usable for alias in (a.symbol, *a.aliases)}
         known = network.resolve(offered) if isinstance(offered, str) else None
         if known is not None and known.symbol in spelled.values():
@@ -191,7 +178,7 @@ def question_for(conversation, book):
             prompt = f"Who should receive the transfer? ‘{unknown}’ is not a saved contact." if unknown else field.prompt
             return Question(conversation.revision, field.name, asked or prompt, offered or tuple(book))
         if field.kind == "asset":
-            options = tuple(asset.symbol for asset in network.assets if not action.tokens_only or asset.address)
+            options = tuple(asset.symbol for asset in network.assets)
             if candidate:
                 return Question(conversation.revision, field.name,
                                 f"‘{unknown}’ is not a supported asset. Did you mean {candidate}?", options, candidate)
@@ -218,7 +205,7 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
         field = by_name[name]
         if field.kind == "asset":
             asset = network.resolve(value)
-            if asset is None or (action.tokens_only and asset.address is None):
+            if asset is None:
                 fields.pop(name, None)
                 unresolved[name] = value
                 continue
@@ -232,7 +219,7 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
                 continue
             value = contact or value
             address = str(parse_address(book.get(value, value)))
-            if address == ZERO_ADDRESS:
+            if int(address, 16) == 0:
                 raise ValueError("Choose a nonzero recipient.")
             evidence = {**evidence, "address": address}
         elif not re.fullmatch(NUMBER, value):
@@ -255,10 +242,6 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
         fraction = fields["amount"]["value"].partition(".")[2].rstrip("0")
         if len(fraction) > asset.decimals:
             raise ValueError(f"{asset.symbol} supports up to {asset.decimals} decimal places.")
-    if action.distinct_assets and all(name in fields for name in action.distinct_assets):
-        first, second = action.distinct_assets
-        if fields[first]["asset_id"] == fields[second]["asset_id"]:
-            raise ValueError("Choose two different assets for the quote.")
     return fields, unresolved
 
 
@@ -310,9 +293,8 @@ def _model_turn(conversation, text, book, question, selected, chat):
               }}
     prompt = (
         "Interpret one turn of a wallet conversation. Return only the structured result. "
-        "A transfer sends to a recipient; swap_quote asks only for a price, never to execute a swap. "
-        "A request to quote an exchange between assets is a new_request with action swap_quote, "
-        "even if one side or the amount is missing. Use read only when asking about an existing draft "
+        "A transfer sends to a recipient; it is the only supported action, so any other action (a swap or an exchange "
+        "quote, for example) is other. Use read only when asking about an existing draft "
         "without changing it, for example asking what recipient is already saved. "
         "Use other for unrelated first turns. A polite question phrasing can be a transfer request. "
         "Use unclear for conditional, hypothetical, scheduled, negated or multiple transactions, or a requested network change. "
@@ -325,18 +307,15 @@ def _model_turn(conversation, text, book, question, selected, chat):
         "Map clear asset wording to a supported symbol, leave unfamiliar assets as written, and never invent defaults. "
         "Include every explicit change, even if it answers more than the field being asked. "
         "For example, an amount with an asset should update both fields when answering the amount "
-        "or source asset question. For a swap quote, the unit on an amount identifies the source asset. "
+        "or source asset question. "
         "For a new draft include all explicit fields. For an update include only changed or confirmed fields. "
         "A selected option is supplied separately, so do not add it as a change. "
         "If a choice conflicts with the written answer or reference is ambiguous, use unclear. "
         "Examples with abbreviated context: "
-        "'Could you pass 2 of the native currency to Lee?' on Sepolia -> "
+        "'Could you pass 2 of the native currency to Lee?' on Starknet Sepolia -> "
         '{"intent":"new_request","action":"transfer","changes":'
-        '[{"field":"amount","value":"2","quote":"2"},{"field":"asset","value":"ETH","quote":"native currency"},'
+        '[{"field":"amount","value":"2","quote":"2"},{"field":"asset","value":"STRK","quote":"native currency"},'
         '{"field":"recipient","value":"Lee","quote":"Lee"}]}. '
-        "'Estimate what I can get by exchanging 3 WETH' -> "
-        '{"intent":"new_request","action":"swap_quote","changes":'
-        '[{"field":"amount","value":"3","quote":"3"},{"field":"asset_in","value":"WETH","quote":"WETH"}]}. '
         "With a pending contact confirmation, 'yes, change it to 4 and wait' -> "
         '{"intent":"pause","action":"transfer","changes":[{"field":"amount","value":"4","quote":"4"}]}. '
         "Asked 'Did you mean the saved contact Kim?', 'no, Lee' -> "
@@ -680,11 +659,11 @@ def interpret_turn(conversation, text, book, chat, *, question=None, selected=No
 
 def draft_from_request(conversation, text, book, chat, ask=None, question=""):
     """Make the conversation a draft when a stage (planner, checker, Stage 6) asked `question` about `text`, a
-    request that is one transfer or swap quote in the user's own words. The model reads the request once; every
+    request that is one transfer in the user's own words. The model reads the request once; every
     value is the user's own words (quoted from `text`), a value that cannot be used stays unresolved, and the value
     the model or the asking stage (`ask`: the planner's suggests) read for it becomes the suggestion the question may
     offer (suggestion_for checks it). The value the stage asked about (asked_value) stays open even when it reads as
-    valid ("1.000 USDC": one or a thousand?), with the stage's own question and options. From here each answer
+    valid ("1.000 STRK": one or a thousand?), with the stage's own question and options. From here each answer
     updates that state (interpret_turn) instead of being planned again with the whole conversation. True when the
     draft now has a question; otherwise nothing changes (False)."""
     suggests = (ask or {}).get("suggests") if isinstance((ask or {}).get("suggests"), dict) else {}
@@ -729,7 +708,7 @@ def draft_from_request(conversation, text, book, chat, ask=None, question=""):
         if target in values:   # the stage found a problem with a value that reads as valid: keep it open
             unresolved[target] = values.pop(target)["value"]
         if question and found_problem and target not in offered:
-            prompts[target] = question   # the check's own question says what is wrong ("1 USDC or 1000 USDC?")
+            prompts[target] = question   # the check's own question says what is wrong ("1 STRK or 1000 STRK?")
         if options:
             choices[target] = options
     trial = copy.copy(conversation)

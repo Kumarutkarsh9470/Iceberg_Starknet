@@ -1,13 +1,15 @@
 """The chain this engine works on: address form, native asset and units, Cedar chain id, explorer, capabilities.
 
-One chain per process. It is chosen once, before a wallet is opened, from ICEBERG_CHAIN (or set_active() by the
-host); the default is Ethereum Sepolia so every Ethereum behaviour stays exactly as it was. Nothing here comes
-from a model, a user's text or a document.
+This build runs on Starknet only (Starknet Sepolia). The chain is chosen once per process, before a wallet is
+opened, from ICEBERG_CHAIN (or set_active() by the host); the default and only entry is starknet-sepolia. Nothing
+here comes from a model, a user's text or a document.
 
-Addresses are compared in one canonical form per chain, never as raw strings:
-  Ethereum: "0x" + 40 lowercase hex digits.
-  Starknet: "0x" + 64 lowercase hex digits (a field element below 2**251 - 256, written with or without leading
-            zeros; "0x49d3...", "0x049d3..." and the padded form are the same address).
+Networks this build does not serve (OTHER_NETWORKS: Ethereum) are still known by name, so a request that names one
+("send 1 ETH on ethereum") is refused as another network instead of being read as a payment here.
+
+Addresses are compared in one canonical form, never as raw strings: "0x" + 64 lowercase hex digits (a field element
+below 2**251 - 256, written with or without leading zeros; "0x49d3...", "0x049d3..." and the padded form are the
+same address).
 Starknet addresses and Starknet transaction hashes have the same form, so text alone cannot tell them apart. In
 free text a Starknet address is recognised only with at least STARKNET_MIN_HEX_DIGITS digits; the provenance
 checks decide whether a recipient may be used, and the account contract's allowlist is the backstop.
@@ -16,15 +18,15 @@ The pattern objects below (ADDRESS_IN_TEXT, ADDRESS_EXACT, and those built with 
 behave like compiled regular expressions and follow the active chain each time they are used, so modules may keep
 them as module-level constants. UNIT_DECIMALS and UNIT_WORDS are read-only mappings that follow it the same way.
 
-Amounts: the native asset's units come from the chain (Ethereum: ETH, gwei, wei; Starknet: STRK, fri). The engine
-keeps integer base units everywhere (its `Wei` type holds wei on Ethereum and fri on Starknet; both have 18
-decimals below the whole coin).
+Amounts: the native asset's units come from the chain (STRK and fri). The engine keeps integer base units everywhere
+(its `Wei` type holds fri: 18 decimals below the whole coin, like wei, from which the type takes its name).
 """
 from __future__ import annotations
 
 # TUNABLE PARAMETERS
 STARKNET_MIN_HEX_DIGITS = 50     # in free text: fewer digits is not read as an address (random addresses have >= 50
-                                 # significant digits except with probability 16**-13; Ethereum's 40 never qualifies)
+                                 # significant digits except with probability 16**-13; an Ethereum address's 40 never
+                                 # qualifies)
 STARKNET_ADDRESS_BOUND = 2 ** 251 - 256   # Starknet's address domain (starknet-py ADDR_BOUND)
 
 import os
@@ -42,24 +44,21 @@ class ChainError(ValueError):
 
 @dataclass(frozen=True)
 class ChainSpec:
-    key: str                         # "ethereum-sepolia", "starknet-sepolia"
-    family: str                      # "ethereum" | "starknet"
+    key: str                         # "starknet-sepolia"
     name: str                        # shown to the user
-    native_symbol: str               # "ETH", "STRK"
-    units: dict                      # canonical unit -> decimals, e.g. {"ETH": 18, "gwei": 9, "wei": 0}
-    unit_words: dict                 # lowercase word in text -> canonical unit, e.g. {"ether": "ETH"} (tokenizer)
+    native_symbol: str               # "STRK"
+    units: dict                      # canonical unit -> decimals, e.g. {"STRK": 18, "fri": 0}
+    unit_words: dict                 # lowercase word in text -> canonical unit, e.g. {"strk": "STRK"} (tokenizer)
     source_unit_words: tuple         # words that denominate an amount quoted from source text (core.types)
-    base_unit: str                   # the smallest unit's name: "wei", "fri"
+    base_unit: str                   # the smallest unit's name: "fri"
     asset_words: dict                # word in a request -> the asset it names, in the order the reader tries them. It
-                                     # holds assets the wallet does not offer here too (USDT on Ethereum Sepolia): a
-                                     # named asset is read and then refused by the token-registry check (A7), never
-                                     # left as a number without a unit
-    subunit_words: tuple             # words of asset_words that name a fraction of an asset ("wei"): never written
+                                     # holds assets the wallet does not offer here too (USDT): a named asset is read and
+                                     # then refused by the token-registry check (A7), never left as a number without a
+                                     # unit
+    subunit_words: tuple             # words of asset_words that name a fraction of an asset ("fri"): never written
                                      # before the number
-    text_names: tuple                # how a request names this network ("on sepolia"), longest first
+    text_names: tuple                # how a request names this network ("on starknet"), longest first
     short_name: str                  # the network in a sentence: "This wallet runs on <short_name> only"
-    foreign_names: tuple             # how a request names this network when the engine runs on another chain: there it
-                                     # is "another network" ("send 1 STRK on ethereum" to the Starknet engine)
     own_wallet_words: tuple          # "from my <word> wallet" words that name the connected wallet, not another one
     cedar_chain_id: int              # fits in Cedar's i64
     explorer_tx: str                 # format string with {}
@@ -72,11 +71,11 @@ class ChainSpec:
     address_help: str                # "An address is <address_help>." (address book)
     min_text_digits: int             # fewest digits read as an address in free text
     max_text_digits: int
-    cedar_token_units: tuple         # tokens with their own Cedar amount limits (Ethereum: USDC); other tokens get the
+    cedar_token_units: tuple         # tokens with their own Cedar amount limits (none here); other tokens get the
                                      # recipient and time rules, their amounts bounded by the wallet contract
     quoted_unit_words: dict          # unit words the quarantined extractor reads after a number in untrusted text (an
                                      # invoice), and the unit each means; anything else is refused, never converted
-    currency_signs: dict             # a sign written before the number in such text, and its unit ("Ξ0.5")
+    currency_signs: dict             # a sign written before the number in such text, and its unit (none here)
     data_folder: str                 # signer_data/<data_folder>: this chain's wallets, local accounts, RPC choice and
                                      # sealed files (policy_wallet/config.py root); never shared between chains
     owner_wallet: str                # the wallet app the owner signs owner actions and the admin login in
@@ -85,7 +84,7 @@ class ChainSpec:
     checksum_ok: Callable[[str], bool] = field(compare=False, repr=False)   # mixed-case text: does its case check?
 
     def source_unit_alternation(self) -> str:
-        """source_unit_words as a regex alternation, in the order given (Ethereum: "eth|gwei|wei")."""
+        """source_unit_words as a regex alternation, in the order given ("strk|fri")."""
         return "|".join(re.escape(w) for w in self.source_unit_words)
 
     def asset_alternation(self, words=None) -> str:
@@ -111,20 +110,10 @@ class ChainSpec:
         return next(x for x in self.whole_asset_words if self.asset_words[x] == self.asset_words[w])
 
     @property
-    def is_starknet(self) -> bool:
-        return self.family == "starknet"
-
-    @property
     def text_digits_label(self) -> str:
-        """How many hex digits an address in text has: "40", "50 to 64"."""
+        """How many hex digits an address in text has: "50 to 64"."""
         lo, hi = self.min_text_digits, self.max_text_digits
         return str(lo) if lo == hi else f"{lo} to {hi}"
-
-
-def _ethereum_canonical(text: str) -> str:
-    if not isinstance(text, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", text):
-        raise ChainError("an Ethereum address is exactly 0x plus 40 hex digits")
-    return text.lower()
 
 
 def _starknet_canonical(text: str) -> str:
@@ -134,12 +123,6 @@ def _starknet_canonical(text: str) -> str:
     if value == 0 or value >= STARKNET_ADDRESS_BOUND:
         raise ChainError("not a Starknet address: zero, or outside the address range (below 2**251 - 256)")
     return f"0x{value:064x}"
-
-
-def _ethereum_checksum_ok(text: str) -> bool:
-    """EIP-55."""
-    from eth_utils import is_checksum_address
-    return is_checksum_address(text)
 
 
 def starknet_checksum(address: str) -> str:
@@ -164,8 +147,10 @@ def _starknet_checksum_ok(text: str) -> bool:
     return full[2:].endswith(digits) and full[2:][:-len(digits)].strip("0") == ""
 
 
-ETH_CAPABILITIES = frozenset({"send", "send_token", "pause", "swap", "wrap", "lend", "nft", "private"})
 STARKNET_CAPABILITIES = frozenset({"send", "send_token", "pause"})
+# Networks this build does not serve: how a request names one, and its Cedar chain id. A request naming one is refused
+# as "another network" (core.types, the intent reader), never read as a payment on Starknet.
+OTHER_NETWORKS = {"ethereum sepolia": 11155111, "ethereum": 11155111}
 
 
 def _sn_id(name: str) -> int:
@@ -174,24 +159,8 @@ def _sn_id(name: str) -> int:
 
 
 CHAINS: dict[str, ChainSpec] = {
-    "ethereum-sepolia": ChainSpec(
-        key="ethereum-sepolia", family="ethereum", name="Ethereum Sepolia", native_symbol="ETH",
-        units={"ETH": 18, "gwei": 9, "wei": 0}, base_unit="wei", cedar_chain_id=11155111,
-        unit_words={"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"},
-        source_unit_words=("eth", "gwei", "wei"),
-        asset_words={"usdc": "USDC", "usdt": "USDT", "dai": "DAI", "eth": "ETH", "ether": "ETH", "wei": "ETH", "gwei": "ETH"},
-        subunit_words=("gwei", "wei"), text_names=("sepolia",), short_name="Sepolia",
-        foreign_names=("ethereum sepolia", "ethereum"), own_wallet_words=("metamask", "sepolia", "eth", "ethereum"),
-        explorer_tx="https://sepolia.etherscan.io/tx/{}", explorer_address="https://sepolia.etherscan.io/address/{}",
-        capabilities=ETH_CAPABILITIES, hex_digits=40, min_text_digits=40, max_text_digits=40,
-        address_form="0x plus 40 ASCII hex digits", address_name="0x-prefixed 40-hex-digit address",
-        address_short="0x + 40 hex", address_help="0x followed by 40 hex characters", cedar_token_units=("USDC",),
-        quoted_unit_words={"eth": "ETH", "ether": "ETH", "ethereum": "ETH", "gwei": "gwei", "wei": "wei"},
-        currency_signs={"Ξ": "ETH"}, data_folder="policy_wallet", owner_wallet="MetaMask",
-        wallet_contract="PolicyWallet",
-        canonical=_ethereum_canonical, checksum_ok=_ethereum_checksum_ok),
     "starknet-sepolia": ChainSpec(
-        key="starknet-sepolia", family="starknet", name="Starknet Sepolia", native_symbol="STRK",
+        key="starknet-sepolia", name="Starknet Sepolia", native_symbol="STRK",
         units={"STRK": 18, "fri": 0}, base_unit="fri", cedar_chain_id=_sn_id("SN_SEPOLIA"),
         unit_words={"strk": "STRK", "fri": "fri"},
         source_unit_words=("strk", "fri"),
@@ -200,7 +169,7 @@ CHAINS: dict[str, ChainSpec] = {
         # amount written in them has no unit, and the reader asks which one is meant.
         asset_words={"strk": "STRK", "eth": "ETH", "ether": "ETH", "usdc": "USDC", "usdt": "USDT", "dai": "DAI", "fri": "STRK"},
         subunit_words=("fri",), text_names=("starknet sepolia", "starknet", "sepolia"), short_name="Starknet Sepolia",
-        foreign_names=("starknet sepolia", "starknet"), own_wallet_words=("argent", "braavos", "starknet", "sepolia", "strk"),
+        own_wallet_words=("argent", "braavos", "starknet", "sepolia", "strk"),
         explorer_tx="https://sepolia.voyager.online/tx/{}", explorer_address="https://sepolia.voyager.online/contract/{}",
         capabilities=STARKNET_CAPABILITIES, hex_digits=64, min_text_digits=STARKNET_MIN_HEX_DIGITS, max_text_digits=64,
         address_form="0x plus 1 to 64 hex digits, below 2**251 - 256 (a Starknet address)",
@@ -211,7 +180,7 @@ CHAINS: dict[str, ChainSpec] = {
         owner_wallet="Argent X or Braavos", wallet_contract="IcebergAccount",
         canonical=_starknet_canonical, checksum_ok=_starknet_checksum_ok),
 }
-DEFAULT_CHAIN = "ethereum-sepolia"
+DEFAULT_CHAIN = "starknet-sepolia"
 
 _active: ChainSpec | None = None
 
@@ -241,19 +210,18 @@ def set_active(key: str) -> ChainSpec:
 
 
 def other_networks(spec: ChainSpec | None = None) -> dict:
-    """name -> Cedar chain id of every other chain this engine knows, as a request names it (ChainSpec.foreign_names)."""
-    spec = spec or active()
-    return {n: other.cedar_chain_id for other in CHAINS.values() if other.key != spec.key for n in other.foreign_names}
+    """name -> Cedar chain id of every network a request may name that this engine does not run on (OTHER_NETWORKS)."""
+    return dict(OTHER_NETWORKS)
 
 
 def unit_list(spec: ChainSpec | None = None) -> str:
-    """The native asset's units in a sentence: "ETH, gwei or wei"; "STRK or fri"."""
+    """The native asset's units in a sentence: "STRK or fri"."""
     units = list((spec or active()).units)
     return units[0] if len(units) == 1 else ", ".join(units[:-1]) + " or " + units[-1]
 
 
 def a_native(spec: ChainSpec | None = None) -> str:
-    """"an ETH" / "a STRK": the native symbol with its article."""
+    """"a STRK": the native symbol with its article."""
     symbol = (spec or active()).native_symbol
     return ("an " if symbol[0] in "AEIOU" else "a ") + symbol
 
@@ -271,10 +239,8 @@ def has(capability: str) -> bool:
 def address_regex_source(spec: ChainSpec | None = None, prefix: str = "0x") -> str:
     """The address as a regex fragment, for building larger patterns.
 
-    Ethereum: exactly the fragment the engine always used, 0x[0-9a-fA-F]{40}, so every Ethereum pattern built from
-    it behaves as before (each call site keeps its own boundaries). Starknet: the variable length needs its own
-    guards, or a longer hex run would match in part, so the fragment refuses a hex digit or letter right before
-    "0x" and a hex digit right after the last digit."""
+    The variable length needs its own guards, or a longer hex run would match in part, so the fragment refuses a hex
+    digit or letter right before "0x" and a hex digit right after the last digit (a fixed length needs none)."""
     spec = spec or active()
     lo, hi = spec.min_text_digits, spec.max_text_digits
     if lo == hi:

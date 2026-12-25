@@ -15,7 +15,7 @@ that matched.
 
 The signer, not the agent, computes every context value Cedar sees (CEDAR_SCHEMA): recipient, whether
 it is a contact (signer's own address book), chain id (signer config), hour (signer clock), amounts as
-ceil/floor gwei (see conditions.py), and the 24h total from the signer's own send ledger.
+ceil/floor units of 10**9 base units (see conditions.py), and the 24h total from the signer's own send ledger.
 Fails closed: any parse, compile, validation or Cedar error -> rejected / not allowed.
 
 propose() order: parse (parse_rule / Rule) -> apply_changes (candidate set, not live) -> validate (Cedar
@@ -24,8 +24,7 @@ exact loosening -> warnings appended to the readback as "WARNING: ..." lines).
 """
 
 # TUNABLE PARAMETERS
-MAX_SEND_WEI = 1000 * 10 ** 18    # built-in ceiling per send (1000 ETH; 1000 STRK on Starknet) that holds even with an empty rulebook; owner rules only tighten it
-CHAIN_ID = 11155111           # Sepolia; the chain this signer sends on
+MAX_SEND_WEI = 1000 * 10 ** 18    # built-in ceiling per send (1000 STRK) that holds even with an empty rulebook; owner rules only tighten it
 PRINCIPAL = 'User::"owner"'
 RESOURCE = 'Wallet::"main"'
 ACTION_ID = "send_transaction"
@@ -41,7 +40,6 @@ action send_transaction appliesTo {
     to: String, to_is_contact: Bool, chain_id: Long, hour_utc: Long,
     value_gwei_ceil: Long, value_gwei_floor: Long,
     spent_24h_gwei_ceil: Long, spent_24h_gwei_floor: Long,
-    usdc_units: Long, usdc_spent_24h_units: Long, nft_mints_24h: Long,
     recipient_is_untrusted_email: Bool
   }
 };
@@ -73,8 +71,7 @@ import cedarpy
 
 from core import Address, Wei, chain, format_wei
 
-from .conditions import CEDAR_LONG_MAX, GWEI, format_usdc, make_resolver, to_cedar
-from .edit_schema import USDC_UNIT
+from .conditions import CEDAR_LONG_MAX, GWEI, make_resolver, to_cedar
 from .edit_schema import MAX_CHANGES
 from . import smt
 from .rules import (AddRule, Change, PolicyError, RemoveRule, Rule, apply_changes, describe_change, parse_rule)
@@ -118,7 +115,7 @@ class PolicyEngine:
         self.contacts = dict(contacts)
         self._contact_addrs = frozenset(self.contacts.values())
         self._resolve = make_resolver(self.contacts)
-        self.chain_id = chain.active().cedar_chain_id if chain_id is None else chain_id   # Ethereum Sepolia: CHAIN_ID
+        self.chain_id = chain.active().cedar_chain_id if chain_id is None else chain_id
         self.rules = tuple(rules)
         self.version = version
         self.cedar_json = validate(self.rules)
@@ -188,10 +185,7 @@ class PolicyEngine:
     # ---- enforcement ----
 
     def context(self, to: Address, amount: Wei, spent_24h_before: Wei, now: float,
-                recipient_is_untrusted_email: bool = False, usdc_units: int = 0, usdc_spent_24h_before: int = 0,
-                nft_mints_24h: int = 0) -> dict:
-        """usdc_units: USDC given up by this action (a token send or swap; 0 for an ETH send), in base units.
-        nft_mints_24h: for an NFT mint, mints in the last 24h including this one; 0 for every other action."""
+                recipient_is_untrusted_email: bool = False) -> dict:
         total = amount.value + spent_24h_before.value
         return {
             "to": str(to), "to_is_contact": to in self._contact_addrs, "chain_id": self.chain_id,
@@ -199,28 +193,19 @@ class PolicyEngine:
             "value_gwei_ceil": -(-amount.value // GWEI), "value_gwei_floor": amount.value // GWEI,
             "spent_24h_gwei_ceil": -(-total // GWEI), "spent_24h_gwei_floor": total // GWEI,
             "recipient_is_untrusted_email": bool(recipient_is_untrusted_email),
-            "usdc_units": int(usdc_units), "usdc_spent_24h_units": int(usdc_units) + int(usdc_spent_24h_before),
-            "nft_mints_24h": int(nft_mints_24h),
         }
 
     def authorize(self, to: Any, amount: Any, spent_24h_before: Any = Wei(0), now: float | None = None,
-                  proposal: Proposal | None = None, recipient_is_untrusted_email: bool = False,
-                  usdc_units: int = 0, usdc_spent_24h_before: int = 0, nft_mints_24h: int = 0) -> Verdict:
+                  proposal: Proposal | None = None, recipient_is_untrusted_email: bool = False) -> Verdict:
         """Would this send be allowed under the committed rules (or, dry run, under `proposal`'s rules)?
         Never raises."""
         if type(to) is not Address or type(amount) is not Wei or type(spent_24h_before) is not Wei:
             return Verdict(False, (), ("to must be an Address and amounts Wei",))
-        if type(usdc_units) is not int or type(usdc_spent_24h_before) is not int or min(usdc_units, usdc_spent_24h_before) < 0:
-            return Verdict(False, (), ("USDC amounts must be whole base units",))
-        if type(nft_mints_24h) is not int or not 0 <= nft_mints_24h < CEDAR_LONG_MAX:
-            return Verdict(False, (), ("the NFT mint count must be a whole number",))
         if amount.value > MAX_SEND_WEI:
             return Verdict(False, (), (f"send above the built-in {format_wei(Wei(MAX_SEND_WEI))} ceiling",))
         ctx = self.context(to, amount, spent_24h_before, time.time() if now is None else now,
-                           recipient_is_untrusted_email=recipient_is_untrusted_email,
-                           usdc_units=usdc_units, usdc_spent_24h_before=usdc_spent_24h_before,
-                           nft_mints_24h=nft_mints_24h)
-        if ctx["spent_24h_gwei_ceil"] > CEDAR_LONG_MAX or ctx["usdc_spent_24h_units"] > CEDAR_LONG_MAX:
+                           recipient_is_untrusted_email=recipient_is_untrusted_email)
+        if ctx["spent_24h_gwei_ceil"] > CEDAR_LONG_MAX:
             return Verdict(False, (), ("amount too large to evaluate",))
         if proposal is None:
             return _authorize(self._policy_set, ctx)
@@ -242,9 +227,9 @@ class PolicyEngine:
             return Verdict(False, (), (f"{type(e).__name__}: {e}",))
 
     def explain(self, verdict: Verdict, rules: tuple[Rule, ...] | None = None, *,
-                spent_24h: Wei | None = None, usdc_spent_24h: int | None = None) -> str:
+                spent_24h: Wei | None = None) -> str:
         """The owner-facing denial: outcome first, then the rules Cedar named (rule ids and Cedar errors stay in
-        verdict.reasons / verdict.errors). `spent_24h` / `usdc_spent_24h`: the amounts already sent in the window,
+        verdict.reasons / verdict.errors). `spent_24h`: the amount already sent in the window,
         shown next to a 24-hour rule so the owner sees how much of it is used."""
         by_id = {r.id: r for r in (self.rules if rules is None else rules)}
         parts = []
@@ -256,8 +241,6 @@ class PolicyEngine:
             fields = {(c.source, c.field) for c in rule.conditions}
             if ("system", "spent_24h") in fields and spent_24h is not None:
                 text += f" (you have sent {format_wei(spent_24h)} in the last 24 hours)"
-            if ("system", "usdc_spent_24h") in fields and usdc_spent_24h is not None:
-                text += f" (you have sent {format_usdc(usdc_spent_24h)} {USDC_UNIT} in the last 24 hours)"
             parts.append(text)
         if "forbid_untrusted_email" in verdict.reasons:
             parts.append("the recipient came from an email or document and is not one of your contacts")

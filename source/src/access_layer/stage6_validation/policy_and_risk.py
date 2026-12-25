@@ -1,11 +1,10 @@
 # TUNABLE PARAMETERS
 # (none)
 
-"""Stage 6 policy & risk limit checks (P1-P4, swap oracle limits, Aave risk/fees)."""
-from access_layer.aave.evaluate import Policy as AavePolicy
+"""Stage 6 policy & risk limit checks (P1-P4)."""
 from access_layer.stage6_validation.graphs import run_stage
 
-__all__ = ["AavePolicy", "evaluate_policy_and_risk"]
+__all__ = ["evaluate_policy_and_risk"]
 
 
 def evaluate_policy_and_risk(ctx) -> dict:

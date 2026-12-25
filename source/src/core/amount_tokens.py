@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-# UNIT_WORDS: lowercased word -> canonical unit, the active chain's (core.chain); Ethereum: eth, ether, gwei, wei
+# UNIT_WORDS: lowercased word -> canonical unit, the active chain's (core.chain); Starknet Sepolia: strk, fri
 PERCENT_WORDS = ("percent", "pct")         # "10 percent"; the "%" sign is always a percent marker
 MAX_UNIT_GAP = 2                           # spaces/tabs allowed between a number and its unit
 FRACTION_CUES = (                          # a fraction step is allowed only if USER text contains one of these
@@ -12,11 +12,11 @@ FRACTION_CUES = (                          # a fraction step is allowed only if 
 
 """T1: code reads the amounts. Splits USER text into whole amount tokens with their units.
 
-    tokenize("send 0.5 ETH and 250 gwei, 10% or 3 apples")
-      -> amount "0.5 ETH" (unit ETH), amount "250 gwei" (unit gwei), percent "10%", bare "3"
+    tokenize("send 0.5 STRK and 250 fri, 10% or 3 apples")
+      -> amount "0.5 STRK" (unit STRK), amount "250 fri" (unit fri), percent "10%", bare "3"
 
 Only an `amount` token (ASCII digits + a known unit word) can become a Wei amount. The planner may
-quote only a whole amount token (`"0.5 ETH"`), never part of one (`"5 ETH"`, `"0.5"`), and never
+quote only a whole amount token (`"0.5 STRK"`), never part of one (`"5 STRK"`, `"0.5"`), and never
 writes a unit: the unit is read from the token here. A number with no unit ("send 2 to bob") is a
 `bare` token and can never be an amount, so the request ends in clarify instead of a guessed unit.
 
@@ -52,7 +52,7 @@ class AmountToken:
     end: int
     text: str
     number: str           # the digits as written, e.g. "0.5"
-    unit: str | None      # canonical unit for kind == "amount" (Ethereum "ETH" | "gwei" | "wei"), else None
+    unit: str | None      # canonical unit for kind == "amount" (Starknet Sepolia "STRK" | "fri"), else None
     wei: Wei | None       # exact value for kind == "amount"
 
     @property
@@ -74,7 +74,7 @@ def _is_word_char(c: str) -> bool:
 def is_whole(text: str, start: int, end: int) -> bool:
     """True if text[start:end] is not glued to a neighbouring word or number.
 
-    "bob" in "bobby" -> False. "5 ETH" in "0.5 ETH" -> False (a '.' or ',' followed/preceded by a digit
+    "bob" in "bobby" -> False. "5 STRK" in "0.5 STRK" -> False (a '.' or ',' followed/preceded by a digit
     continues a number). "bob" in "to bob." -> True.
     """
     if not (0 <= start < end <= len(text)):
@@ -101,7 +101,7 @@ def _continues_number_before(text: str, start: int) -> bool:
 
 
 def address_tokens(text: str) -> list[AddressToken]:
-    """Whole addresses in the active chain's text form (Ethereum: 0x + 40 hex). A longer or shorter hex run is not
+    """Whole addresses in the active chain's text form (Starknet: 0x + 50 to 64 hex). A longer or shorter hex run is not
     an address token."""
     spec = chain.active()
     out = []

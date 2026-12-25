@@ -1,10 +1,6 @@
 # TUNABLE PARAMETERS
 TURNS_SHOWN = 32          # turns sent to the UI: all of them (agent.conversation.MAX_TURNS caps a conversation)
 MAX_REPLY_CHARS = 1000    # one reply, same cap as agent.clarification.MAX_REPLY
-# A question about a request the router tagged with one of these intents is never turned into a transfer / swap-quote
-# draft: the draft model read "wrap some eth" and "borrow some eth from aave" as transfers and replaced the planner's
-# question with "How much would you like to send?" / "Who should receive the transfer?".
-NO_DRAFT_INTENTS = frozenset({"wrap", "protocol", "nft", "contacts", "spending_rules", "email"})
 # An answer to a question that is not about a draft (a request the planner keeps planning) and contains one of these
 # goes to the local planner model to decide whether it drops the whole request ("forget it", "don't send it after
 # all") or only changes a value ("cancel the 0.5, make it 0.3"). Any other such reply never pays for that call. A
@@ -14,11 +10,11 @@ CANCEL_HINT = r"\b(?:cancel|abort|stop|drop|scrap|quit|forget|never ?mind|nvm|do
 """Multi-turn conversations for the native UI: the engine side of `agent.conversation`.
 
 Multi-turn requests for the native UI: typed
-transfer and swap-quote drafts that the user fills and revises over several replies, questions with
+transfer drafts that the user fills and revises over several replies, questions with
 suggested answers (contacts, assets, a contact confirmation), pausing, and answering a planner or
 checker clarification: the answer is added as its own USER segment and the planner reads the request, each
 question and each answer as one conversation (`PLLM(questions=...)`), quoting every value from the turn it is
-in. When the question is about a request that is one transfer or swap quote in the user's own words, the
+in. When the question is about a request that is one transfer in the user's own words, the
 conversation becomes a draft instead (`clarification.draft_from_request`): it keeps the request's values and the one
 value being asked about, and each answer updates that state. Other requests keep that follow-up planning; no answer
 replaces the request. The fee-fallback recipient slot is still filled into the request in code. A draft runs, as soon
@@ -116,7 +112,7 @@ def view(conv, book) -> dict | None:
         "request": [visible_text(sg.content) for sg in conv.original if sg.source is Source.USER],
         "turns": [{"user": visible_text(str(t["user"])), "result": str(t["result"])} for t in conv.turns[-TURNS_SHOWN:]],
         "command": command, "can_submit": can_submit,
-        "submit_label": "run reviewed draft" if conv.action == "transfer" else "get swap quote",
+        "submit_label": "run reviewed draft",
         "prepared": bool(command and command == conv.prepared_command),
         "reads": bool(conv.read_results),
         "open": bool(draft or question),
@@ -138,7 +134,7 @@ def _finish(conv, book, *, reviewed=False):
             conv.transfer, conv.fields, conv.unresolved = False, {}, {}
             conv.suggested, conv.declined, conv.prompts, conv.choices = {}, {}, {}, {}
         for call in execution.get("calls", []):
-            if call.get("fn") in {"get_swap_quote", "get_balance", "get_token_balance", "get_lending_position"}:
+            if call.get("fn") in {"get_balance", "get_token_balance"}:
                 value = (call.get("result") or {}).get("value")
                 if value is not None:
                     conv.read_results[call["step"]] = (call["fn"], value)
@@ -172,7 +168,7 @@ def _reply_text(params) -> str:
 
 def _rerun(conv, said: str, request: str, book, event) -> dict:
     """Run `request` as the conversation's whole request, with a fresh planner."""
-    run = execute(conv.replace_request(said, request), event, before_save=_finish(conv, book), private=conv.private)
+    run = execute(conv.replace_request(said, request), event, before_save=_finish(conv, book))
     return _result(conv, book, run)
 
 
@@ -186,14 +182,14 @@ def _result(conv, book, run=None, notice=None) -> dict:
 
 
 def _adopt(conv, book) -> None:
-    """A run asked a question about the request: make the conversation a draft when the request is one transfer or
-    swap quote in the user's own words (clarification.draft_from_request). Anything else, or a model failure, keeps
-    the question for follow-up planning."""
+    """A run asked a question about the request: make the conversation a draft when the request is one transfer in
+    the user's own words (clarification.draft_from_request). Anything else, or a model failure, keeps the question
+    for follow-up planning."""
     from agent.clarification import draft_from_request
     from llm.client import PLLMUnavailable, ollama_chat
     from verify.fees import FALLBACK_RECIPIENT_SLOT
-    if (not conv.question or conv.terminal or conv.private or conv.attachments or conv.answers
-            or (conv.ask or {}).get("slot") == FALLBACK_RECIPIENT_SLOT or NO_DRAFT_INTENTS & set(conv.intents)):
+    if (not conv.question or conv.terminal or conv.attachments or conv.answers
+            or (conv.ask or {}).get("slot") == FALLBACK_RECIPIENT_SLOT):
         return
     try:
         draft_from_request(conv, conv.request_text(), book, ollama_chat, ask=conv.ask, question=conv.question)
@@ -218,8 +214,7 @@ def _submit(conv, book, event) -> dict:
     from llm import PLLM
     planner = (PLLM(reviewed_transfer=command)
                if reviewed and conv.action == "transfer" else None)
-    run = execute(conv.original, event, planner=planner, before_save=_finish(conv, book, reviewed=reviewed),
-                  private=conv.private)
+    run = execute(conv.original, event, planner=planner, before_save=_finish(conv, book, reviewed=reviewed))
     return _result(conv, book, run)
 
 
@@ -264,14 +259,10 @@ def op_start(params: dict, event) -> dict:
 
     segments = _segments(params)
     label = params.get("label") if isinstance(params.get("label"), str) else None
-    private = params.get("private", False)
-    if not isinstance(private, bool):
-        raise EngineError("bad_request", "private must be true or false")
     book = _book()
 
     def fresh():
         conv = Conversation(_SCOPE)
-        conv.private = private   # every later turn of this conversation plans and pays through the private vault
         conv.original = segments.copy()
         conv.attachments = [s for s in segments if s.source is not Source.USER]
         _C.conv = conv
@@ -282,13 +273,12 @@ def op_start(params: dict, event) -> dict:
     text = (users[0] if users else "").strip()
 
     def run():
-        out = execute(segments, event, label=label and label[:200], before_save=_finish(conv, book), private=private)
+        out = execute(segments, event, label=label and label[:200], before_save=_finish(conv, book))
         _adopt(conv, book)
         return _result(conv, book, out)
 
-    if private or len(text) > MAX_REPLY_CHARS or conv.attachments or len(users) > 1:
-        # the draft shortcut reads one USER text and builds a public transfer; anything else, and every private
-        # request (the private planner asks its own questions), gets the full pipeline
+    if len(text) > MAX_REPLY_CHARS or conv.attachments or len(users) > 1:
+        # the draft shortcut reads one USER text and builds a transfer; anything else gets the full pipeline
         return run()
     admitted = sanitize(segments)
     if admitted.decision != "pass":
@@ -369,8 +359,7 @@ def op_reply(params: dict, event) -> dict:
             segments, questions = conv.answer(text)
             from llm import PLLM
             run = execute(segments, event, planner=PLLM(questions=questions, previous_plan=conv.last_plan),
-                          before_save=_finish(conv, book),
-                          private=conv.private)
+                          before_save=_finish(conv, book))
             return _result(conv, book, run)
         else:
             raise ValueError("Nothing is waiting for an answer. Start a new request instead.")

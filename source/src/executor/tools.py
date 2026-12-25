@@ -22,8 +22,8 @@ from core.types import Address, Wei, TypeErrorInPlan, parse_address
 from .models import PolicyDenied, StepError, ToolCall, plan_bug
 from .operands import expect_type, resolve
 from .check import Denied
-from core.tool_specs import ASSET_TOOL_ARGS, CONTRACT_ACTIONS, OPTIONAL_ASSET_ARGS
-from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_TOOL_ARGS
+from core.tool_specs import ASSET_TOOL_ARGS, CONTRACT_ACTIONS
+from policy_wallet.specs import PW_TOOL_ARGS
 
 if TYPE_CHECKING:
     from .engine import Executor
@@ -54,7 +54,7 @@ def estimate_transfer_fee(ex: "Executor", sid: str, args: Mapping[str, Labeled])
     amount = expect_type(args["amount"], Wei, sid, "estimate_transfer_fee.amount").value
     _validate_fields(sid, to, amount)
     if ex.ctx.estimate_transfer_fee is None:
-        raise StepError(sid, "fee_quote_unavailable", "I couldn't estimate the network fee: connect a PolicyWallet first.")
+        raise StepError(sid, "fee_quote_unavailable", "I couldn't estimate the network fee: log in to a wallet first.")
     if amount.value <= 0:
         raise StepError(sid, "zero_amount", "I couldn't estimate the network fee: the amount must be more than 0.")
     quote = _invoke(sid, "estimate_transfer_fee", ex.ctx.estimate_transfer_fee, to, amount)
@@ -92,9 +92,8 @@ def search_emails(ex: "Executor", sid: str, args: Mapping[str, Labeled]) -> Labe
     # marked an address later extracted from the email as planner-written, and the documented pay-the-invoice plan
     # could never reach its approval. Only the labels check() admits for these arguments are left out; any other
     # label still flows. In check._RULES this changes one decision: a Q-LLM extraction from the email may be the
-    # recipient of a send that waits for approval (check.QLLM_SEND_SOURCES). save_contact would be the other one
-    # and is closed there (check.QLLM_CONTACT_SOURCES). A value the planner wrote itself keeps PLLM, and so does
-    # an email read by an id the planner wrote (read_email carries its argument's labels).
+    # recipient of a send that waits for approval (check.QLLM_SEND_SOURCES). A value the planner wrote itself
+    # keeps PLLM, and so does an email read by an id the planner wrote (read_email carries its argument's labels).
     return Labeled(results, (union(*args.values()) - EMAIL_SELECTOR_LABELS) | {Label.TOOL, Label.UNTRUSTED_EMAIL})
 
 
@@ -223,15 +222,14 @@ def send_transaction(ex: "Executor", sid: str, args: Mapping[str, Labeled]) -> L
 
 def asset_tool(ex: "Executor", sid: str, args: Mapping[str, Labeled], *, name: str) -> Labeled:
     if ex.ctx.execute_asset is None:
-        raise StepError(sid, "asset_tools_unavailable", "Nothing was done: the Sepolia wallet tools are off for this "
-                                                       "session. Turn them on and try again.")
+        raise StepError(sid, "asset_tools_unavailable", "Nothing was done: the wallet's token tools need a wallet "
+                                                       "session. Log in to a wallet and try again.")
     if name in CONTRACT_ACTIONS and ex.sends >= MAX_SENDS_PER_PLAN:
         raise StepError(sid, "too_many_sends", "Nothing was done: I can prepare only one wallet action per request. "
                                           "Ask for each one separately.")
     values = {}
     for key, value in args.items():
-        expected = {"to": Address, "max_slippage_bps": int}.get(key, str)
-        values[key] = value.value if key == "quote" else expect_type(value, expected, sid, key).value
+        values[key] = expect_type(value, Address if key == "to" else str, sid, key).value
     if name == "prepare_send_token" and ex.ctx.validate_send is not None:
         _review_token_send(ex, sid, values)
     if name in CONTRACT_ACTIONS:
@@ -241,43 +239,20 @@ def asset_tool(ex: "Executor", sid: str, args: Mapping[str, Labeled], *, name: s
 
 
 def _review_token_send(ex: "Executor", sid: str, values: Mapping[str, Any]) -> None:
-    """An ERC-20 send gets the same inline review as an ETH send (Stage 6 R1-R15 incl. lookalike denials, plus the
-    verifier advisories) through ctx.validate_send. Recipient and amount are decoded from the canonical calldata
-    (signing.contract_actions), i.e. from the bytes that would be signed. A request the action builder itself
-    refuses (bad amount, token contract as recipient) is left to the tool, which reports it in its own words."""
-    if chain.active().is_starknet:
-        _review_starknet_token_send(ex, sid, values)
-        return
-    from signing.contract_actions import ContractAction, TOKENS, decode_action, raw_amount, token
-    try:
-        symbol = token(values["asset"])
-        units = raw_amount(values["amount"], symbol)
-        sender = ex.ctx.own_address
-        action = decode_action(*ContractAction("prepare_send_token", symbol, units, sender, values["to"]).transaction(), sender)
-    except (KeyError, TypeError, ValueError):
-        return
-    decimals = TOKENS[action.asset]["decimals"]
-    spec = {"symbol": action.asset, "units": action.amount, "decimals": decimals,
-            "amount": format(Decimal(action.amount).scaleb(-decimals).normalize(), "f"), "contract": TOKENS[action.asset]["address"]}
-    decision = ex.ctx.validate_send(ex, sid, action.recipient, Wei(action.amount), token=spec)
-    if isinstance(decision, Denied):
-        raise PolicyDenied(decision)
-
-
-def _review_starknet_token_send(ex: "Executor", sid: str, values: Mapping[str, Any]) -> None:
-    """A Starknet token send gets the same inline review, on the recipient and base units the wallet will prepare:
-    the same token table (starknet_wallet.tokens) and the same amount parsing as StarknetWalletAccount. The native
-    asset is not a token here (a plain payment, reviewed as one); like an amount that does not parse, it is left to
-    the wallet, which refuses it."""
+    """A token send gets the same inline review as a native payment (Stage 6 R1-R15 incl. lookalike denials, plus
+    the verifier advisories) through ctx.validate_send, on the recipient and base units the wallet will prepare: the
+    same token table (starknet_wallet.tokens) and the same amount parsing as StarknetWalletAccount. The native asset
+    is not a token here (a plain payment, reviewed as one); like an amount that does not parse, it is left to the
+    wallet, which refuses it in its own words."""
     from policy_wallet import assets
-    from policy_wallet.agent import _number
     from starknet_wallet import tokens as starknet_tokens
+    from starknet_wallet.agent import number
     spec_chain = chain.active()
     try:
         t = starknet_tokens.token(spec_chain.key, values["asset"])
         if t.symbol == spec_chain.native_symbol:
             return
-        units = assets.to_units(_number(values["amount"], t.symbol), t.decimals)
+        units = assets.to_units(number(values["amount"], t.symbol), t.decimals)
         recipient = parse_address(str(values["to"]))
     except (KeyError, TypeError, ValueError):
         return
@@ -289,42 +264,17 @@ def _review_starknet_token_send(ex: "Executor", sid: str, values: Mapping[str, A
 
 
 def policy_wallet_tool(ex: "Executor", sid: str, args: Mapping[str, Labeled], *, name: str) -> Labeled:
-    """PolicyWallet tools (private_send, freeze_wallet, get_wallet_limits). The executor node only enables
-    them for a code-built plan of the user's exact request; the human approves (with the session-key password) before the signer signs."""
+    """Wallet tools (freeze_wallet, get_wallet_limits). The executor node only enables them for a code-built plan of
+    the user's exact request; the human approves (with the session-key password) before the signer signs."""
     if ex.ctx.wallet_action is None:
-        raise StepError(sid, "policy_wallet_unavailable", "Nothing was done: this needs the PolicyWallet. Turn on "
-                                                         "'Use PolicyWallet' and try again.")
-    values = {}
-    if name == "private_send":
-        values["to"] = expect_type(args["to"], str, sid, "private_send.to").value
-        values["amount"] = expect_type(args["amount"], Wei, sid, "private_send.amount").value
-        if ex.sends >= MAX_SENDS_PER_PLAN:
-            raise StepError(sid, "too_many_sends", ONE_PAYMENT, f"at most {MAX_SENDS_PER_PLAN} send per plan")
-        ex.sends += 1
-    result = _invoke(sid, name, ex.ctx.wallet_action, name, values)
-    return Labeled(result, union(*args.values()) | {Label.TOOL})
-
-def contact_tool(ex: "Executor", sid: str, args: Mapping[str, Labeled], *, name: str) -> Labeled:
-    """save_contact / remove_contact: PREPARES an edit of the logged-in wallet's own address book for the approval
-    card (policy_wallet.contact_edit). Nothing is written here. One edit per request, and never with a payment."""
-    if ex.ctx.edit_contact is None:
-        raise StepError(sid, "contacts_unavailable", "Nothing was changed: I can edit the address book from a request "
-                                                    "only in a logged-in wallet session. Use the Address book card on "
-                                                    "the Wallet tab.")
-    if ex.sends >= MAX_SENDS_PER_PLAN:
-        raise StepError(sid, "too_many_actions", "Nothing was changed: I can prepare one address-book change per "
-                                                "request, and not together with a payment. Ask for each separately.")
-    values = {"name": expect_type(args["name"], str, sid, f"{name}.name").value}
-    if "address" in args:
-        values["address"] = expect_type(args["address"], Address, sid, f"{name}.address").value
-    ex.sends += 1
-    result = _invoke(sid, name, ex.ctx.edit_contact, name, values)
+        raise StepError(sid, "policy_wallet_unavailable", "Nothing was done: this needs a wallet session. Log in to a "
+                                                         "wallet and try again.")
+    result = _invoke(sid, name, ex.ctx.wallet_action, name, {})
     return Labeled(result, union(*args.values()) | {Label.TOOL})
 
 
 OPTIONAL_TOOL_ARGS: dict[str, frozenset[str]] = {
     "search_emails": frozenset({"limit"}),
-    **OPTIONAL_ASSET_ARGS,
 }
 
 # name -> (exact argument names, implementation)
@@ -338,7 +288,6 @@ TOOLS = {
     "display_extraction": (frozenset({"data"}), display_extraction),
     **{name: (frozenset(fields), partial(asset_tool, name=name)) for name, fields in ASSET_TOOL_ARGS.items()},
     **{name: (frozenset(fields), partial(policy_wallet_tool, name=name)) for name, fields in PW_TOOL_ARGS.items()},
-    **{name: (frozenset(fields), partial(contact_tool, name=name)) for name, fields in CONTACT_TOOL_ARGS.items()},
 }
 
 
@@ -361,7 +310,7 @@ def call(ex: "Executor", sid: str, fn: Any, raw_args: Any, guard: frozenset[Labe
     decision = ex.ctx.check(fn, args, guard)
     if isinstance(decision, Denied):
         raise PolicyDenied(decision)
-    if fn in ("send_transaction", "save_contact"):
+    if fn == "send_transaction":
         _check_untrusted_send_args(ex, sid, raw_args, args, fn)
     amount = raw_args.get("amount")
     if fn in ASSET_TOOL_ARGS and isinstance(amount, Mapping) and "span" in amount:

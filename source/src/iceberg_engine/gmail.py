@@ -68,11 +68,9 @@ def _paths() -> tuple[Path, Path]:
 
 
 def _owner() -> str | None:
-    """Whose Gmail connection applies now: the logged-in PC account's address (lower case), else "wallet:<id>" of the
-    logged-in session wallet (no PC account), else None (nobody: no Gmail)."""
+    """Whose Gmail connection applies now: "wallet:<id>" of the logged-in session wallet, else None (nobody: no
+    Gmail)."""
     from . import auth
-    if auth._A.account:
-        return auth._A.account.lower()
     sid = auth.session_id()
     return f"wallet:{sid}" if sid else None
 

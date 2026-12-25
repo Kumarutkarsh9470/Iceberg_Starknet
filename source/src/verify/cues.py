@@ -54,7 +54,7 @@ OTHER_NETWORKS = ("mainnet", "main net", "polygon", "arbitrum", "optimism", "bsc
                   "goerli", "holesky", "gnosis", "zksync", "on base", "base network", "base chain")
 SOURCE_WALLET_BASE = ("own", "main", "current", "policy", "policywallet", "usual", "default")
 # "from my <word> wallet" with any other word names another wallet: these, and the chain's own (ChainSpec.own_wallet_words;
-# Ethereum: metamask, sepolia, eth, ethereum)
+# Starknet: argent, braavos, starknet, sepolia, strk)
 SOURCE_WALLET_OK = chain.spec_set(lambda s: frozenset((*SOURCE_WALLET_BASE, *s.own_wallet_words)))
 # Privacy-sensitive read tools: the request must ask for that kind of data, in the user's own words.
 TOOL_INTENT_CUES = {
@@ -65,27 +65,6 @@ TOOL_INTENT_CUES = {
     "get_transaction_history": ("history", "transaction", "transactions", "transfer", "transfers", "activity",
                                 "payments", "sent", "received", "tx", "txs"),
 }
-# Aave tools: the user's words must name the tool's direction (a supply planned for "repay" moves money the other way).
-LENDING_VERB_CUES = {
-    "prepare_supply": ("supply", "supplies", "supplying", "deposit", "deposits", "depositing", "lend", "lending",
-                       "put", "add collateral", "collateralize", "collateralise", "stake"),
-    "prepare_withdraw": ("withdraw", "withdrawing", "withdrawal", "take out", "pull out", "redeem", "remove",
-                         "get back", "take back", "out of aave"),
-    "prepare_borrow": ("borrow", "borrowing", "loan", "take a loan"),
-    "prepare_repay": ("repay", "repaying", "repayment", "pay back", "pay off", "payback", "payoff", "settle",
-                      "clear"),
-}
-# ETH <-> WETH inside the PolicyWallet: the user's words should name the tool's direction. Missing words only add an
-# approval tick box (verify/checks.wrap_warnings), never a block. "convert"/"turn" fit both: the unit then decides.
-WRAP_VERB_CUES = {
-    "prepare_wrap_eth": ("wrap", "wraps", "wrapping", "convert", "converting", "turn", "turning", "change",
-                         "into weth", "to weth"),
-    "prepare_unwrap_weth": ("unwrap", "unwraps", "unwrapping", "convert", "converting", "turn", "turning", "change",
-                            "into eth", "to eth", "back to eth"),
-}
-# The word after a wrap amount ("0.5 eth"): which side of the wrap it names. OTHER: tokens no wrap takes.
-WRAP_UNIT_WORDS = {"ETH": ("eth", "ether", "ethers", "ethereum"), "WETH": ("weth", "wrapped")}
-WRAP_OTHER_TOKENS = ("usdc", "usdt", "dai", "link", "wbtc", "uni", "aave", "gho", "eurc", "pyusd", "steth", "reth")
 READ_VERBS = ("read", "check", "show", "open", "search", "look", "display", "summarize", "summarise", "fetch", "find",
               "list", "tell", "get", "extract", "see", "view")
 READ_NEGATIONS = NEGATIONS + ("ignore", "skip")   # "don't read that email", "ignore it": no read tool runs

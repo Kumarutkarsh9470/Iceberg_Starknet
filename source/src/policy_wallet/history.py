@@ -71,7 +71,7 @@ def _capped(path: Path, out: list[dict]) -> list[dict]:
     return out[-MAX_HISTORY:]
 
 
-def sent_payments(audit_path: Path, asset: str = "ETH", decimals: int = 18) -> list[dict]:
+def sent_payments(audit_path: Path, asset: str = "STRK", decimals: int = 18) -> list[dict]:
     """[{tx, to, asset, amount, confirmed_at, authorised}] oldest first, in the validator's history shape."""
     prepared, out, skipped = {}, [], 0
     for line in _lines(audit_path, strict=True):
@@ -105,11 +105,11 @@ def _show(units, decimals) -> str | None:
         return None
 
 
-def activity(audit_path: Path, native: str = "ETH") -> list[dict]:
-    """Everything this wallet's session key broadcast (ETH payments, token payments, swaps, Aave, wraps), oldest first, for the
-    payments list. [{tx, kind, to, amount, amount_eth, confirmed_at}]; `amount` is a display string with the asset,
-    e.g. "5 USDC" or "0.01 ETH -> at least 24.9 USDC". `native`: the native asset's symbol (STRK on Starknet).
-    sent_payments() stays native-only: the validator compares the native asset."""
+def activity(audit_path: Path, native: str = "STRK") -> list[dict]:
+    """Every payment this wallet's session key broadcast (native and token payments), oldest first, for the payments
+    list. [{tx, kind, to, amount, amount_eth, confirmed_at}]; `amount` is a display string with the asset, e.g.
+    "5 ETH" or "0.01 STRK"; `amount_eth` is the native amount ("_eth" is the panel's key name). `native`: the native
+    asset's symbol. sent_payments() stays native-only: the validator compares the native asset."""
     prepared, out, skipped = {}, [], 0
     for line in _lines(audit_path):
         try:
@@ -117,7 +117,7 @@ def activity(audit_path: Path, native: str = "ETH") -> list[dict]:
         except ValueError:
             skipped += 1
             continue
-        if not isinstance(e, dict) or e.get("kind") not in ("send", "token", "swap", "lend", "wrap"):
+        if not isinstance(e, dict) or e.get("kind") not in ("send", "token"):
             continue
         pid = e.get("pendingId")
         if e.get("event") == "prepared":
@@ -127,22 +127,10 @@ def activity(audit_path: Path, native: str = "ETH") -> list[dict]:
             if p["kind"] == "send":
                 eth, to = _show(p.get("valueWei"), 18), p.get("to")
                 amount = eth and f"{eth} {native}"
-            elif p["kind"] == "token":
+            else:
                 eth, to = None, p.get("to")
                 n = _show(p.get("amount"), p.get("decimals"))
                 amount = n and f"{n} {p.get('asset')}"
-            elif p["kind"] == "lend":       # Aave: "Aave supply 0.1 ETH", "Aave repay all USDC"
-                n = "all" if p.get("amount") == "max" else _show(p.get("amount"), p.get("decimals"))
-                eth = n if p.get("action") == "supply" and p.get("asset") == "ETH" and n != "all" else None
-                to, amount = None, n and f"Aave {p.get('action')} {n} {p.get('asset')}"
-            elif p["kind"] == "wrap":       # ETH <-> WETH inside the wallet: "0.1 ETH -> 0.1 WETH"
-                eth, to, n = None, None, _show(p.get("amount"), 18)
-                a, b = ("ETH", "WETH") if p.get("function") == "wrap" else ("WETH", "ETH")
-                amount = n and f"{n} {a} -> {n} {b}"
-            else:
-                eth, to = None, None
-                a, b = _show(p.get("amountIn"), p.get("decimalsIn")), _show(p.get("minOut"), p.get("decimalsOut"))
-                amount = a and b and f"{a} {p.get('assetIn')} -> at least {b} {p.get('assetOut')}"
             if not amount:
                 continue
             out.append({"tx": str(e.get("sentTx") or e.get("txHash") or pid), "kind": p["kind"], "to": to,

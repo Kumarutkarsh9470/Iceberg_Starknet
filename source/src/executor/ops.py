@@ -4,8 +4,8 @@ MAX_QUESTION_CHARS = 200
 MAX_FRACTION_DEN = 100                   # fraction(of, num, den) needs 1 <= num <= den <= this
 AMOUNT_ARITH_ALLOWED = frozenset({"user"})   # add/sub on amounts only between values with these labels, else flagged
 EXTRACT_BUDGET_S = 180.0   # total wall-clock the Q-LLM may use in one plan; later extract steps fail once spent
-# A number the user wrote right before a token word is a token amount, never the native asset ("4 USDC" cannot become
-# 4 ETH; on Starknet "4 ETH" cannot become 4 STRK). Token words: the active chain's words for its other assets
+# A number the user wrote right before a token word is a token amount, never the native asset ("4 ETH" cannot become
+# 4 STRK). Token words: the active chain's words for its other assets
 # (core.chain asset_words) and these tickers, which no supported chain sends as its native asset.
 OTHER_TICKERS = frozenset({"weth", "wbtc", "btc", "sol", "matic", "pol"})
 
@@ -93,7 +93,7 @@ def op_amount(ex: "Executor", sid: str, step: Mapping, guard: frozenset[Label]) 
                 spec = chain.active()
                 symbol = spec.asset_words.get(word, word).upper()
                 raise StepError(sid, "token_amount", f"Nothing was sent: {text.value} is a {symbol} amount in your "
-                                                     f"request, not {spec.native_symbol}. Ask for it as a {symbol} payment or swap.")
+                                                     f"request, not {spec.native_symbol}. Ask for it as a {symbol} payment.")
             if unit is None:
                 raise StepError(sid, "bad_amount", "Nothing was sent: the amount has no unit. Write it with one, e.g. "
                                                    f"'0.5 {chain.active().native_symbol}'.")

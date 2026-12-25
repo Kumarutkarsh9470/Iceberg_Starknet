@@ -2,7 +2,7 @@
 
 With LLM_RULE_EDITS = False (default) the model's rule JSON is NOT sent anywhere: the outcome is
 "redirected" and the owner builds the rule in the UI's Rules panel (templates -> exact rule JSON).
-Why: the model could write 10 ETH where the user said 1 and the signer would accept it if well-formed;
+Why: the model could write 10 STRK where the user said 1 and the signer would accept it if well-formed;
 the readback was the only check. Rules built from the owner's own form input cannot have that error.
 
 With LLM_RULE_EDITS = True (old path): sends state["pllm"].edit through CedarConnector.propose() to the

@@ -7,11 +7,11 @@
 prompt_guard: local classifier scores each untrusted segment (state["prompt_guard"]); interpret refuses
 Q-LLM extraction from flagged or unscanned segments. The planner never sees the scores.
 pllm_plan: the P-LLM writes a JSON plan from USER text only (state["pllm"]).
-verify_plan: checks an ETH plan's effects against what the USER text asks for before anything runs
+verify_plan: checks a STRK plan's effects against what the USER text asks for before anything runs
 (state["verify"]); a mismatch asks the user instead (one repair round first for fixable issues). Plans for the
 wallet asset/history tools are built by code and pass through.
 interpret: the Executor runs that plan with labels + policy, calling the Q-LLM for extract steps. Without a
-PolicyWallet (tests, offline runs) every send_transaction goes through the in-process TransactionSecurityModule
+wallet signer (tests, offline runs) every send_transaction goes through the in-process TransactionSecurityModule
 and is simulated. With one (policy_wallet=, see policy_wallet.flow) request_approval -> approve -> pw_sign follow
 interpret: a prepared wallet action pauses for explicit approval and the password before the signer signs it.
 policy: a policy_edit goes through CedarConnector.propose() to TransactionSecurityModule (state["policy"]).
@@ -50,7 +50,7 @@ class State(TypedDict, total=False):
     policy: Any
     wallet: Any
     stopped_at: str
-    # PolicyWallet mode only (policy_wallet.flow); pw_result: public outcome of the signer, never the password
+    # wallet mode only (policy_wallet.flow); pw_result: public outcome of the signer, never the password
     prepared: Any
     approval_request: Any
     approval: Any
@@ -61,7 +61,7 @@ class State(TypedDict, total=False):
     capabilities: Any
 
 
-# Modules whose dataclasses/enums may appear in checkpointed state (PolicyWallet mode). LangGraph's msgpack
+# Modules whose dataclasses/enums may appear in checkpointed state (wallet mode). LangGraph's msgpack
 # serializer only restores allow-listed classes. Checkpoints stay in process memory.
 _STATE_MODULES = (
     "core.labels", "core.types", "core.segments", "executor.models", "executor.check",
@@ -97,8 +97,9 @@ def build_graph(
     """prompt_guard: default PromptGuard() loads the local model on first untrusted segment.
     connector: CedarConnector(TransactionSecurityModule(...)).
     Default: a fresh in-process TransactionSecurityModule with no rules (every send allowed).
-    policy_wallet: a policy_wallet.signer.SessionSigner. wallet_factory must then return a PolicyWalletAccount
-    using it; a prepared PolicyWallet transaction pauses for approval and the password (policy_wallet.flow)."""
+    policy_wallet: the wallet's session signer (starknet_wallet.signer.StarknetSessionSigner). wallet_factory must
+    then return a StarknetWalletAccount using it; a prepared transaction pauses for approval and the password
+    (policy_wallet.flow)."""
     startup_check()
     contacts = wallet_factory().contacts
     contact_names = sorted(contacts)
@@ -109,9 +110,6 @@ def build_graph(
     prompt_guard = prompt_guard or PromptGuard()
     g.add_node("prompt_guard", timed("prompt_guard", make_prompt_guard_node(prompt_guard)))
     planner = planner or PLLM()
-    if policy_wallet is not None and hasattr(planner, "for_wallet"):   # test doubles may not have it
-        from llm.planner import default_wallet_mode
-        planner = planner.for_wallet(default_wallet_mode())     # policy_wallet on Ethereum, starknet_wallet on Starknet
     current_rules = connector.current_rules if bridge_node.LLM_RULE_EDITS else tuple
     g.add_node("pllm_plan", timed("pllm_plan", make_pllm_node(planner, contact_names, current_rules)))
     g.add_node("verify_plan", timed("verify_plan", make_verify_node(planner, contacts, current_rules)))

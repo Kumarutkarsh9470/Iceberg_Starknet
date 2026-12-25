@@ -15,25 +15,18 @@ SEND_AMOUNT_ALLOWED = frozenset({_L.USER, _L.SYSTEM, _L.BALANCE_SELF, _L.PLLM}) 
 SEND_GUARD_ALLOWED = frozenset({_L.USER, _L.SYSTEM, _L.BALANCE_SELF, _L.ADDRESS_BOOK, _L.PLLM})   # never Q-LLM
 GET_BALANCE_ALLOWED = frozenset({_L.USER, _L.ADDRESS_BOOK, _L.SYSTEM})   # an address from untrusted text would be sent to the RPC (privacy leak, audit A-G01)
 GET_HISTORY_ALLOWED = frozenset({_L.USER, _L.ADDRESS_BOOK, _L.SYSTEM})
-ASSET_ALLOWED = frozenset({_L.USER, _L.SYSTEM, _L.ADDRESS_BOOK})   # wallet asset tools: typed by the owner only
-PW_TO_ALLOWED = frozenset({_L.USER})                # private_send recipient: a name the user typed
-PW_AMOUNT_ALLOWED = frozenset({_L.USER, _L.PLLM})   # amount op adds PLLM; code-built plans only
-CONTACT_NAME_ALLOWED = frozenset({_L.USER})         # save/remove_contact name: typed by the user
-CONTACT_ADDRESS_ALLOWED = frozenset({_L.USER})      # ... address: typed, or a Q-LLM extraction (approval card ack)
+ASSET_ALLOWED = frozenset({_L.USER, _L.SYSTEM, _L.ADDRESS_BOOK})   # wallet token tools: typed by the owner only
 SEARCH_EMAILS_ALLOWED = frozenset({_L.USER, _L.SYSTEM})
 READ_EMAIL_ALLOWED = frozenset({_L.USER, _L.SYSTEM, _L.TOOL, _L.UNTRUSTED_EMAIL, _L.PLLM})
 DISPLAY_ALLOWED = frozenset(_L)
 QLLM_SEND_SOURCES = frozenset({_L.QLLM, _L.DOCUMENT, _L.PASTED, _L.UNTRUSTED_EMAIL, _L.TOOL})   # extracted send args (approval only)
-# Extracted save_contact address (approval only): attached or pasted text, never a fetched email. A fetched email may
-# name the address and amount of a payment to someone already saved; it must not be able to add a recipient.
-QLLM_CONTACT_SOURCES = frozenset({_L.QLLM, _L.DOCUMENT, _L.PASTED})
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from core.labels import Label, Labeled
-from core.tool_specs import ASSET_TOOL_ARGS, CONTRACT_ACTIONS, OPTIONAL_ASSET_ARGS
-from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_TOOL_ARGS
+from core.tool_specs import ASSET_TOOL_ARGS, CONTRACT_ACTIONS
+from policy_wallet.specs import PW_TOOL_ARGS
 
 
 @dataclass(frozen=True)
@@ -55,10 +48,9 @@ _SOURCE_WORDS = {
     "address_book": "your address book", "balance_self": "your balance", "system": "the app", "user": "your request",
 }
 _ARG_WORDS = {"name": "name", "to": "recipient", "amount": "amount", "address": "address", "query": "search", "email_id": "email",
-              "asset": "token", "asset_in": "token", "asset_out": "token", "amount_in": "amount", "quote": "quote"}
-_SENDING = frozenset({"send_transaction", "private_send"}) | frozenset(CONTRACT_ACTIONS)
-_LOOKUPS = frozenset({"get_balance", "get_transaction_history", "estimate_transfer_fee", "estimate_token_transfer_fee",
-                      "estimate_swap_fee", "get_lending_position"})
+              "asset": "token"}
+_SENDING = frozenset({"send_transaction"}) | frozenset(CONTRACT_ACTIONS)
+_LOOKUPS = frozenset({"get_balance", "get_transaction_history", "estimate_transfer_fee", "estimate_token_transfer_fee"})
 
 
 def _sources(labels: frozenset[Label]) -> str:
@@ -75,8 +67,6 @@ def _outcome(fn: str) -> str:
         return "I didn't look this up"
     if fn in ("search_emails", "read_email"):
         return "I didn't read your email"
-    if fn in CONTACT_TOOL_ARGS:
-        return "Nothing was changed in your address book"
     return "Nothing was done"
 
 
@@ -90,13 +80,9 @@ _RULES: dict[str, dict[str, frozenset[Label]]] = {
     "search_emails": {"query": SEARCH_EMAILS_ALLOWED | {_L.PLLM}, "limit": frozenset({_L.USER, _L.SYSTEM, _L.PLLM})},
     "read_email": {"email_id": READ_EMAIL_ALLOWED},
     "display_extraction": {"data": DISPLAY_ALLOWED},
-    **{name: {key: ASSET_ALLOWED | ({"quote": {_L.TOOL}, "max_slippage_bps": {_L.PLLM}}.get(key, set()))
-              for key in keys} for name, keys in ASSET_TOOL_ARGS.items()},
-    "private_send": {"to": PW_TO_ALLOWED, "amount": PW_AMOUNT_ALLOWED},
+    **{name: {key: ASSET_ALLOWED for key in keys} for name, keys in ASSET_TOOL_ARGS.items()},
     "freeze_wallet": {},
     "get_wallet_limits": {},
-    "save_contact": {"name": CONTACT_NAME_ALLOWED, "address": CONTACT_ADDRESS_ALLOWED},
-    "remove_contact": {"name": CONTACT_NAME_ALLOWED},
 }
 _GUARD_RULES: dict[str, frozenset[Label]] = {
     "get_balance": GET_BALANCE_ALLOWED | {_L.BALANCE_SELF, _L.PLLM},
@@ -108,7 +94,6 @@ _GUARD_RULES: dict[str, frozenset[Label]] = {
     "display_extraction": DISPLAY_ALLOWED,
     **{name: SEND_GUARD_ALLOWED for name in ASSET_TOOL_ARGS},
     **{name: frozenset({_L.USER, _L.SYSTEM}) for name in PW_TOOL_ARGS},   # never conditioned on untrusted data
-    **{name: frozenset({_L.USER, _L.SYSTEM}) for name in CONTACT_TOOL_ARGS},
 }
 
 
@@ -129,21 +114,18 @@ def _allowed_with_qllm(labels: frozenset[Label], allowed: frozenset[Label],
 
 
 def check(fn: str, args: Mapping[str, Labeled], guard: frozenset[Label], *, approval: bool = False) -> Decision:
-    """approval=True: a send is only prepared and a human approves it (live / PolicyWallet). Only then may a
+    """approval=True: a send is only prepared and a human approves it (wallet session). Only then may a
     Q-LLM extraction from a document or pasted text supply its recipient or amount (pay-the-invoice)."""
     rules = _RULES.get(fn)
     if rules is None:
         return Denied(COULD_NOT_PREPARE, f"no policy for tool {fn!r}")
-    # tools.call() already lets OPTIONAL_ASSET_ARGS be omitted (e.g. an NFT with no description); same rule here.
-    optional = OPTIONAL_ASSET_ARGS.get(fn, frozenset())
-    if not (set(rules) - optional <= set(args) <= set(rules)):
+    if set(args) != set(rules):
         return Denied(COULD_NOT_PREPARE, f"{fn}: expected args {sorted(rules)}, got {sorted(args)}")
     for name, allowed in rules.items():
         if name not in args:
             continue
-        sources = QLLM_SEND_SOURCES if fn == "send_transaction" else QLLM_CONTACT_SOURCES
-        qllm_ok = approval and (fn == "send_transaction" or (fn, name) == ("save_contact", "address"))
-        eff_allowed = _allowed_with_qllm(args[name].labels, allowed, sources) if qllm_ok else allowed
+        qllm_ok = approval and fn == "send_transaction"
+        eff_allowed = _allowed_with_qllm(args[name].labels, allowed) if qllm_ok else allowed
         bad = args[name].labels - eff_allowed
         if bad:
             what = _ARG_WORDS.get(name, name.replace("_", " "))

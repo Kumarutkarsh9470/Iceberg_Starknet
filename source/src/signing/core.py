@@ -160,15 +160,11 @@ class TransactionSecurityModule:
         *,
         allow_contract_calls: bool = False,
         require_human_approval: bool = False,
-        usdc_ledger: Ledger | None = None,
-        nft_ledger: Ledger | None = None,
         on_audit: Callable[[str, dict], None] | None = None,
     ):
         self.on_audit = on_audit      # (event, details): rule changes are recorded here (KI-016); a failing callback never blocks the change
         self.engine = engine
         self.ledger = ledger if ledger is not None else Ledger()
-        self.usdc_ledger = usdc_ledger if usdc_ledger is not None else Ledger()   # USDC base units, for usdc_spent_24h
-        self.nft_ledger = nft_ledger if nft_ledger is not None else Ledger()      # 1 per NFT mint, for nft_mints_24h
         self.clock = clock
         self.rules_path = rules_path
         self.on_proposal = on_proposal
@@ -380,35 +376,6 @@ class TransactionSecurityModule:
             explanation = "" if v.allowed else self.engine.explain(v, spent_24h=spent)
             return v, explanation
 
-    def usdc_gap(self) -> str | None:
-        """Why a USDC spend cannot be checked, or None. An ETH amount rule has no meaning for USDC, so an ETH
-        per-send / 24h limit without its USDC counterpart refuses USDC (fail closed): add a USDC limit in Rules."""
-        have = {(c.source, c.field) for rule in self.engine.rules for c in rule.conditions}
-        for eth, usdc, what in ((("ethereum_transaction", "value"), ("usdc_transaction", "value"), "per-send"),
-                                (("system", "spent_24h"), ("system", "usdc_spent_24h"), "24-hour")):
-            if eth in have and usdc not in have:
-                return (f"Nothing was sent: you have an ETH {what} limit but no USDC {what} limit, so USDC is blocked. "
-                        "Add a USDC limit in Rules.")
-        return None
-
-    def check_usdc_spend(self, to: Address, units: int, *, chain_id: int | None = None) -> tuple[Verdict, str]:
-        """Dry run of a USDC spend (`units` base units given up to `to`: a token send, or the router for a swap)
-        against the USDC limits and the recipient rules."""
-        with self._read():
-            gap = self.usdc_gap()
-            if gap is not None:
-                return Verdict(False, (), (gap,)), gap
-            if type(to) is not Address or type(units) is not int or units <= 0 or units >= 2 ** 128:
-                raise PolicyError("to must be an Address and the USDC amount a positive whole number of base units")
-            if chain_id is not None and chain_id != self.engine.chain_id:
-                raise PolicyRefusal(f"Nothing was sent: this payment is for chain {chain_id!r}, but your spending rules "
-                                    f"are set for chain {self.engine.chain_id}.")
-            now = self.clock()
-            spent = self.usdc_ledger.spent_since(now - WINDOW_S).value
-            eth_spent = self.ledger.spent_since(now - WINDOW_S)
-            v = self.engine.authorize(to, Wei(0), eth_spent, now, usdc_units=units, usdc_spent_24h_before=spent)
-            return v, "" if v.allowed else self.engine.explain(v, usdc_spent_24h=spent)
-
     def check_token_recipient(self, to: Address, *, chain_id: int | None = None) -> tuple[Verdict, str]:
         """Dry run of the recipient and time rules for a token whose amount the wallet's contract bounds itself (a
         Starknet token, under the account's per-token limits): the amount rules see no native asset moving."""
@@ -422,21 +389,6 @@ class TransactionSecurityModule:
             spent = self.ledger.spent_since(now - WINDOW_S)
             v = self.engine.authorize(to, Wei(0), spent, now)
             return v, "" if v.allowed else self.engine.explain(v, spent_24h=spent)
-
-    def check_nft_mint(self, owner: Address, *, chain_id: int | None = None) -> tuple[Verdict, str]:
-        """Dry run of one NFT mint against the rules. Cedar sees the token's receiver (the wallet owner) as the
-        recipient, value 0, and nft_mints_24h = mints recorded in the last 24h + this one, so recipient, hour and
-        mint-count rules apply; ETH and USDC amount rules see 0."""
-        with self._read():
-            if type(owner) is not Address:
-                raise PolicyError("owner must be an Address")
-            if chain_id is not None and chain_id != self.engine.chain_id:
-                raise PolicyRefusal(f"Nothing was minted: this is for chain {chain_id!r}, but your spending rules are set "
-                                    f"for chain {self.engine.chain_id}.")
-            now = self.clock()
-            count = self.nft_ledger.spent_since(now - WINDOW_S).value + 1
-            v = self.engine.authorize(owner, Wei(0), self.ledger.spent_since(now - WINDOW_S), now, nft_mints_24h=count)
-            return v, "" if v.allowed else self.engine.explain(v)
 
     def authorize_email_action(self, action: str, authenticated: bool = True) -> Verdict:
         """Evaluate read-only Gmail actions against Cedar policy."""

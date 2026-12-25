@@ -30,13 +30,12 @@ Nothing here reads untrusted text: verify() works on sketch.user_view(segments).
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Literal
 
 from core import Address, Segment, Source, chain
 from executor.tools import TOOLS
-from core.tool_specs import CONTRACT_ACTIONS, FEE_TOOLS, LEND_ALL_TOOLS, LEND_ALL_WORDS, LENDING_ACTIONS
-from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_WRITE_TOOLS
+from core.tool_specs import CONTRACT_ACTIONS, FEE_TOOLS
+from policy_wallet.specs import PW_WRITE_TOOLS
 
 from . import advisories, cues, ordering, provenance, trace
 from . import frame as frame_check
@@ -79,7 +78,7 @@ class VerifyResult:
 
 
 _ETH_TOOLS = frozenset({"get_balance", "send_transaction"})
-_WRITE_TOOLS = frozenset({"send_transaction", *CONTRACT_ACTIONS, *PW_WRITE_TOOLS, *CONTACT_TOOL_ARGS})
+_WRITE_TOOLS = frozenset({"send_transaction", *CONTRACT_ACTIONS, *PW_WRITE_TOOLS})
 _UNTRUSTED_READS = frozenset({"search_emails", "read_email", "display_extraction", "get_transaction_history"})
 _FEE_CONDITION_UNSUPPORTED = (
     "This wallet cannot check a gas or network fee condition before a transfer. "
@@ -89,7 +88,7 @@ _FEE_CONDITION_UNSUPPORTED = (
 # ---- user-facing text: what was not done first, then why in the user's terms; no internals -------------------
 NOTHING_SENT = "nothing was sent"
 NOTHING_DONE = "I didn't do anything"
-_NOT_SENDING = frozenset({"freeze_wallet", *CONTACT_TOOL_ARGS})   # write tools that move no funds: "nothing was sent" would mislead
+_NOT_SENDING = frozenset({"freeze_wallet"})   # write tools that move no funds: "nothing was sent" would mislead
 
 
 def _outcome(fns: Sequence[Any]) -> str:
@@ -140,7 +139,6 @@ def verify(plan: Any, segments: Sequence[Segment], contacts: Mapping[str, Addres
     """last_chance: no planner retry is left, so a mismatch with the user's own words becomes a tick-box, not a block.
     follow_up: the request is the original message plus answers to the planner's questions; where a value sits
     (an amount or recipient given in an answer, outside the first message's clause) is then a tick-box too."""
-    # Protocol plans ({"kind": "swap"|"aave"}) walk to one effect: the protocol word-list checks run on them; their byte checks still run behind CedarConnector before any wallet release.
     if not _shape_ok(plan):
         bad = [Issue("plan_too_large", None, couldnt_prepare(),
                      f"the plan is nested deeper than {MAX_PLAN_DEPTH} or has more than {MAX_PLAN_NODES} parts",
@@ -265,7 +263,7 @@ def repair_feedback(issues: Sequence[Issue]) -> str:
     return "\n".join(f"- {i.feedback}" for i in issues)
 
 
-# ---- 0. plans with tools beyond ETH (token, swap, history, email, PolicyWallet) -----------------------
+# ---- 0. plans with tools beyond STRK payments (token, history, email, fee, freeze) ---------------------
 
 _ILLUSTRATIVE = _phrase(cues.ILLUSTRATIVE_CUES)
 _EVENT = _phrase(cues.EVENT_CUES)
@@ -275,10 +273,6 @@ _SOURCE_WALLET = re.compile(r"\bfrom\s+(?:my|our|the|a)\s+([a-z][a-z-]*)\s+(?:wa
 _READ_NEG = _phrase(cues.READ_NEGATIONS)
 _READ_VERB = _phrase(cues.READ_VERBS)
 _TOOL_CUES = {fn: _phrase(words) for fn, words in cues.TOOL_INTENT_CUES.items()}
-_LEND_CUES = {fn: _phrase(words) for fn, words in cues.LENDING_VERB_CUES.items()}
-_WRAP_CUES = {fn: _phrase(words) for fn, words in cues.WRAP_VERB_CUES.items()}
-_WRAP_TOOLS = {"prepare_wrap_eth": ("wrap", "ETH", "WETH"), "prepare_unwrap_weth": ("unwrap", "WETH", "ETH")}
-_UNIT_SIDE = {w: side for side, words in cues.WRAP_UNIT_WORDS.items() for w in words}
 
 
 def _user_text(view: Sequence[Segment]) -> str:
@@ -326,173 +320,8 @@ def negated_read(text: str) -> str | None:
     return None
 
 
-def swap_side_issues(plan: Any, view: Sequence[Segment], outcome: str = NOTHING_DONE) -> list[Issue]:
-    """A swap quote takes the amount given up (`amount` is of `asset_in`). When the user's own words put the quoted
-    number next to the asset received ("swap USDC for 0.001 ETH", "buy 10 usdc"), the plan would spend that number
-    of the other asset: stop and ask how much to give up. Decided on the user's text, not the model's reading."""
-    issues: list[Issue] = []
-    steps = plan.get("steps") if isinstance(plan, Mapping) else None
-    for step in steps if isinstance(steps, list) else ():
-        if not (isinstance(step, Mapping) and step.get("op") == "call" and step.get("fn") == "get_swap_quote"):
-            continue
-        args = step.get("args") if isinstance(step.get("args"), Mapping) else {}
-        texts = {k: _span_text(args.get(k)) for k in ("asset_in", "asset_out")}
-        if None not in texts.values() and texts["asset_in"].casefold() == texts["asset_out"].casefold():
-            # "swap 0.01 eth" planned as ETH -> ETH: the token to receive is missing, not the amount.
-            user = (f"I read this as swapping {texts['asset_in'].upper()} for {texts['asset_in'].upper()}, so "
-                    f"{outcome}. Which token do you want to receive?")
-            issues.append(Issue("swap_same_asset", step.get("id"), user,
-                                f"asset_in and asset_out are both {texts['asset_in']!r}: asset_out is the token the "
-                                "user receives; quote it from the turn that names it, or clarify which token to "
-                                "receive", True, True))
-            continue
-        found = _span_at(args.get("amount"), view)
-        if found is None or None in texts.values() or texts["asset_in"].casefold() == texts["asset_out"].casefold():
-            continue
-        hay, end, amount = found
-        inside = re.fullmatch(r"\s*[\d.,]+\s*([A-Za-z]+)\s*", amount)    # "10 usdc" bound as the amount itself
-        unit = inside or re.match(r"\s*([A-Za-z]+)", hay[end:])
-        if unit and unit[1].casefold() == texts["asset_out"].casefold():
-            give, get = texts["asset_in"].upper(), texts["asset_out"].upper()
-            user = (f"{amount} {get} is what you'd receive, but a swap here starts from the amount you give up, so "
-                    f"{outcome}. How much {give} do you want to swap for {get}?")
-            issues.append(Issue("swap_amount_is_output", step.get("id"), user,
-                                f"the amount {amount!r} is written next to asset_out {texts['asset_out']!r}; "
-                                "get_swap_quote takes the amount of asset_in", False, True))
-    return issues
-
-
-# A number with a percent or basis-point unit in the user's words. "50% of my usdc" is a share, not a limit.
-_SLIPPAGE_NUMBER = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(%|percent\b|per\s+cent\b|bps\b|bp\b|basis\s+points?\b)"
-                              r"(?!\s+of\b)", re.I)
-_SLIPPAGE_WORD = re.compile(r"\bslippage\b", re.I)
-
-
-def typed_slippage_bps(text: str) -> list[Decimal]:
-    """Each slippage-like number the user typed, in basis points (1% = 100), in order, without repeats."""
-    out: list[Decimal] = []
-    for m in _SLIPPAGE_NUMBER.finditer(text):
-        value = Decimal(m[1]) * (1 if m[2].lower().startswith("b") else 100)   # bps / bp / basis points; else %
-        if value not in out:
-            out.append(value)
-    return out
-
-
-def swap_slippage(plan: Any, view: Sequence[Segment], outcome: str = NOTHING_DONE) -> tuple[Any, list[Issue]]:
-    """A swap's slippage limit is the number the user typed, or the default when they typed none; never the model's
-    choice. The planner writes `max_slippage_bps` as a const its schema caps at the signer's limit, so "5%" could
-    come back as 50 with nothing to show it. Here the code sets the const from the user's words, and asks when that
-    number is over the PolicyWallet signer's limit, not a whole number of bps, ambiguous, or missing beside the
-    word "slippage". -> (plan with the const set, or None when unchanged; issues)."""
-    steps = plan.get("steps") if isinstance(plan, Mapping) else None
-    swaps = [i for i, s in enumerate(steps if isinstance(steps, list) else ())
-             if isinstance(s, Mapping) and s.get("op") == "call" and s.get("fn") == "prepare_swap"
-             and isinstance(s.get("args"), Mapping)]
-    if not swaps:
-        return None, []
-    from policy_wallet.assets import DEFAULT_SLIPPAGE_BPS as default, MAX_SLIPPAGE_BPS as cap
-    text = _user_text(view)
-    typed = typed_slippage_bps(text)
-    limit = f"{cap / 100:g}%"
-
-    def ask(code: str, user: str) -> tuple[None, list[Issue]]:
-        return None, [Issue(code, steps[swaps[0]].get("id"), user, user, False, True)]
-
-    if len(typed) > 1:
-        shown = ", ".join(f"{v / 100:g}%" for v in typed)
-        return ask("slippage_ambiguous", f"You gave more than one slippage limit ({shown}), so {outcome}. "
-                                         "Say which one to use.")
-    if typed:
-        want = typed[0]
-        if want != want.to_integral_value() or not 1 <= want <= cap:
-            return ask("slippage_out_of_range", f"PolicyWallet swaps take a slippage limit from 0.01% to {limit}; you "
-                                                f"asked for {want / 100:g}%, so {outcome}. Choose a limit in that "
-                                                "range.")
-        want = int(want)
-    elif _SLIPPAGE_WORD.search(text):
-        return ask("slippage_unreadable", f"I couldn't read the slippage limit as a number, so {outcome}. Write it "
-                                          f"like 'with 1% slippage' (at most {limit}), or leave it out for the "
-                                          f"default {default / 100:g}%.")
-    else:
-        want = default
-    if all(steps[i]["args"].get("max_slippage_bps") == {"const": want} for i in swaps):
-        return None, []
-    bound = list(steps)
-    for i in swaps:
-        bound[i] = {**steps[i], "args": {**steps[i]["args"], "max_slippage_bps": {"const": want}}}
-    return {**plan, "steps": bound}, []
-
-
-def wrap_warnings(plan: Any, view: Sequence[Segment]) -> tuple[Any, list[Issue]]:
-    """(plan to run, warnings) for prepare_wrap_eth / prepare_unwrap_weth. Each odd reading is a tick box at approval,
-    not a block (the value never leaves the wallet): the unit next to the amount names the other side or another
-    token; the user's words have no wrap/unwrap verb; more than one wallet action. The wallet prepares one action
-    per request and fails the whole run on a second, so the plan keeps its first action and the box says so."""
-    steps = plan.get("steps") if isinstance(plan, Mapping) else None
-    calls = [s for s in steps if isinstance(s, Mapping) and s.get("op") == "call"] if isinstance(steps, list) else []
-    wraps = [s for s in calls if s.get("fn") in _WRAP_TOOLS]
-    if not wraps:
-        return plan, []
-    text = _user_text(view)
-    out: list[Issue] = []
-    for step in wraps:
-        verb, src, dst = _WRAP_TOOLS[step["fn"]]
-        amount = (step.get("args") or {}).get("amount") if isinstance(step.get("args"), Mapping) else None
-        shown = _span_text(amount) or "this amount"
-        unit = _wrap_unit(amount, view)
-        if unit is not None and _UNIT_SIDE.get(unit.casefold()) != src:
-            out.append(_wrap_warn("wrap_unit", step.get("id"),
-                                  f"This will {verb} {src} into {dst}, but your message says '{shown} {unit}'"
-                                  if unit.casefold() not in shown.casefold() else
-                                  f"This will {verb} {src} into {dst}, but your message says '{shown}'",
-                                  f"Approve only if you meant {shown.split()[0]} {src}."))
-        if not _WRAP_CUES[step["fn"]].search(text):
-            out.append(_wrap_warn("wrap_verb", step.get("id"),
-                                  f"This will {verb} {src} into {dst}, but your message doesn't say {verb}",
-                                  "Approve only if that is what you asked for."))
-    writes = [s for s in calls if s.get("fn") in _WRITE_TOOLS]
-    if len(writes) > 1:
-        dropped = {s.get("id") for s in writes[1:]}
-        kept = [s for s in steps if not (isinstance(s, Mapping) and s.get("id") in dropped)]
-        if not any(_refers(s, dropped) for s in kept):    # a later step uses a dropped one: leave the plan as it is
-            first = writes[0].get("fn")
-            what = f"the {_WRAP_TOOLS[first][0]}" if first in _WRAP_TOOLS else "the first one"
-            out.append(_wrap_warn("wrap_one_action", None,
-                                  f"Your message asks for {len(writes)} wallet actions, but one approval covers one. "
-                                  f"This card is only {what}",
-                                  "Ask for the next one after this is approved."))
-            plan = {**plan, "steps": kept}
-    return plan, out
-
-
-def _wrap_unit(amount: Any, view: Sequence[Segment]) -> str | None:
-    """The unit the user wrote with a wrap amount, when it names an asset: inside the span ("5 usdc") or the word right
-    after it ("0.01 weth"). None when no asset word is there ("wrap 0.01 into weth")."""
-    found = _span_at(amount, view)
-    if found is None:
-        return None
-    hay, end, span = found
-    inside = re.fullmatch(r"\s*[\d.,]+\s*([A-Za-z]+)\s*", span)
-    if inside:
-        return inside[1]
-    after = re.match(r"\s*([A-Za-z]+)", hay[end:])
-    word = after[1] if after else None
-    return word if word and (word.casefold() in _UNIT_SIDE or word.casefold() in cues.WRAP_OTHER_TOKENS) else None
-
-
-def _refers(node: Any, ids: set) -> bool:
-    if isinstance(node, Mapping):
-        return node.get("ref") in ids or any(_refers(v, ids) for v in node.values())
-    return isinstance(node, list) and any(_refers(v, ids) for v in node)
-
-
-def _wrap_warn(code: str, sid: str | None, said: str, ask: str) -> Issue:
-    message = f"{said}. {ask}"
-    return Issue(code, sid, message, message, repairable=False, critical=False, blocking=False)
-
-
 def missing_amount_issues(plan: Any, outcome: str = NOTHING_DONE) -> list[Issue]:
-    """An asset tool's `amount` must be a number the user typed. A span with no digit in it ("swap eth to usdc") means
+    """An asset tool's `amount` must be a number the user typed. A span with no digit in it ("send eth to bob") means
     the user gave no amount: ask for it instead of failing later in the executor."""
     issues: list[Issue] = []
     steps = plan.get("steps") if isinstance(plan, Mapping) else None
@@ -501,10 +330,8 @@ def missing_amount_issues(plan: Any, outcome: str = NOTHING_DONE) -> list[Issue]
         if not isinstance(args, Mapping) or "amount" not in args:
             continue
         text = _span_text(args.get("amount"))
-        if text is not None and step.get("fn") in LEND_ALL_TOOLS and text.lower() in LEND_ALL_WORDS:
-            continue    # "withdraw all", "repay everything": the whole supply / debt, read on-chain by the signer
         if text is not None and not any(ch.isdigit() for ch in text):
-            asset = (_span_text(args.get("asset_in")) or _span_text(args.get("asset")) or "").upper()
+            asset = (_span_text(args.get("asset")) or "").upper()
             user = f"Your message doesn't say how much, so {outcome}. How much {asset or 'of it'} do you mean?"
             issues.append(Issue("missing_amount", step.get("id"), user,
                                 f"the amount span {text!r} has no number in it; ask the user for the amount", False, True))
@@ -517,27 +344,8 @@ def _span_text(operand: Any) -> str | None:
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 
-def _span_at(operand: Any, view: Sequence[Segment]) -> tuple[str, int, str] | None:
-    """(user segment text, end of the span in it, span text) for a span operand in a USER segment."""
-    span = operand.get("span") if isinstance(operand, Mapping) else None
-    if not isinstance(span, Mapping) or not isinstance(span.get("text"), str) or not span["text"]:
-        return None
-    seg, text = span.get("segment"), span["text"]
-    if not (isinstance(seg, int) and 0 <= seg < len(view)) or view[seg].source is not Source.USER:
-        return None
-    hay = view[seg].text
-    start = span.get("start")
-    if isinstance(start, int) and hay[start:start + len(text)] == text:
-        return hay, start + len(text), text
-    hits = [m.start() for m in re.finditer(re.escape(text), hay)]
-    nth = span.get("nth") if isinstance(span.get("nth"), int) else 1
-    if not 1 <= nth <= len(hits):
-        return None
-    return hay, hits[nth - 1] + len(text), text
-
-
 def _eth_token_sends(plan: Any) -> list[str]:
-    """Ids of prepare_send_token steps whose asset is the native asset, ETH or STRK (a quoted word or a constant)."""
+    """Ids of prepare_send_token steps whose asset is the native asset, STRK (a quoted word or a constant)."""
     steps = plan.get("steps") if isinstance(plan, dict) else None
     found = []
     for step in steps if isinstance(steps, list) else ():
@@ -612,10 +420,9 @@ def email_pay_view(plan: Any) -> dict | None:
 def _tool_plan(fns: Sequence[Any], other: Sequence[str], view: Sequence[Segment], plan: Any = None, *,
                policy_wallet: bool = False, email_pay: bool = False) -> VerifyResult:
     """Plans with tools the effect walker does not model. Their arguments are typed and policy-checked by the
-    executor and signer; here: no ETH send mixed in (except the one email-pay shape, see email_pay_view), read
+    executor and signer; here: no STRK send mixed in (except the one email-pay shape, see email_pay_view), read
     tools for private data only when the user asks for that data (and does not say not to), and no restriction a
-    write cannot honour. A swap's slippage limit is set from the user's words (swap_slippage): the result then
-    carries the plan to run."""
+    write cannot honour."""
     text = _user_text(view)
     outcome = _outcome(fns)
     issues: list[Issue] = []
@@ -630,15 +437,9 @@ def _tool_plan(fns: Sequence[Any], other: Sequence[str], view: Sequence[Segment]
             user = (f"I can estimate one network fee per request, with nothing else in it, so {outcome}. "
                     "Ask for one estimate at a time.")
             issues.append(Issue("fee_quote_count", None, user, message, False, True))
-    if policy_wallet and set(fns) == {"get_swap_quote"} and FEE_REFERENCE.search(text):
-        # "network fee to swap 0.01 eth for usdc?": a price quote does not answer a fee question.
-        user = (f"You asked for the network fee, but I could only get a swap price, so {outcome}. "
-                "Ask again for the fee, with the amount, e.g. 'network fee to swap 0.01 ETH for USDC'.")
-        issues.append(Issue("fee_not_price", None, user, "the user asks for the network fee of a swap: call "
-                            "estimate_swap_fee with asset_in, asset_out and amount, not get_swap_quote", True, True))
     native = chain.active().native_symbol
     for sid in _eth_token_sends(plan):
-        # The native asset is not a token (ETH; STRK on Starknet): the wallet refuses prepare_send_token for it when it
+        # The native asset (STRK) is not a token: the wallet refuses prepare_send_token for it when it
         # runs, after the user waited.
         user = f"I couldn't prepare this {native} payment correctly, so {outcome}. Try again, or rephrase it."
         issues.append(Issue("eth_as_token", sid, user, f"{native} is not a token: pay {native} with `amount` and "
@@ -666,37 +467,11 @@ def _tool_plan(fns: Sequence[Any], other: Sequence[str], view: Sequence[Segment]
                             f"the request negates reading ('{word}')", False, True))
     if any(f in _WRITE_TOOLS for f in fns):
         issues += _restriction_issues(view, None)
-    contacts = [f for f in fns if f in CONTACT_TOOL_ARGS]
-    if contacts and (len(contacts) > 1 or any(f in _WRITE_TOOLS and f not in CONTACT_TOOL_ARGS for f in fns)):
-        # One approval card per request, and a payment never rides along with the edit that names its recipient.
-        issues.append(Issue("contact_one_action", None, f"I can make one address-book change per request, with "
-                            f"nothing else in it, so {outcome}. Ask for the first change now and the rest after it.",
-                            "plan exactly one save_contact or remove_contact, and no payment or other wallet action "
-                            "in the same plan", True, True))
-    lend = [f for f in dict.fromkeys(other) if f in LENDING_ACTIONS]
-    if sum(f in LENDING_ACTIONS for f in fns) > 1:
-        issues.append(Issue("lending_one_action", None, f"I can prepare one Aave action per request, so {outcome}. "
-                            "Ask for the first one now and the next after it is approved.",
-                            "plan exactly one Aave prepare_ step per request", True, True))
-    for fn in lend:
-        if not _LEND_CUES[fn].search(text):
-            verb = LENDING_ACTIONS[fn]
-            issues.append(Issue("lending_verb", None, f"I read this as an Aave {verb}, but your message doesn't say "
-                                f"{verb}, so {outcome}. Say which: supply, withdraw, borrow or repay.",
-                                f"the plan calls {fn} but the request has no {verb} word; pick the tool that matches "
-                                "the user's verb", True, True))
-    bound, warnings = None, []
     if plan is not None:
-        run, warnings = wrap_warnings(plan, view)    # tick boxes at approval; may keep only the first wallet action
-        issues += missing_amount_issues(run, outcome) + swap_side_issues(run, view, outcome)
-        bound, slippage = swap_slippage(run, view, outcome)
-        issues += slippage
-        if bound is None and run is not plan:
-            bound = run
+        issues += missing_amount_issues(plan, outcome)
     if issues:
-        return VerifyResult("clarify", (), tuple(issues), (), clarify_message(issues), warnings=tuple(warnings))
-    # bound: the plan to run when it differs (swap slippage from the user's words, extra wallet actions dropped)
-    return VerifyResult("ok", plan=bound, warnings=tuple(warnings))
+        return VerifyResult("clarify", (), tuple(issues), (), clarify_message(issues))
+    return VerifyResult("ok")
 
 
 # ---- 1. structure ------------------------------------------------------------------------------

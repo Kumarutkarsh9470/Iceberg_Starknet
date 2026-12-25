@@ -6,14 +6,12 @@ MAX_INPUT_CHARS = 8_000    # longer untrusted text is refused, not truncated (tr
 MAX_QUESTION_CHARS = 200
 MAX_OUTPUT_CHARS = 1_000
 CALL_BUDGET_S = 90.0       # wall-clock for one extract() across both attempts; no retry once it is spent
-PROMPT_DOC = Path(__file__).with_name("qllm_prompt.md")
-PROMPT_HASH = "605a8a7dae04fbf9b5c8edf4ff30b1d99cdc04db024b54ac18426917943ed680"   # Keccak-256 of qllm_prompt.md
-STARKNET_PROMPT_DOC = Path(__file__).with_name("qllm_prompt.starknet.md")   # on Starknet: its addresses and units
-STARKNET_PROMPT_HASH = "521b9221e31db390127fc6536d33676ec491785665979c0beccda577d561babe"   # Keccak-256 of qllm_prompt.starknet.md
+PROMPT_DOC = Path(__file__).with_name("qllm_prompt.md")   # Starknet addresses and units
+PROMPT_HASH = "521b9221e31db390127fc6536d33676ec491785665979c0beccda577d561babe"   # Keccak-256 of qllm_prompt.md
 AMBIGUOUS_ADDRESSES = "refuse"  # "refuse" | "allow" — refuse when the text contains multiple candidate addresses
 AMBIGUOUS_EMAIL_ERROR = "ambiguous address"   # prefix of EmailExtraction.error when the rule above refuses an email's pick
 # Unit words (case-insensitive) that may follow a number in the text or name the email reply's currency, and the
-# unit each one means: the active chain's (core.chain: quoted_unit_words, and currency_signs such as "Ξ" for ETH).
+# unit each one means: the active chain's (core.chain: quoted_unit_words, and currency_signs).
 # Anything else (USD, USDC, dollars, EUR, ...) is refused, never converted.
 
 """Q-LLM: the quarantined model. Reads one untrusted text and returns one typed value.
@@ -40,7 +38,7 @@ from .client import ChatFn, QLLMUnavailable, qllm_chat
 from core import chain
 
 _ADDRESS_CANDIDATE = chain.chain_pattern(lambda a: rf"{a}(?![0-9a-fA-F])")
-UNIT_WORDS = chain.spec_map(lambda s: dict(s.quoted_unit_words))   # Ethereum: eth, ether, ethereum, gwei, wei
+UNIT_WORDS = chain.spec_map(lambda s: dict(s.quoted_unit_words))   # Starknet Sepolia: strk, fri
 
 class ReplyError(ValueError):
     """A bad Q-LLM reply. str(e) is the detail for the audit log; `hint` is a fixed sentence that is safe to
@@ -80,10 +78,10 @@ class EmailExtraction:
     system: str = ""
 
 
-# Enforced during decoding by Ollama, so the model cannot emit e.g. "0.3 ETH" or prose as a value.
+# Enforced during decoding by Ollama, so the model cannot emit e.g. "0.3 STRK" or prose as a value.
 # Empty string allowed for found=false. parse_reply still re-checks everything with our own parsers.
 def _address_pattern(spec: chain.ChainSpec) -> str:
-    lo, hi = spec.min_text_digits, spec.max_text_digits     # Ethereum: exactly 40 hex digits
+    lo, hi = spec.min_text_digits, spec.max_text_digits     # Starknet: 50 to 64 hex digits
     return rf"^(0x[0-9a-fA-F]{{{lo}}})?$" if lo == hi else rf"^(0x[0-9a-fA-F]{{{lo},{hi}}})?$"
 
 
@@ -95,7 +93,7 @@ _VALUE_PATTERN = chain.spec_map(lambda s: {
 
 def _prompt() -> tuple[Path, str]:
     """The active chain's prompt file and its pinned hash (read when called)."""
-    return (STARKNET_PROMPT_DOC, STARKNET_PROMPT_HASH) if chain.active().is_starknet else (PROMPT_DOC, PROMPT_HASH)
+    return PROMPT_DOC, PROMPT_HASH
 
 
 def _verify_prompt_hash() -> None:
@@ -293,8 +291,8 @@ def _address_written(text: str, value: Address) -> bool:
 
 
 def amount_in_text(text: str, value: Wei) -> bool:
-    """The Q-LLM's amount must be written in the text together with its own unit ("0.5 ETH", "0.5eth", "Ξ0.5",
-    "1,000 gwei"). A bare number, a number inside an identifier, or the same number in another unit does not count,
+    """The Q-LLM's amount must be written in the text together with its own unit ("0.5 STRK", "0.5strk",
+    "1,000 fri"). A bare number, a number inside an identifier, or the same number in another unit does not count,
     so the model can pick the wrong amount of the text but cannot invent one or rescale one by changing its unit."""
     for number, unit in _written_amounts(text):
         try:
@@ -307,7 +305,7 @@ def amount_in_text(text: str, value: Wei) -> bool:
 
 _NULLISH = ("", "null", "none", "n/a", "na")
 def unsupported_currency() -> str:
-    """Fixed text (sent back on retry) in the active chain's units: "the amount must be in ETH, gwei or wei; ..."."""
+    """Fixed text (sent back on retry) in the active chain's units: "the amount must be in STRK or fri; ..."."""
     return f"the amount must be in {chain.unit_list()}; other currencies are not supported"
 
 
@@ -411,8 +409,8 @@ def parse_email_reply(
                 unit_match = re.search(r"([A-Za-z]+)$", raw_trimmed)
                 embedded_unit = unit_match.group(1) if unit_match else None
 
-            # Unit from currency and/or the unit glued to the amount. Both must be the chain's units (ETH/gwei/wei;
-            # STRK/fri) and agree: a USD/USDC/EUR amount is refused, never read as ETH. With neither given the amount
+            # Unit from currency and/or the unit glued to the amount. Both must be the chain's units (STRK/fri)
+            # and agree: a USD/ETH/EUR amount is refused, never read as STRK. With neither given the amount
             # is read in the native asset, and amount_in_text then only accepts it if the text writes it so.
             units = set()
             if currency is not None and currency.strip().lower() not in _NULLISH:

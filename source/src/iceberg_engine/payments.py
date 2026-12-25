@@ -1,6 +1,7 @@
-"""PolicyWallet payments for the native UI. Port of `ui/policy_wallet_panel.py`.
+"""IcebergAccount payments for the native UI.
 
-Logging in to a session (Login page) turns PolicyWallet payments on: `execute()` builds the graph with the active profile's SessionSigner and an in-memory
+Logging in to a session (Login page) turns payments on: `execute()` builds the graph with the active profile's
+StarknetSessionSigner and an in-memory
 checkpointer. A prepared transaction pauses the graph at `approve` (interrupt #1). The paused graph is kept here as
 the one open *flow*, outside the run lock, so other ops keep working while the human reads the preview.
 
@@ -13,7 +14,7 @@ the one open *flow*, outside the run lock, so other ops keep working while the h
     pw.decline  before signing: resume with "reject"; after a wrong password: cancel in the signer, resume "done"
     pw.login    {name, password}: pick a wallet by its name, check its session-key password (decrypt, then drop the key),
                 make it the active wallet and pay through it. Every payment still needs the password again.
-    pw.logout   stop paying through the PolicyWallet (an open payment is cancelled)
+    pw.logout   stop paying through the wallet (an open payment is cancelled)
     pw.book.add {name, address} / pw.book.remove {name}: edit the active wallet's own address book
                 (<profile folder>/contacts.json; local file, no RPC, no login needed: like the file itself)
 
@@ -30,14 +31,10 @@ LOGIN_LOCK_S = 15 * 60         # ... for this long
 STATUS_CACHE_S = 15            # a wallet read (1-2 RPC requests) is reused this long; public RPCs rate-limit
                                # (also the least time between two checks of unconfirmed payments, see _settle)
 LATE_RECEIPTS_PER_READ = 3     # payments an earlier run of the app left "pending": receipts read per status read
-OVERVIEW_BLOCK_RETRIES = 2     # account home: step back this many times when a lagging RPC node lacks the read block
-OVERVIEW_WORKERS = 4           # account home: wallets read at once (each over its own connection, so its own Tor circuit)
 
 import os
-import sys
 import threading
 import time
-from pathlib import Path
 from uuid import uuid4
 
 import at_rest
@@ -60,7 +57,6 @@ class _State:
         self.files = None             # (policy, wallet) file stamps the cached signer last loaded
         self.status = None            # (monotonic time, op_status result) for STATUS_CACHE_S
         self.tokens = None            # (monotonic time, signer.token_status()) for STATUS_CACHE_S
-        self.lending = None           # (monotonic time, signer.lending_position()) for STATUS_CACHE_S
         self.settled = 0.0            # monotonic time of the last _settle() that asked the chain
         self.waiting: list = []       # (pendingId, kind, tx hash) the audit log still shows as "pending"
 
@@ -73,18 +69,13 @@ def _pw():
         from policy_wallet import config
         from policy_wallet.rpc import RpcError
         from policy_wallet.signer import SignerError
-        if chain.active().is_starknet:      # one chain per process (core.chain)
-            from starknet_wallet.agent import StarknetWalletAccount as PolicyWalletAccount
-            from starknet_wallet.rpc import StarknetRpc as Rpc
-            from starknet_wallet.signer import StarknetSessionSigner as SessionSigner
-        else:
-            from policy_wallet.agent import PolicyWalletAccount
-            from policy_wallet.rpc import Rpc
-            from policy_wallet.signer import SessionSigner
+        from starknet_wallet.agent import StarknetWalletAccount
+        from starknet_wallet.rpc import StarknetRpc
+        from starknet_wallet.signer import StarknetSessionSigner
     except ImportError as e:
-        raise EngineError("missing_packages", f"PolicyWallet needs packages that are not installed: {e.name}. "
+        raise EngineError("missing_packages", f"The wallet needs packages that are not installed: {e.name}. "
                                               "Run `pip install -r requirements.txt`.") from None
-    return config, PolicyWalletAccount, Rpc, RpcError, SessionSigner, SignerError
+    return config, StarknetWalletAccount, StarknetRpc, RpcError, StarknetSessionSigner, SignerError
 
 
 def _key():
@@ -103,10 +94,7 @@ def _key():
 
 
 def _rpc_url(config) -> str:
-    """config.rpc_url(), without the Ethereum default provider on Starknet: no public Starknet endpoint is preset,
-    so a Starknet wallet needs a saved choice or POLICY_WALLET_RPC_URL."""
-    if not chain.active().is_starknet:
-        return config.rpc_url()
+    """The saved RPC choice, else POLICY_WALLET_RPC_URL. No public endpoint is a default: a wallet needs one of them."""
     return config.saved_rpc_url() or os.environ.get("POLICY_WALLET_RPC_URL", "")
 
 
@@ -130,12 +118,9 @@ def _reload_files(signer) -> None:
     to go on rather than keep signing with the old limits."""
     import json
 
-    from eth_utils import to_checksum_address
-    from policy_wallet.signer_policy import PolicyFileError, SignerPolicy
-    policy_class, canonical = SignerPolicy, to_checksum_address
-    if chain.active().is_starknet:
-        from starknet_wallet import policy as starknet_policy
-        policy_class, canonical = starknet_policy.StarknetSignerPolicy, chain.canonical_address
+    from policy_wallet.signer_policy import PolicyFileError
+    from starknet_wallet.policy import StarknetSignerPolicy
+    policy_class, canonical = StarknetSignerPolicy, chain.canonical_address
 
     now = _file_stamps()
     if now == _P.files:
@@ -144,7 +129,7 @@ def _reload_files(signer) -> None:
     try:
         policy = policy_class.load(paths.policy)
     except (PolicyFileError, OSError, ValueError) as e:
-        raise EngineError("not_ready", f"PolicyWallet not ready: the signer policy cannot be read: {e}") from None
+        raise EngineError("not_ready", f"Wallet not ready: the signer policy cannot be read: {e}") from None
     try:
         wallet = canonical(json.loads(at_rest.read_text(paths.wallet))["address"])
     except (OSError, ValueError, KeyError, TypeError):
@@ -175,15 +160,15 @@ def _signer():
             return _P.signer
         if _P.signer_key is not None and _P.signer_key[1] == key[1]:
             _drop_flow("the wallet settings changed")    # same folder: the cancellation is audited correctly
-        _forget("the active PolicyWallet changed")
+        _forget("the active wallet changed")
         _P.signer, _P.signer_key = None, None
         if not key[2]:
-            raise EngineError("not_ready", f"PolicyWallet not ready: set an RPC URL for {chain.active().name} "
+            raise EngineError("not_ready", f"Wallet not ready: set an RPC URL for {chain.active().name} "
                                            "(POLICY_WALLET_RPC_URL, or the RPC setting in Admin).")
         try:
             signer = SessionSigner(Rpc(key[2], wallet=key[0]))
         except (SignerError, RpcError, OSError, ValueError) as e:
-            raise EngineError("not_ready", f"PolicyWallet not ready: {e}") from None
+            raise EngineError("not_ready", f"Wallet not ready: {e}") from None
         _P.signer, _P.signer_key = signer, key
         _P.files = _file_stamps()
         _P.status = None
@@ -202,7 +187,7 @@ def _wallet_status(force: bool = False) -> dict:
 
 
 def _token_status(force: bool = False) -> dict:
-    """signer.token_status() (token balances, token limits, swaps on/off: one batch), cached like _wallet_status.
+    """signer.token_status() (token balances and limits), cached like _wallet_status.
     Read only for the Wallet tab, not on every payment step."""
     now = time.monotonic()
     if not force and _P.tokens is not None and now - _P.tokens[0] < STATUS_CACHE_S:
@@ -212,27 +197,10 @@ def _token_status(force: bool = False) -> dict:
     return t
 
 
-def _lending_status(force: bool = False) -> dict | None:
-    """signer.lending_position() (3 RPC batches), cached like _wallet_status; None when this chain has no Aave
-    pool in the token registry (then nothing is read)."""
-    from policy_wallet import assets
-    signer = _signer()
-    reg = assets.for_chain(signer.policy.chain_id)
-    if reg is None or reg.lending is None:
-        return None
-    now = time.monotonic()
-    if not force and _P.lending is not None and now - _P.lending[0] < STATUS_CACHE_S:
-        return _P.lending[1]
-    pos = signer.lending_position()
-    _P.lending = (now, pos)
-    return pos
-
-
 def _invalidate() -> None:
     """Forget the cached status: login / logout, a finished payment, a wrong password, a freeze, an admin change."""
     _P.status = None
     _P.tokens = None
-    _P.lending = None
 
 
 def enabled() -> bool:
@@ -241,27 +209,17 @@ def enabled() -> bool:
 
 # ---------------------------------------------------------------- used by execute()
 
-def build(planner, connector, gmail_client=False, nft_image: bytes | None = None, private: bool = False):
-    """Graph, config and signer for one PolicyWallet run. Replaces any open flow (its payment is cancelled).
-    nft_image: the file attached for an NFT mint; the run's wallet carries it outside graph state.
-    private: the user's private-mode toggle: the planner sees only private recipients and the private_send tool."""
-    if private and not chain.has("private"):    # before any RPC read, and an open flow stays open
-        raise EngineError("refused", f"Private payments are not available on {chain.active().name} in this version.")
+def build(planner, connector, gmail_client=False):
+    """Graph, config and signer for one wallet run. Replaces any open flow (its payment is cancelled)."""
     from agent import graph
-    _, PolicyWalletAccount, _, RpcError, _, _ = _pw()
+    _, WalletAccount, _, RpcError, _, _ = _pw()
     signer = _signer()
     _drop_flow("a new request replaced it")
     try:
         s = _wallet_status()      # reuse a fresh read: each one is 1-2 RPC requests (the signer re-checks before signing)
     except (RpcError, OSError, ValueError) as e:
-        raise EngineError("not_ready", f"PolicyWallet not ready: {e}. Try another POLICY_WALLET_RPC_URL.") from None
-    if private:
-        from llm import PLLM
-        if not s.get("private_enabled"):
-            raise EngineError("bad_request", "Private payments are not enabled on this wallet: the owner sets a private vault in Admin.")
-        planner = (planner or PLLM()).for_private(s.get("private_recipients") or [])
-    base = (PolicyWalletAccount.from_status(signer, s).with_nft_image(nft_image)   # as connect(), no second read
-            .with_private_mode(private))
+        raise EngineError("not_ready", f"Wallet not ready: {e}. Try another POLICY_WALLET_RPC_URL.") from None
+    base = WalletAccount.from_status(signer, s)   # as connect(), no second read
     # Signing-time checks and the policy version use the engine's live rules (rebuilt when the address book
     # changes), not only this run's snapshot: a rule or contact change after the preview refuses the approval.
     from . import _security_module
@@ -313,7 +271,7 @@ def _save(flow: dict, result: dict) -> None:
 
 
 def drop_on_plain_run() -> None:
-    """A run without the PolicyWallet replaces the approval panel."""
+    """A run without the wallet replaces the approval panel."""
     _drop_flow("a new request replaced it")
 
 
@@ -353,8 +311,8 @@ def _flow(params: dict, *stages: str) -> dict:
     if flow["stage"] not in stages:
         raise EngineError("stale", f"This payment is {flow['stage']}, not waiting for that step.")
     if flow["key"] != _key():
-        _forget("the active PolicyWallet changed")
-        raise EngineError("stale", "The active PolicyWallet changed. Nothing was signed; run the request again.")
+        _forget("the active wallet changed")
+        raise EngineError("stale", "The active wallet changed. Nothing was signed; run the request again.")
     return flow
 
 
@@ -435,17 +393,8 @@ def op_approve(params: dict, event) -> dict:
     if set(acks) != set(flow["preview"]["required_acks"]):
         raise EngineError("bad_request", "Acknowledge each warning before approving.")
     digest = _str(params, "digest", max_len=200)
-    from policy_wallet.specs import CONTACT_ACTIONS
-    contact = flow["preview"].get("action") in CONTACT_ACTIONS.values()
-    if contact:   # an address-book edit signs nothing: the session-key password proves the human before it is written
-        if not _P.login:
-            raise EngineError("refused", "Log in to the wallet first.")
-        _check_password(_P.login, password)
-        password = None  # noqa: F841
     flow["stage"] = "resuming"    # consumed: a second click cannot resume twice
     state = _resume(flow, {"decision": "approve", "digest": digest, "acknowledged": acks})
-    if contact:
-        return _finish(flow, state)
     interrupts = state.get("__interrupt__")
     if not interrupts:            # the graph refused (expired / changed / missing acks)
         return _finish(flow, state)
@@ -469,41 +418,6 @@ def op_decline(params: dict, event) -> dict:
     return _finish(flow, _resume(flow, {"decision": "reject", "digest": flow["preview"]["digest"], "acknowledged": []}))
 
 
-def nft_preview_image(preview: dict) -> tuple[bytes, str]:
-    """(image bytes, file suffix) of an NFT mint waiting for approval, decoded from the exact calldata that will be
-    signed (not from the run's attachment), so what the user opens is what gets published."""
-    from policy_wallet import abi, nft
-    payload = preview.get("payload") if isinstance(preview, dict) else None
-    call = payload.get("call") if isinstance(payload, dict) else None
-    if not isinstance(call, dict) or call.get("function") != "mint":
-        raise EngineError("refused", "This approval is not an NFT mint.")
-    try:
-        name, (uri,) = abi.decode_call(payload["data"])
-        if name != "mint":
-            raise ValueError("not a mint")
-        info = nft.describe_uri(bytes(uri))
-    except (ValueError, KeyError, TypeError) as e:
-        raise EngineError("refused", f"The mint's image cannot be decoded: {e}") from None
-    return info["image"], ".png" if info["mime"] == "image/png" else ".jpg"
-
-
-def op_nft_preview(params: dict, event) -> dict:
-    """Open the image of the NFT mint on the approval card in the system image viewer (a local temp file)."""
-    import os
-    import tempfile
-    import webbrowser
-    flow = _flow(params, "preview", "sign")
-    data, suffix = nft_preview_image(flow["preview"])
-    fd, path = tempfile.mkstemp(prefix="iceberg_nft_", suffix=suffix)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data)
-    try:
-        opened = os.startfile(path) is None if hasattr(os, "startfile") else webbrowser.open(Path(path).as_uri())
-    except OSError:
-        opened = False
-    return {"path": path, "opened": bool(opened)}
-
-
 def op_dismiss(params: dict, event) -> dict:
     with _P.lock:
         if _P.flow is not None and _P.flow["result"] is not None:
@@ -517,7 +431,7 @@ def op_status(params: dict, event) -> dict:
     active = config.active_profile()
     with _P.lock:
         if _P.use and _P.login != active:      # the active wallet changed outside this app (another copy of the app, the CLI)
-            _logout("the active PolicyWallet changed")
+            _logout("the active wallet changed")
     out = {"use": _P.use, "profile": active, "ready": False, "reason": None, "wallet": None,
            "frozen_local": config.Paths.paused.exists(), "wallets": _wallets(), "login": None,
            "book": _book(config)}
@@ -528,8 +442,8 @@ def op_status(params: dict, event) -> dict:
     if _settle(force=bool(params.get("refresh"))):           # unconfirmed payments: ask the chain (one request)
         out["payments"] = _local_payments(config, out["book"])
     out["login"] = next(({"id": w["id"], "label": w["label"]} for w in out["wallets"] if w["id"] == _P.login), None)
-    from .admin import _rpc_host
-    out["rpc_host"] = _rpc_host()   # the host only: a URL's path can hold an API key
+    from . import admin_starknet
+    out["rpc_host"] = admin_starknet._rpc_view()["host"]   # the host only: a URL's path can hold an API key
     from . import disclosure
     out["egress"] = disclosure.reads(disclosure.route(force=bool(params.get("refresh"))))   # who sees these reads
     try:
@@ -544,13 +458,9 @@ def op_status(params: dict, event) -> dict:
             out["assets"] = _token_status(force=bool(params.get("refresh")))
         except (EngineError, RpcError, OSError, ValueError) as e:
             out["assets"] = {"token_support": None, "tokens": [], "swaps": None, "error": scrub(f"{type(e).__name__}: {e}")}
-        try:
-            out["lending"] = _lending_status(force=bool(params.get("refresh")))
-        except (EngineError, RpcError, OSError, ValueError) as e:
-            out["lending"] = {"error": scrub(f"{type(e).__name__}: {e}")}
     with _P.lock:
         if _P.flow is not None and _P.flow["key"] != _key():
-            _forget("the active PolicyWallet changed")
+            _forget("the active wallet changed")
         out["flow"] = _public(_P.flow)
     return out
 
@@ -563,18 +473,10 @@ def _book(config) -> dict:
            "error": None, "editable": config.active_profile() is not None}
     try:
         book = wallet_stub.load_address_book(path)
-        out["contacts"] = [{"name": n, "address": _checksum(a)} for n, a in sorted(book.items(), key=lambda x: x[0].lower())]
+        out["contacts"] = [{"name": n, "address": str(a)} for n, a in sorted(book.items(), key=lambda x: x[0].lower())]
     except Exception as e:   # noqa: BLE001 - shown in the Wallet tab
         out["error"] = f"address book unreadable: {type(e).__name__}: {e}"
     return out
-
-
-def _checksum(a) -> str:
-    try:
-        from eth_utils import to_checksum_address
-        return to_checksum_address(str(a))
-    except Exception:   # noqa: BLE001 - display only
-        return str(a)
 
 
 def _edit_book(edit) -> dict:
@@ -622,9 +524,9 @@ def _receipt_states(audit_path) -> tuple[dict, list]:
 def _local_payments(config, book: dict) -> list[dict]:
     """The signer's log as rows. A row is "sent" (broadcast) unless the signer logged what the chain did with it:
     "confirmed", "failed" (reverted, or never mined) or "pending" (no receipt yet)."""
-    from . import payments_chain
+    from . import payment_log
     try:
-        rows = payments_chain.local(config.Paths.audit, _names(book))
+        rows = payment_log.local(config.Paths.audit, _names(book))
         states, _P.waiting = _receipt_states(config.Paths.audit)
         for row in rows:
             row["status"] = states.get(str(row["tx"]).lower(), row["status"])
@@ -679,45 +581,9 @@ def _settle(force: bool = False) -> bool:
         _S.run_lock.release()
 
 
-def _ethereum_only(what: str) -> None:
-    """Refuse an app view that still reads the Ethereum PolicyWallet contract, on another chain (Starknet: later)."""
-    if chain.active().is_starknet:
-        raise EngineError("refused", f"{what} is not available on {chain.active().name} in this version.")
-
-
 def op_payments_chain(params: dict, event) -> dict:
-    """The session wallet's payments read from the chain (payments_chain.chain), merged with the local log."""
-    if chain.active().is_starknet:
-        return _starknet_payments_chain()
-    from policy_wallet import profiles
-    from policy_wallet import rpc as rpc_module
-    from . import payments_chain
-    config, _, Rpc, _, _, _ = _pw()
-    if not _P.use or not _P.login:
-        raise EngineError("login_required", "Log in to a session first.")
-    try:
-        wallet = profiles.describe(_P.login).get("wallet")
-        chain_id = profiles.policy_raw(_P.login).get("chainId")
-    except profiles.ProfileError as e:
-        raise EngineError("refused", str(e)) from None
-    if not wallet:
-        raise EngineError("refused", "This wallet has no contract yet.")
-    book = _book(config)
-    try:
-        r = Rpc(config.rpc_url(), wallet=_P.login)
-    except ValueError as e:
-        raise EngineError("rpc", str(e)) from None
-    try:
-        return payments_chain.chain(_P.login, wallet, chain_id, r, rpc_module, profiles,
-                                    _local_payments(config, book), _names(book))
-    except EngineError:
-        raise
-    except rpc_module.RpcError as e:
-        raise EngineError("rpc", f"The RPC failed while reading payments: {e}") from None
-
-
-def _starknet_payments_chain() -> dict:
-    """pw.payments.chain on Starknet: the account's outgoing token transfers (starknet_views.history)."""
+    """pw.payments.chain: the account's outgoing token transfers read from the chain, merged with the local log
+    (starknet_views.history)."""
     from policy_wallet import profiles
     from . import starknet_views
     config = _pw()[0]
@@ -735,15 +601,10 @@ def _starknet_payments_chain() -> dict:
 
 def op_chain_details(params: dict, event) -> dict:
     """The logged-in session's on-chain rules (limits, allowlist, owner): admin.chain.details for its own wallet."""
-    if chain.active().is_starknet:
-        from . import admin_starknet
-        if not _P.use or not _P.login:
-            raise EngineError("login_required", "Log in to a session first.")
-        return admin_starknet.chain_details(_P.login)
-    from . import admin
+    from . import admin_starknet
     if not _P.use or not _P.login:
         raise EngineError("login_required", "Log in to a session first.")
-    return admin.op_chain_details({"id": _P.login}, event)
+    return admin_starknet.chain_details(_P.login)
 
 
 def op_book_add(params: dict, event) -> dict:
@@ -758,19 +619,16 @@ def op_book_remove(params: dict, event) -> dict:
 
 
 def _wallets() -> list[dict]:
-    """Wallets a user can log in to: local files only (names, no RPC). Scoped to the logged-in account when set."""
+    """Wallets a user can log in to: local files only (names, no RPC). Scoped to the logged-in admin when set."""
     try:
         from policy_wallet import profiles
         from . import auth
-        from .phone import unlocked_seconds
-        owner = auth._A.account or (auth._A.admin if auth.role() == "admin" else None)
+        owner = auth._A.admin if auth.role() == "admin" else None
         all_w = profiles.list_profiles()
         visible = [w for w in all_w if profiles.belongs_to(w, owner)] if owner else all_w
-        # phone_seconds: None = not a phone wallet; else seconds its phone unlock still lasts (0 = locked)
-        # wallet: the contract address (public, from the local profile), shown on the account screen
+        # wallet: the account address (public, from the local profile), shown on the account screen
         return [{"id": w["id"], "label": w["label"], "has_contract": bool(w.get("wallet")), "chain_id": w.get("chain_id"),
-                 "wallet": w.get("wallet") if isinstance(w.get("wallet"), str) else None,
-                 "phone_seconds": unlocked_seconds(w)}
+                 "wallet": w.get("wallet") if isinstance(w.get("wallet"), str) else None}
                 for w in visible]
     except Exception:   # noqa: BLE001 - shown as "no wallets"; Admin reports the real problem
         return []
@@ -791,24 +649,9 @@ def _find_wallet(name: str) -> dict:
     return found[0]
 
 
-def _cache_private_address(pid: str, key: bytes) -> None:
-    """First login: derive and remember the wallet's public private-vault address, so the Private tab can show it
-    without asking for the password again. Best effort (needs Node)."""
-    if not chain.has("private"):
-        return
-    from policy_wallet import profiles, receive
-    try:
-        folder = profiles.folder(pid)
-        if receive.cached_pv1(folder) is None:
-            receive.cache_pv1(folder, receive.pv1_of(key))
-    except Exception:   # noqa: BLE001 - login must not fail because of an optional convenience
-        pass
-
-
 def _check_password(pid: str, password: str) -> None:
     """Decrypt the session key to prove the password, then drop it. Wrong guesses are counted per wallet."""
     key = _decrypt_session(pid, password)
-    _cache_private_address(pid, key)
     del key   # never kept: each payment decrypts again with the password typed on its approval card
 
 
@@ -824,14 +667,8 @@ def _decrypt_session(pid: str, password: str) -> bytes:
         ks = Keystore.load(config.paths_in(profiles.folder(pid)).keystore)
     except (KeystoreError, profiles.ProfileError) as e:
         raise EngineError("refused", f"This wallet's session key cannot be read: {e}") from None
-    phone_secret = None
-    if ks.needs_phone:
-        from policy_wallet import phone_unlock
-        phone_secret = phone_unlock.secret_for(ks.address)
-        if phone_secret is None:      # not a wrong password: nothing is counted
-            raise EngineError("phone_required", "Unlock this wallet from its phone first (scan the code), then log in.")
     try:
-        key = decrypt_key(ks, password, phone_secret)
+        key = decrypt_key(ks, password)
     except KeystoreError:
         fails += 1
         locked = now + LOGIN_LOCK_S if fails >= LOGIN_FAILS_BEFORE_LOCK else 0.0
@@ -839,7 +676,6 @@ def _decrypt_session(pid: str, password: str) -> bytes:
         tail = (f" Login is locked for {LOGIN_LOCK_S // 60} min." if locked
                 else f" {LOGIN_FAILS_BEFORE_LOCK - fails} attempt(s) left before login is locked.")
         raise EngineError("bad_password", "Wrong password." + tail) from None
-    del phone_secret
     _P.login_fails.pop(pid, None)
     return key
 
@@ -847,18 +683,9 @@ def _decrypt_session(pid: str, password: str) -> bytes:
 def _logout(reason: str) -> None:
     with _P.lock:
         _drop_flow(reason)
-        if _P.login:   # a phone wallet's unlock ends with its session
-            try:
-                from policy_wallet import phone_unlock, profiles
-                phone_unlock.forget(profiles.describe(_P.login).get("session_address") or "")
-            except Exception:   # noqa: BLE001 - an unreadable profile: drop every unlock rather than keep one
-                from policy_wallet import phone_unlock
-                phone_unlock.forget()
         _P.use, _P.login = False, None
         _invalidate()
     _end_user_state()
-    from . import warmup
-    warmup.stop()   # the handler stays warm for whoever logs in next; nothing keeps checking for this wallet
 
 
 def _end_user_state() -> None:
@@ -874,40 +701,12 @@ def _end_user_state() -> None:
 
 def _verify_session_onchain(w: dict) -> None:
     """Verify the wallet's session is valid both locally and on-chain before allowing session login."""
-    if chain.active().is_starknet:
-        from . import starknet_views
-        return starknet_views.verify_session(w)
-    from policy_wallet import config, profiles
-    from policy_wallet.rpc import Rpc, RpcError
-    from policy_wallet.signer_policy import PolicyFileError, SignerPolicy
-    p = config.paths_in(profiles.folder(w["id"]))
-    try:
-        policy = SignerPolicy.load(p.policy)
-    except (PolicyFileError, OSError, ValueError) as e:
-        raise EngineError("refused", f"Signer policy cannot be read: {e}") from None
-    ok, why = policy.check_expiry()
-    if not ok:
-        raise EngineError("refused", why)
-    try:
-        r = Rpc(config.rpc_url(), wallet=w["id"])
-        rpc_chain = r.chain_id()
-        if rpc_chain != policy.chain_id:
-            raise EngineError("refused", f"RPC is on chain {rpc_chain}, wallet expects {policy.chain_id}.")
-        paused, session = r.read_many(w["wallet"], ("paused",), ("session",))
-    except (RpcError, ValueError, OSError) as e:
-        raise EngineError("rpc", f"Could not verify session on-chain: {e}") from None
-    if paused[0]:
-        raise EngineError("refused", "This wallet is frozen on-chain. The admin must unfreeze it first.")
-    key, expiry, _, _ = session
-    if key.lower() != (w.get("session_address") or "").lower():
-        raise EngineError("refused", "This wallet's session key is not active on-chain. Set a new session in Admin.")
-    if int(time.time()) >= expiry:
-        raise EngineError("refused", "This wallet's session has expired on-chain. Renew it in Admin.")
+    from . import starknet_views
+    return starknet_views.verify_session(w)
 
 
 def op_login(params: dict, event) -> dict:
     from policy_wallet import config, profiles
-    from . import auth
     name = _str(params, "name", max_len=MAX_NAME_CHARS)
     password = params.get("password")
     if not isinstance(password, str) or not password:
@@ -915,8 +714,6 @@ def op_login(params: dict, event) -> dict:
     if len(password) > MAX_PASSWORD_CHARS:
         raise EngineError("bad_request", "password too long")
     w = _find_wallet(name)
-    if auth._A.account and not profiles.belongs_to(w, auth._A.account):
-        raise EngineError("refused", "No such wallet.")
     if not w.get("wallet"):
         raise EngineError("refused", f"{w['label']} has no contract yet. Finish its setup in Admin first.")
     _check_password(w["id"], password)
@@ -931,10 +728,8 @@ def op_login(params: dict, event) -> dict:
                 raise EngineError("refused", str(e)) from None
         _P.use, _P.login = True, w["id"]
         _invalidate()
-    from . import auth, warmup
+    from . import auth
     auth.on_session_login()
-    if not chain.active().is_starknet:      # the keeper warms the Ethereum RPC Handler's reads of this wallet
-        warmup.start(w["id"], w.get("wallet"), w.get("session_address"))
     return op_status({}, event)
 
 
@@ -945,7 +740,7 @@ def op_logout(params: dict, event) -> dict:
 
 def op_freeze(params: dict, event) -> dict:
     """Emergency freeze: blocks signing in this app at once, no password (the PAUSED file of the active wallet).
-    Pausing the contract on-chain is the request 'freeze my wallet', approved like a payment."""
+    Pausing the account on-chain is the request 'freeze my wallet', approved like a payment."""
     config = _pw()[0]
     try:
         _signer().freeze_offchain("native-ui")
@@ -956,48 +751,11 @@ def op_freeze(params: dict, event) -> dict:
     return op_status({}, event)
 
 
-def op_private_status(params: dict, event) -> dict:
-    """The Private tab: the shared vault for this wallet's chain and the wallet's own private address (`pv1`, public;
-    cached after the last password check). No RPC traffic."""
-    from policy_wallet import profiles, receive
-    from policy_wallet.signer_policy import wei_to_eth
-    pid = _P.login
-    if not _P.use or not pid:
-        raise EngineError("login_required", "Log in to a wallet first.")
-    chain = _signer().policy.chain_id
-    vault = receive.vault_info(chain)
-    return {"vault": None if vault is None else {"address": vault["address"], "note_eth": wei_to_eth(vault["denomination"])},
-            "pv1": receive.cached_pv1(profiles.folder(pid)), "chain_id": chain,
-            "wallet": getattr(_P.signer, "wallet", None)}
-
-
-_RECEIVE_LOCK = threading.Lock()
-
-
-def op_private_receive(params: dict, event) -> dict:
-    """Look for private payments addressed to this wallet and, unless `dry`, withdraw them into the wallet.
-    The password is the approval (nothing is paid out of the wallet). Slow: it builds a proof per note."""
-    if not _P.use:
-        raise EngineError("login_required", "Log in to a wallet first.")
-    dry = params.get("dry") is True
-    password = _password(params)
-    if not _RECEIVE_LOCK.acquire(blocking=False):
-        raise EngineError("busy", "a private-payment check is already running")
-    try:
-        signer = _signer()
-        result = signer.receive_private(password, dry=dry)
-        password = None  # noqa: F841
-        _invalidate()
-        return {"result": result}
-    finally:
-        _RECEIVE_LOCK.release()
-
-
 def on_profile_change() -> None:
     """admin.activate / admin.archive (and login to another wallet): the cached signer belongs to the old wallet,
     and the user was logged in to that wallet, not to the new one."""
     with _P.lock:
-        _drop_flow("the active PolicyWallet changed")
+        _drop_flow("the active wallet changed")
         _P.signer, _P.signer_key = None, None
         _P.use, _P.login = False, None
         _invalidate()
@@ -1005,62 +763,11 @@ def on_profile_change() -> None:
 
 # ---- account home: each wallet at a glance -------------------------------------------------------------------------
 
-_OVERVIEW_VIEWS = ("paused", "session", "remainingToday", "spendDay", "spentToday")
-
-
-def _wallet_summaries(r, rpc, signer_policy, wallets: list[str], served: tuple[int, int] | None) -> list:
-    """Balance and today's spending of each PolicyWallet in `wallets`, all read at one block in one JSON-RPC batch
-    (a light chain_details.read: no allowlist scan, no mandates). One dict per wallet, or the exception its read
-    failed with."""
-    from eth_utils import to_checksum_address
-    from . import chain_details as cd
-    wallets = [to_checksum_address(w) for w in wallets]
-    per = 1 + len(_OVERVIEW_VIEWS)
-    if served is not None:
-        snap, block_time = served
-    else:
-        (latest,) = r.batch([("eth_blockNumber", [])])
-        if isinstance(latest, rpc.RpcError):
-            raise latest
-        snap, block_time = max(0, cd._int(latest, "block number") - cd.SNAPSHOT_LAG_BLOCKS), None
-    for attempt in range(OVERVIEW_BLOCK_RETRIES + 1):
-        calls = [] if block_time is not None else [("eth_getBlockByNumber", [hex(snap), False])]
-        for w in wallets:
-            calls += [("eth_getBalance", [w, hex(snap)]), *(cd._read_at(r, w, snap, n) for n in _OVERVIEW_VIEWS)]
-        res = r.batch(calls)
-        if block_time is None:
-            block = res.pop(0)
-            if not isinstance(block, dict):
-                # A load-balanced RPC whose node lags behind the one that gave the tip: step back and retry.
-                if attempt < OVERVIEW_BLOCK_RETRIES:
-                    snap = max(0, snap - cd.SNAPSHOT_LAG_BLOCKS)
-                    continue
-                raise rpc.RpcError(f"block {snap} is not available from this RPC")
-            block_time = cd._int(block.get("timestamp"), "block time")
-        break
-    eth, out = signer_policy.wei_to_eth, []
-    for i, w in enumerate(wallets):
-        part = res[i * per:(i + 1) * per]
-        try:
-            if isinstance(part[0], rpc.RpcError):
-                raise part[0]
-            v = {n: r.decode_read(w, n, x) for n, x in zip(_OVERVIEW_VIEWS, part[1:])}   # raises on an error item
-            key, expiry, _per_tx, daily = v["session"]
-            active = key != cd.ZERO and expiry > block_time
-            out.append({"balance_eth": eth(cd._int(part[0], "balance")), "paused": bool(v["paused"][0]),
-                        "daily_eth": eth(daily) if active else None,
-                        "spent_today_eth": eth(v["spentToday"][0] if v["spendDay"][0] == block_time // 86400 else 0),
-                        "remaining_today_eth": eth(v["remainingToday"][0]) if active else None})
-        except Exception as e:   # noqa: BLE001 - one unreadable wallet must not hide the others
-            out.append(e)
-    return out
-
-
 def _last_payment(pid: str) -> dict | None:
     """The newest payment this wallet's session key broadcast, from its local log (no RPC)."""
     from policy_wallet import profiles
     from policy_wallet.history import activity
-    from . import payments_chain
+    from . import payment_log
     try:
         rows = activity(profiles.folder(pid) / "audit.jsonl", chain.active().native_symbol)
     except Exception:   # noqa: BLE001 - an unreadable log shows as no payment
@@ -1068,59 +775,19 @@ def _last_payment(pid: str) -> dict | None:
     if not rows:
         return None
     h = rows[-1]
-    return {"to": h.get("to"), "amount": h.get("amount"), "time": payments_chain._local_time(h.get("confirmed_at"))}
+    return {"to": h.get("to"), "amount": h.get("amount"), "time": payment_log.local_time(h.get("confirmed_at"))}
 
 
 def op_overview(params: dict, event) -> dict:
-    """The account home's wallet rows: per wallet of the logged-in account, its balance, today's spend and limit
-    (one batch per wallet, all pinned to the same served block, through the configured RPC: the local RPC Handler by
-    default) and its last payment (local log). A wallet whose read fails carries `error`.
-
-    One request per wallet, each naming its own wallet: the RPC Handler gives every wallet its own Tor circuit, so one
-    batch for the whole account would show an outside provider all of its addresses together."""
-    from concurrent.futures import ThreadPoolExecutor
-    from . import admin, auth
-    if not (auth._A.account or auth.role() == "admin"):
-        raise EngineError("login_required", "Log in to your account first.")
-    if chain.active().is_starknet:
-        return _starknet_overview()
-    _, _, _, rpc, signer_policy = admin._pw()
-    wallets = _wallets()
-    rows = [{"id": w["id"], "last": _last_payment(w["id"])} for w in wallets]
-    on_chain = [(row, w["wallet"]) for row, w in zip(rows, wallets) if w.get("wallet")]
-    if on_chain:
-        served = admin._served_block()   # read once: every wallet is read at this block
-
-        def read(item):
-            row, address = item
-            r = None
-            try:
-                r = admin._rpc(row["id"])
-                return _wallet_summaries(r, rpc, signer_policy, [address], served)[0]
-            except Exception as e:   # noqa: BLE001 - the RPC is down: this row says so, the names still show
-                return e
-            finally:
-                if r is not None:
-                    r.close()
-
-        with ThreadPoolExecutor(max_workers=max(1, min(OVERVIEW_WORKERS, len(on_chain)))) as pool:
-            res = list(pool.map(read, on_chain))
-        for (row, _), got in zip(on_chain, res):
-            if isinstance(got, dict):
-                row.update(got)
-            else:
-                row["error"] = "unreadable" if isinstance(got, (rpc.RpcError, EngineError, ValueError)) else type(got).__name__
-    from . import disclosure
-    return {"wallets": rows, "egress": disclosure.reads() if on_chain else None}   # who saw those reads
-
-
-def _starknet_overview() -> dict:
-    """pw.overview on Starknet: one row per wallet (starknet_views.summary), each read on its own."""
+    """The account home's wallet rows: per wallet of the logged-in admin, its balance, today's spend and limit
+    (starknet_views.summary, each read on its own through the configured RPC) and its last payment (local log). A
+    wallet whose read fails carries `error`."""
     from policy_wallet.rpc import RpcError
-    from . import starknet_views
-    wallets = _wallets()
+    from . import auth, starknet_views
+    if auth.role() != "admin":
+        raise EngineError("login_required", "Log in as the admin first.")
     rows = []
-    for w in wallets:
+    for w in _wallets():
         row = {"id": w["id"], "last": _last_payment(w["id"])}
         if w.get("wallet"):
             try:
@@ -1141,12 +808,9 @@ OPS = {
     "pw.retry": op_retry,
     "pw.decline": op_decline,
     "pw.dismiss": op_dismiss,
-    "pw.nft_preview": op_nft_preview,
     "pw.freeze": op_freeze,
     "pw.book.add": op_book_add,
     "pw.chain.details": op_chain_details,
     "pw.payments.chain": op_payments_chain,
-    "pw.private.status": op_private_status,
-    "pw.private.receive": op_private_receive,
     "pw.book.remove": op_book_remove,
 }

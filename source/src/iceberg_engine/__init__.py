@@ -19,7 +19,6 @@ PDF_ERROR_MESSAGES = {
     "pdf_format_required": "Attach the PDF through the file picker.",
 }
 MAX_DOCUMENT_BYTES = 64_000      # per binary document segment (after base64 decoding); same as tier 1's byte cap
-MAX_NFT_IMAGE_BYTES = 5_000_000  # the image attached for an NFT mint (policy_wallet.nft.MAX_INPUT_BYTES)
 MAX_JSON_DEPTH = 32              # request nesting; deeper is refused before parsing
 HISTORY_LIMIT_MAX = 500          # history.list never returns more than this many runs
 TITLE_CHARS = 96                 # history row title length
@@ -29,8 +28,6 @@ MAX_ERROR_CHARS = 600            # error text sent to the UI; the full traceback
 STOPPED = "Stopped. Nothing was paid or sent."   # the answer to a request the user stopped (run.stop)
 SESSION_RULES_FILE = "rules.json"     # a session's own off-chain rules, in its wallet folder
 SESSION_LEDGER_FILE = "sent_log.json"  # a session's own 24h spending ledger for those rules
-NFT_LEDGER_SUFFIX = "_nft"              # NFT mints in the last 24h (1 per mint): sent_log_nft.json
-USDC_LEDGER_SUFFIX = "_usdc"           # the USDC 24h ledger sits next to the ETH one: sent_log_usdc.json
 
 """Iceberg engine: the Python side of the native (Rust/iced) UI.
 
@@ -269,20 +266,16 @@ def _security_module():
 
             if not store.RULES_PATH.exists():
                 store.init(store.RULES_PATH)
-            usdc_ledger_path = ledger_path.with_name(ledger_path.stem + USDC_LEDGER_SUFFIX + ledger_path.suffix)
-            nft_ledger_path = ledger_path.with_name(ledger_path.stem + NFT_LEDGER_SUFFIX + ledger_path.suffix)
-            for p in (rules_path, ledger_path, usdc_ledger_path, nft_ledger_path):
+            for p in (rules_path, ledger_path):
                 at_rest.expect_present(p)      # strict mode: a deleted rules file or ledger is not "first use"
             if not rules_path.exists():          # first use: the rules start as a copy of the owner's defaults
                 rules_path.parent.mkdir(parents=True, exist_ok=True)
                 at_rest.copy(template, rules_path)   # sealed again for its own path
             if not ledger_path.exists():
-                init_ledger(ledger_path)   # the USDC ledger is written on its first USDC spend
+                init_ledger(ledger_path)
             rules, version = store.load(rules_path, must_exist=True)
             engine = PolicyEngine(wallet_stub.load_address_book(book), rules, version)
             _S.security_module = TransactionSecurityModule(engine, rules_path=rules_path, ledger=Ledger(ledger_path),
-                                                           usdc_ledger=Ledger(usdc_ledger_path),
-                                                           nft_ledger=Ledger(nft_ledger_path),
                                                            require_human_approval=True,   # the live graph passes the user's approval (KI-014)
                                                            on_audit=_rules_audit(rules_path))
             _S.security_key = key
@@ -526,41 +519,17 @@ def _segments(params: dict) -> list:
     return out
 
 
-def _nft_image(params: dict) -> bytes | None:
-    """The image attached for an NFT mint: {"name", "content_b64"}. Not a segment: the planner and the extraction
-    model never see it, and it is not stored in the run record. Only prepare_mint_nft reads it (policy_wallet.nft
-    decodes, shrinks and strips its metadata)."""
-    raw = params.get("nft_image")
-    if raw is None:
-        return None
-    if not isinstance(raw, dict) or not isinstance(raw.get("content_b64"), str):
-        raise EngineError("bad_request", "nft_image must be {name, content_b64}")
-    if len(raw["content_b64"]) > MAX_NFT_IMAGE_BYTES * 4 // 3 + 4:
-        raise EngineError("bad_request", f"the NFT image is larger than {MAX_NFT_IMAGE_BYTES // 1_000_000} MB")
-    try:
-        data = base64.b64decode(raw["content_b64"], validate=True)
-    except (binascii.Error, ValueError):
-        raise EngineError("bad_request", "nft_image: invalid base64") from None
-    if not data or len(data) > MAX_NFT_IMAGE_BYTES:
-        raise EngineError("bad_request", f"the NFT image must be 1 byte to {MAX_NFT_IMAGE_BYTES // 1_000_000} MB")
-    return data
-
-
 def op_run(params: dict, event) -> dict:
     if not _S.run_lock.acquire(blocking=False):
         raise EngineError("busy", BUSY)
     _S.stop.clear()
     try:
         label = _str(params, "label", required=False, max_len=200)
-        nft_image = _nft_image(params)
-        private = params.get("private", False)
-        if not isinstance(private, bool):
-            raise EngineError("bad_request", "private must be true or false")
         segments = _segments(params)
         if params.get("cloud") is not None:
             raise EngineError("bad_request", "This build plans on this computer only: there is no cloud planner.")
         _require_security_module()
-        return execute(segments, event, label=label, nft_image=nft_image, private=private)
+        return execute(segments, event, label=label)
     finally:
         _S.run_lock.release()
 
@@ -580,8 +549,7 @@ def op_run_stop(params: dict, event) -> dict:
     return {"stopping": running}
 
 
-def execute(segments: list, event, *, label: str | None = None, planner=None, before_save=None,
-            nft_image: bytes | None = None, private: bool = False) -> dict:
+def execute(segments: list, event, *, label: str | None = None, planner=None, before_save=None) -> dict:
     """One pipeline run, streamed as stage events. The caller holds `_S.run_lock`. `planner`: a planner built for
     this run (conversation answers, reviewed drafts); None: the local planner. `before_save(record)` may add to the
     record."""
@@ -593,7 +561,7 @@ def execute(segments: list, event, *, label: str | None = None, planner=None, be
 
     use_pw = _payments.enabled()
     if not use_pw and not _S.demo_wallet:
-        raise EngineError("login_required", "Log in to a session first: requests run only through its PolicyWallet.")
+        raise EngineError("login_required", "Log in to a session first: requests run only through its wallet.")
     sm = _require_security_module()
     connector = CedarConnector(sm, validate_transfers=True)
     before = len(sm.approved_tickets)
@@ -609,7 +577,7 @@ def execute(segments: list, event, *, label: str | None = None, planner=None, be
                 "t": round(time.perf_counter() - t0, 3)})))
             stack.enter_context(record_requests(requests))
         return _execute(segments, event, sm, connector, before, use_pw, gmail, t0, label, planner, before_save,
-                        nft_image, private, requests)
+                        requests)
 
 
 def _save_startup_error(runlog, segments, label, elapsed_s, error, use_pw) -> None:
@@ -628,12 +596,12 @@ def _save_startup_error(runlog, segments, label, elapsed_s, error, use_pw) -> No
 
 
 def _execute(segments, event, sm, connector, before, use_pw, gmail, t0, label, planner, before_save,
-             nft_image=None, private=False, requests=None) -> dict:
+             requests=None) -> dict:
     from agent import graph, runlog
     config = None
     try:
-        if use_pw:   # the active PolicyWallet signs; a prepared transaction pauses at the approval step
-            compiled, config = _payments.build(planner, connector, gmail, nft_image=nft_image, private=private)
+        if use_pw:   # the active wallet's session key signs; a prepared transaction pauses at the approval step
+            compiled, config = _payments.build(planner, connector, gmail)
             # Its own timing: the wallet read (RPC) happens before the first stage and is not part of sanitize.
             event({"stage": "wallet", "t": round(time.perf_counter() - t0, 3)})
         else:
@@ -652,7 +620,7 @@ def _execute(segments, event, sm, connector, before, use_pw, gmail, t0, label, p
     # stream_mode="updates": one chunk per finished node; State has no reducers, so merging is a plain update.
     for chunk in compiled.stream({"raw_input": segments}, config, stream_mode="updates"):
         for node, update in chunk.items():
-            if node == "__interrupt__":          # PolicyWallet: paused at `approve`, update = (Interrupt,)
+            if node == "__interrupt__":          # paused at `approve`, update = (Interrupt,)
                 preview = update[0].value
                 continue
             if isinstance(update, dict):
@@ -854,8 +822,6 @@ def _rule_from_form(key, form) -> dict:
                                   whole_book=form.get("whole_book") is True)
     if key == "quiet":
         return rt.quiet_hours(hour("start"), hour("end"))
-    if key == "nft_mints":
-        return rt.nft_mints(s("amount"))
     if key == "advanced":
         return rt.advanced(s("json") or "")
     raise EngineError("bad_request", f"unknown template {key!r}")
@@ -874,54 +840,18 @@ def op_rules_preview(params: dict, event) -> dict:
     return {"ok": True, "message": text}
 
 
-def _usdc_per_eth() -> int | None:
-    """USDC base units for 1 ETH from the Uniswap v3 quoter (one eth_call through the configured RPC), or None."""
-    try:
-        from policy_wallet import assets, config
-        from policy_wallet.rpc import Rpc
-        r = Rpc(config.rpc_url())
-        reg = assets.for_chain(r.chain_id())
-        if reg is None or reg.quoter is None:
-            return None
-        out = r.read(reg.quoter, "quoteExactInputSingle", (reg.pool_side("ETH"), reg.pool_side("USDC"), 10 ** 18, reg.fee, 0))[0]
-        return int(out) if int(out) > 0 else None
-    except Exception:   # noqa: BLE001 - no price: the ETH rule is still proposed, without its USDC twin
-        return None
-
-
-def _usdc_twin(sm, key, form) -> tuple[dict | None, str | None]:
-    """The USDC counterpart to add with a new ETH per-send / daily limit when the rules have none of that kind."""
-    from fixtures.ui import rule_templates as rt
-    field = rt.COUNTERPART_FIELD.get(key)
-    if field is None or not isinstance(form, dict) or form.get("unit") == rt.USDC_UNIT \
-            or rt.USDC_UNIT not in rt.AMOUNT_UNITS:      # no USDC limits on this chain (Starknet)
-        return None, None
-    if any((c.source, c.field) == field for r in sm.engine.rules for c in r.conditions):
-        return None, None
-    price = _usdc_per_eth()
-    if price is None:
-        return None, "No USDC limit was added (no live ETH/USDC price): USDC payments stay blocked until you add one."
-    try:
-        return rt.usdc_counterpart(key, form, price), None
-    except Exception:   # noqa: BLE001 - a bad amount is reported by the ETH rule itself
-        return None, None
-
-
 def op_rules_propose(params: dict, event) -> dict:
     from fixtures.ui import rule_templates as rt
     from signing import PolicyError, ProposalPending
     sm = _require_security_module()
     remove, replace = params.get("remove"), params.get("replace")
-    note = None
     try:
         if remove is not None:
             edit = rt.remove_edit(_str(params, "remove", max_len=200))
         else:
             rule = _rule_from_form(params.get("template"), params.get("form"))
-            twin, note = _usdc_twin(sm, params.get("template"), params.get("form"))
-            extra = (twin,) if twin is not None else ()
-            edit = (rt.replace_edit(_str(params, "replace", max_len=200), rule, *extra) if replace is not None
-                    else rt.add_edit(rule, *extra))
+            edit = (rt.replace_edit(_str(params, "replace", max_len=200), rule) if replace is not None
+                    else rt.add_edit(rule))
         proposal = sm.propose_rule(edit)
     except rt.TemplateError as e:
         raise EngineError("incomplete", str(e)) from None
@@ -929,7 +859,7 @@ def op_rules_propose(params: dict, event) -> dict:
         return {"proposal": _proposal(e.proposal), "pending": True, "message": str(e)[:MAX_ERROR_CHARS]}
     except PolicyError as e:
         raise EngineError("refused", f"Your rules were not changed: {e}") from None
-    return {"proposal": _proposal(proposal), "pending": False, "message": note}
+    return {"proposal": _proposal(proposal), "pending": False, "message": None}
 
 
 def op_rules_confirm(params: dict, event) -> dict:
@@ -1016,11 +946,3 @@ OPS.update(_gmail.OPS)
 from . import auth as _auth  # noqa: E402  (needs EngineError, _str above)
 
 OPS.update(_auth.OPS)
-
-from . import phone as _phone  # noqa: E402  (needs EngineError, _str above; the bridge starts with the first ticket)
-
-OPS.update(_phone.OPS)
-
-from . import vault as _vault  # noqa: E402  (the secret-entry channel; needs EngineError, _str above)
-
-OPS.update(_vault.OPS)

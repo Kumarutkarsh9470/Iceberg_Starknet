@@ -1,22 +1,19 @@
-"""PolicyWallet wiring for the LangGraph pipeline (single process).
+"""Wallet wiring for the LangGraph pipeline (single process).
 
     interpret -> request_approval -> approve -> pw_sign -> END
-                                         |-> pw_contact -> END (an address-book edit: nothing to sign)
                                          \\-> pw_cancel -> sanitize (edit) | respond (reject / expired / invalid)
 
 approve    interrupt #1: the human sees the preview (summary, risk flags, digest) and approves or rejects. The
            graph checks digest, expiry and acknowledgements (approval.node) before anything else happens.
 pw_sign    interrupt #2: {"pendingId", "digest"}. The UI asks the human for the session-key password and calls
-           SessionSigner.approve_and_send() DIRECTLY, then resumes with the constant "done". This node reads the
+           signer's approve_and_send() DIRECTLY, then resumes with the constant "done". This node reads the
            outcome back from the signer. The password never enters graph state, the checkpointer or the
            resume value; only the public outcome (sent / declined / rejected + tx hash) does.
-pw_contact writes an approved address-book edit (policy_wallet.contact_edit.apply). The engine checks the
-           session-key password before it resumes the graph (iceberg_engine.payments.op_approve); no interrupt.
 pw_cancel  the pending payment is cancelled in the signer, so it can never be signed later.
 
-The Cedar 24h ledgers (ETH, USDC, NFT mints) count a payment while it is or may be on-chain (signer.COUNTED:
-sent, pending, unknown, partial). When the chain later shows it failed or never arrived, the signer calls back
-(SessionSigner.on_settle) and the amount recorded for it is set to what really went out.
+The Cedar 24h ledger (the native asset) counts a payment while it is or may be on-chain (signer.COUNTED: sent,
+pending, unknown, partial). When the chain later shows it failed or never arrived, the signer calls back
+(SignerCore.on_settle) and the amount recorded for it is set to what really went out.
 """
 
 # TUNABLE PARAMETERS
@@ -39,8 +36,6 @@ from core import chain
 from core.stage_timing import timed
 from approval import approve_node, digest, request_approval_node
 
-from .specs import CONTACT_ACTIONS
-
 
 def _allowed_types(modules: Iterable[str]) -> list[tuple[str, str]]:
     out = []
@@ -54,12 +49,12 @@ def _allowed_types(modules: Iterable[str]) -> list[tuple[str, str]]:
 
 
 def _wallet_types() -> list[tuple[str, str]]:
-    """PolicyWalletAccount and every subclass loaded so far (a chain's own wallet class, such as
-    starknet_wallet.agent.StarknetWalletAccount). The run's wallet is in the checkpointed state (state["wallet"]) and
-    must come back as its own class after the approval pause; a class missing here comes back as a plain dict.
-    Listed by class, not by module, so a subclass defined anywhere does not make its whole module allowed."""
-    from .agent import PolicyWalletAccount
-    found, todo = [], [PolicyWalletAccount]
+    """StarknetWalletAccount and every subclass loaded so far. The run's wallet is in the checkpointed state
+    (state["wallet"]) and must come back as its own class after the approval pause; a class missing here comes back
+    as a plain dict. Listed by class, not by module, so a subclass defined anywhere does not make its whole module
+    allowed."""
+    from starknet_wallet.agent import StarknetWalletAccount
+    found, todo = [], [StarknetWalletAccount]
     while todo:
         cls = todo.pop()
         if (cls.__module__, cls.__qualname__) not in found:
@@ -72,7 +67,7 @@ def make_checkpointer(state_modules: Iterable[str], extra_types: Iterable[tuple[
     """state_modules: modules whose dataclasses/enums may appear in checkpointed state (LangGraph's msgpack
     serializer only restores allow-listed classes). extra_types: single (module, class name) pairs to allow too.
 
-    pickle_fallback: msgpack cannot encode ints >= 2**64, so state holding more than ~18.4 ETH in wei failed
+    pickle_fallback: msgpack cannot encode ints >= 2**64, so state holding more than ~18.4 STRK in fri failed
     to checkpoint. Pickle is used only for such values and only loads bytes this process wrote into its own
     memory. Do NOT keep it if the saver is changed to one on disk."""
     return InMemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=[*_allowed_types(state_modules), *extra_types],
@@ -116,16 +111,14 @@ def make_sign_node(signer, connector):
 
     def sync(pid, outcome: dict) -> None:
         """Make the ledgers match the payment's outcome. "unknown" = signed and maybe broadcast and "pending" =
-        broadcast, not mined yet: counted too, so the 24h totals err on the safe side. "partial": a private batch
-        that stopped part way; valueWei is then only the notes sent. "failed" / "dropped": nothing is counted."""
+        broadcast, not mined yet: counted too, so the 24h totals err on the safe side. "failed" / "dropped":
+        nothing is counted."""
         from core import Wei
         from .signer import COUNTED
         counted = outcome["status"] in COUNTED
         rules = getattr(connector, "security_module", None)
-        wants = (("eth", getattr(rules, "ledger", None), int(outcome["valueWei"]) if counted else 0),
-                 ("nft", getattr(rules, "nft_ledger", None), 1 if counted and outcome.get("kind") == "nft" else 0),
-                 ("usdc", getattr(rules, "usdc_ledger", None), int(outcome.get("usdcUnits") or 0) if counted else 0))
-        for name, ledger, want in wants:        # Ledger stores plain integers: wei, one mint, USDC base units
+        wants = (("native", getattr(rules, "ledger", None), int(outcome["valueWei"]) if counted else 0),)
+        for name, ledger, want in wants:        # Ledger stores plain integers: base units (fri)
             row = recorded.get((pid, name))
             if ledger is None or want == (row[2] if row else 0):
                 continue
@@ -160,20 +153,6 @@ def make_sign_node(signer, connector):
     return pw_sign
 
 
-def pw_contact(state: dict) -> dict:
-    """Apply the approved address-book edit: exactly the payload the human approved (digest), to the active wallet."""
-    from . import config, contact_edit
-    prepared, approval = state["prepared"], state["approval"]
-    if not approval.approved or approval.digest != digest(prepared):
-        return {"pw_result": {"status": "rejected", "reason": "Nothing was changed: the edit changed after you approved "
-                                                              "it. Send the request again."}, "stopped_at": "pw_contact"}
-    return {"pw_result": contact_edit.apply(prepared.payload, config.active_profile()), "stopped_at": "pw_contact"}
-
-
-def is_contact_edit(prepared) -> bool:
-    return prepared is not None and prepared.action in CONTACT_ACTIONS.values()
-
-
 def make_cancel_node(signer):
     def pw_cancel(state: dict) -> dict:
         approval = state.get("approval")
@@ -184,20 +163,15 @@ def make_cancel_node(signer):
 
 
 def _after_approve(state: dict) -> str:
-    if state["approval"].decision != "approve":
-        return "pw_cancel"
-    return "pw_contact" if is_contact_edit(state.get("prepared")) else "pw_sign"
+    return "pw_sign" if state["approval"].decision == "approve" else "pw_cancel"
 
 
 def _after_cancel(state: dict) -> str:
     return "sanitize" if state["approval"].decision == "edit" else "respond"
 
 
-# Kinds the owner's off-chain rules do not apply to, by design: wrap / unwrap move ETH <-> WETH inside the wallet
-# (nothing leaves it; spending the WETH later is checked as ETH), and a pause only freezes the wallet (never blocked).
-NO_RULE_KINDS = frozenset({"wrap", "pause"})
-# Lending actions that bring money back or reduce debt: bounded on-chain by the contract's health-factor floor.
-LEND_RETURNS = frozenset({"withdraw", "borrow", "repay"})
+# Kinds the owner's off-chain rules do not apply to, by design: a pause only freezes the wallet (never blocked).
+NO_RULE_KINDS = frozenset({"pause"})
 
 
 def rules_fingerprint(rules) -> str:
@@ -241,42 +215,18 @@ def make_authorizer(module):
                     f"is for chain {chain_id}.")
 
         def spend(asset, target, amount):
-            asset = str(asset).upper()
-            spec = chain.active()
-            if spec.is_starknet:
-                # Cedar's amounts are the native asset's. A token's amount is bounded on-chain by the account's
-                # per-token limits (and reviewed by Stage 6); Cedar judges its recipient and time.
-                if asset == spec.native_symbol:
-                    v, why = rules.check_send(Address(str(target)), Wei(int(amount)), chain_id=chain_id)
-                else:
-                    v, why = rules.check_token_recipient(Address(str(target)), chain_id=chain_id)
-                return None if v.allowed else (why or DENIED_NO_RULE)
-            if asset == "USDC":
-                v, why = rules.check_usdc_spend(Address(str(target)), int(amount), chain_id=chain_id)
-            elif asset in ("ETH", "WETH"):
+            # Cedar's amounts are the native asset's. A token's amount is bounded on-chain by the account's
+            # per-token limits (and reviewed by Stage 6); Cedar judges its recipient and time.
+            if str(asset).upper() == chain.active().native_symbol:
                 v, why = rules.check_send(Address(str(target)), Wei(int(amount)), chain_id=chain_id)
             else:
-                return f"Nothing was signed: your spending rules have no limits for {asset}, so this can't be checked."
+                v, why = rules.check_token_recipient(Address(str(target)), chain_id=chain_id)
             return None if v.allowed else (why or DENIED_NO_RULE)
 
         if kind == "send":
             return spend(chain.active().native_symbol, to, value_wei)
-        if kind == "private":          # the vault hides the recipient: the rules see the vault as the payee
-            return spend("ETH", call["vault"], call["amountWei"])
         if kind == "token":
             return spend(call["symbol"], call["to"], call["amount"])
-        if kind == "swap":             # what is given up goes to the router
-            return spend(call["assetIn"], call["router"], call["amountIn"])
-        if kind == "lend":
-            if call.get("action") in LEND_RETURNS:
-                return None
-            if call.get("action") != "supply":
-                return f"Nothing was signed: unknown lending action {call.get('action')!r}."
-            amount = call["expectedAmount"] if call.get("amount") == "max" else call["amount"]
-            return spend(call["asset"], call["pool"], amount)
-        if kind == "nft":              # nothing on-chain limits how often the session key mints
-            v, why = rules.check_nft_mint(Address(str(call.get("owner"))), chain_id=chain_id)
-            return None if v.allowed else (why or DENIED_NO_RULE)
         return f"Nothing was signed: no spending rule check is defined for {kind!r} transactions."
     return authorize_send
 
@@ -287,7 +237,7 @@ def make_send_authorizer(connector):
 
 
 def attach_policy_wallet(g, connector, signer, state_modules: Iterable[str]):
-    """Add the PolicyWallet nodes to StateGraph `g` (which has `interpret`, `sanitize` and `respond`).
+    """Add the wallet nodes to StateGraph `g` (which has `interpret`, `sanitize` and `respond`).
     Returns the checkpointer to compile the graph with (in-memory only)."""
     if connector is not None:
         # The rules as they are when the approval is signed: the engine points `rules_module` at its live security
@@ -299,13 +249,11 @@ def attach_policy_wallet(g, connector, signer, state_modules: Iterable[str]):
     g.add_node("request_approval", timed("request_approval", request_approval_node))
     g.add_node("approve", approve_node)
     g.add_node("pw_sign", timed("pw_sign", make_sign_node(signer, connector)))
-    g.add_node("pw_contact", timed("pw_contact", pw_contact))
     g.add_node("pw_cancel", timed("pw_cancel", make_cancel_node(signer)))
     g.add_conditional_edges("interpret", lambda state: "request_approval" if state.get("prepared") else END,
                             ["request_approval", END])
     g.add_edge("request_approval", "approve")
-    g.add_conditional_edges("approve", _after_approve, ["pw_sign", "pw_contact", "pw_cancel"])
+    g.add_conditional_edges("approve", _after_approve, ["pw_sign", "pw_cancel"])
     g.add_conditional_edges("pw_cancel", _after_cancel, ["sanitize", "respond"])
     g.add_edge("pw_sign", END)
-    g.add_edge("pw_contact", END)
-    return make_checkpointer([*state_modules, "policy_wallet.agent"], _wallet_types())
+    return make_checkpointer([*state_modules, "starknet_wallet.agent"], _wallet_types())

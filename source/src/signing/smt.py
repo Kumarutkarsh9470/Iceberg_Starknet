@@ -78,7 +78,7 @@ def analyze(old: tuple[Rule, ...], new: tuple[Rule, ...], changes: tuple[Change,
             s = _Solver(Path(tmp), chain_id, schema, action_id, rule_body)
             return _run(s, old, new, changes, loose)
     except AnalysisUnavailable as e:
-        # No solver: still refuse the plainly contradictory rule (e.g. value > 10 ETH AND value < 5 ETH).
+        # No solver: still refuse the plainly contradictory rule (e.g. value > 10 STRK AND value < 5 STRK).
         for c in changes:
             if isinstance(c, AddRule) and (why := offline_contradiction(c.rule, chain_id)):
                 raise PolicyError(f"rule {c.rule.id} contradicts itself: '{c.rule.describe()}' can never match "
@@ -94,7 +94,7 @@ def offline_contradiction(rule: Rule, chain_id: int) -> str | None:
     for c in rule.conditions:
         if c.kind == "amount":
             v = c.value.value
-        elif c.kind in ("int", "usdc_amount") and type(c.value) is int:
+        elif c.kind == "int" and type(c.value) is int:
             v = c.value
         else:
             continue
@@ -167,9 +167,6 @@ def invariants(chain_id: int) -> dict:
     facts = [*pair("value_gwei"), *pair("spent_24h_gwei"),
              _bin(">=", _ctx("spent_24h_gwei_floor"), _ctx("value_gwei_floor")),
              _bin(">=", _ctx("spent_24h_gwei_ceil"), _ctx("value_gwei_ceil")),
-             _bin(">=", _ctx("usdc_units"), _val(0)), _bin("<", _ctx("usdc_units"), _val(CEDAR_LONG_MAX)),
-             _bin(">=", _ctx("usdc_spent_24h_units"), _ctx("usdc_units")),
-             _bin(">=", _ctx("nft_mints_24h"), _val(0)), _bin("<", _ctx("nft_mints_24h"), _val(CEDAR_LONG_MAX)),
              _bin(">=", _ctx("hour_utc"), _val(0)), _bin("<=", _ctx("hour_utc"), _val(23)),
              _bin("==", _ctx("chain_id"), _val(chain_id))]
     out = facts[0]

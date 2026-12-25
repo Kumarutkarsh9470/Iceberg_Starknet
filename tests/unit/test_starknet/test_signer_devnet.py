@@ -142,32 +142,30 @@ def test_a_send_is_prepared_approved_and_mined(wallet):
 
 
 def test_refusals_before_anything_is_signed(wallet):
-    from policy_wallet.signer import PolicyWalletRefused
+    from policy_wallet.signer import WalletRefused
     signer, bob = wallet(signer_per_tx=3 * STRK_UNIT)
     eve = "0x" + "e7e".rjust(64, "0")
-    with pytest.raises(PolicyWalletRefused, match="allow-list"):
+    with pytest.raises(WalletRefused, match="allow-list"):
         signer.prepare_send(eve, STRK_UNIT)
-    with pytest.raises(PolicyWalletRefused, match="per-payment limit of 3 STRK"):   # the signer's own, stricter
+    with pytest.raises(WalletRefused, match="per-payment limit of 3 STRK"):   # the signer's own, stricter
         signer.prepare_send(bob, 4 * STRK_UNIT)
-    with pytest.raises(PolicyWalletRefused, match="Starknet recipient"):
+    with pytest.raises(WalletRefused, match="Starknet recipient"):
         signer.prepare_send("0x" + "1" * 40 + "zz", STRK_UNIT)
-    with pytest.raises(PolicyWalletRefused, match="not a token"):
+    with pytest.raises(WalletRefused, match="not a token"):
         signer.prepare_send_token("USDC", bob, 1)
-    with pytest.raises(PolicyWalletRefused, match="not available on Starknet"):
-        signer.prepare_swap("STRK", "ETH", 1, 50)
 
 
 def test_on_chain_limit_is_checked_before_the_card(wallet):
-    from policy_wallet.signer import PolicyWalletRefused
+    from policy_wallet.signer import WalletRefused
     signer, bob = wallet(per_tx=5 * STRK_UNIT, signer_per_tx=10 * STRK_UNIT, signer_daily=50 * STRK_UNIT)
-    with pytest.raises(PolicyWalletRefused, match="on-chain per-payment limit"):
+    with pytest.raises(WalletRefused, match="on-chain per-payment limit"):
         signer.prepare_send(bob, 6 * STRK_UNIT)
 
 
 def test_fee_cap_too_low_is_refused_before_the_card(wallet):
-    from policy_wallet.signer import PolicyWalletRefused
+    from policy_wallet.signer import WalletRefused
     signer, bob = wallet(fee_per_tx=10 ** 12)
-    with pytest.raises(PolicyWalletRefused, match="fee cap"):
+    with pytest.raises(WalletRefused, match="fee cap"):
         signer.prepare_send(bob, STRK_UNIT)
 
 
@@ -187,10 +185,10 @@ def test_a_changed_entry_is_never_signed(wallet):
 
 
 def test_freeze_on_chain_then_nothing_is_prepared(wallet):
-    from policy_wallet.signer import PolicyWalletRefused
+    from policy_wallet.signer import WalletRefused
     signer, bob = wallet()
     signer.freeze_offchain("test")
-    with pytest.raises(PolicyWalletRefused, match="frozen"):
+    with pytest.raises(WalletRefused, match="frozen"):
         signer.prepare_send(bob, STRK_UNIT)
     prepared = signer.prepare_pause()
     result = signer.approve_and_send(prepared.payload["pendingId"], digest(prepared), PASSWORD)

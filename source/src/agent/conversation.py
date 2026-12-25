@@ -26,7 +26,7 @@ from uuid import uuid4
 from time import monotonic
 
 from core import RawSegment, Source, parse_address
-from signing.contract_actions import display_amount
+from policy_wallet.assets import show as show_units
 from .clarification import Question, action_for, network_for
 @dataclass
 class Conversation:
@@ -58,7 +58,6 @@ class Conversation:
     terminal: str = ""             # a checker block with no fillable slot: shown as the final reply, no answer box
     answers: list = field(default_factory=list)     # the user's answers, each its own USER segment after `original`
     questions: list = field(default_factory=list)   # (segment index of an answer, the question it answers), for the planner
-    private: bool = False          # started in private mode: every turn runs with the private planner and vault
     focus: str = ""                # the targeted question for the value still missing ("How much should go to acc1?"):
                                    # asked again, with the answer quoted, when an answer could not be used
     last_plan: dict | None = None  # the plan the checker blocked when it asked: the planner edits it with the answer
@@ -100,7 +99,7 @@ class Conversation:
             raise ValueError("The verified transfer returned an unsupported asset or amount.")
         if raw != row.get("amountRaw", row.get("valueWei")):
             raise ValueError("The displayed amount differs from the verified transfer.")
-        amount = display_amount(int(raw), asset.symbol).split()[0]
+        amount = show_units(int(raw), asset.decimals)
         values = dict(amount=amount, asset=verified["asset"], recipient=verified["to"])
         self.log(reply, "Draft from verified outgoing transfer")
         self.fields = {k: {"value": v, "page": key, "row": index+1, "hash": row["hash"]} for k,v in values.items()}
@@ -188,7 +187,7 @@ class Conversation:
         """Add the user's answer to the pending question as its own USER segment. Returns the segments to run
         (the request, its attachments, every answer so far) and the (answer segment, question) pairs: the planner
         reads them as one conversation (llm.planner.follow_up_input) and quotes each value from the turn it is in.
-        Used when the request is not one transfer / swap quote a draft can hold (clarification.draft_from_request)."""
+        Used when the request is not one transfer a draft can hold (clarification.draft_from_request)."""
         self.log(said, "Answered: " + self.question)
         index = len(self.original) + len(self.answers)
         self.questions.append((index, self.question))

@@ -1,9 +1,10 @@
-"""Minimal Ethereum JSON-RPC client (stdlib only), so the signer adds no HTTP framework dependency.
+"""Minimal JSON-RPC transport (stdlib only), so the signer adds no HTTP framework dependency.
 
-Every call goes to the configured RPC URL (config.rpc_url(): by default a public Sepolia provider). A remote provider
-sees the wallet address, the session address and signed transactions. An Iceberg RPC Handler run separately on
-127.0.0.1:8000 (its own project) answers from verified local state and Ethereum peers instead; this client then uses
-its optional protocol (block pinning, provenance, strict review), and with any other RPC it skips it.
+starknet_wallet.rpc.StarknetRpc builds the Starknet client on it (a remote provider sees the wallet address, the
+session key and signed transactions). The verified reads (starknet_wallet.anchor) use it as is for their Ethereum
+reads of the Starknet core contract, where Starknet settles. An Iceberg RPC Handler run separately on 127.0.0.1:8000
+(its own project) answers those from verified local state instead; this client then uses its optional protocol
+(block pinning, provenance), and with any other RPC it skips it.
 """
 
 # TUNABLE PARAMETERS
@@ -13,7 +14,6 @@ USER_AGENT = "iceberg-signer"
 RATE_LIMIT_RETRIES = 4         # HTTP 429 from a public RPC: retry this many times before giving up
 RATE_LIMIT_BACKOFF_S = 1.5     # first wait; doubles each retry (Retry-After header used if smaller than the cap)
 RATE_LIMIT_MAX_WAIT_S = 10     # never wait longer than this for one retry
-DEFAULT_TIP_WEI = 1_000_000_000  # priority fee used if the RPC has no eth_maxPriorityFeePerGas
 CONNECT_TIMEOUT_S = 3.0        # per address when opening a connection; the next address is tried after this
 CONNECT_RETRY_WAITS_S = (0.5, 1.0)  # connection never opened (request not sent): wait, then retry; one entry per retry
 WALLET_HEADER = "X-Iceberg-Wallet"  # names the active wallet to a local RPC Handler, which gives it its own Tor circuit
@@ -39,8 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import abi
-from .config import RECEIPT_TIMEOUT_S, RPC_TIMEOUT_S, active_profile
+from .config import RPC_TIMEOUT_S, active_profile
 
 
 _listener = threading.local()   # per thread: one engine request must not see another's retries
@@ -82,9 +81,6 @@ def record_requests(sink: list):
 # Loopback endpoints that answered crawler_leaseSnapshot with "method not found" (a plain node such as anvil, not
 # the RPC Handler): not asked again, so each operation does not spend a request on the probe.
 _NO_LEASES: set[str] = set()
-# Loopback endpoints that answered a strict review with "method not found" / "strict review is disabled" (-32601):
-# a handler not in the strict profile, or a plain node. Not asked again (P0-6).
-_NOT_STRICT: set[str] = set()
 _pin: contextvars.ContextVar[tuple[str, int, str] | None] = contextvars.ContextVar("iceberg_rpc_pin", default=None)
 # Where each state method's block selector goes. EIP-1898 methods are pinned by hash (with requireCanonical, so a
 # block that left the chain is refused, never answered); eth_estimateGas and eth_createAccessList by number, the
@@ -110,21 +106,12 @@ def _pinned_params(url: str, method: str, params):
     return [*params[:index], block]
 
 
-def _function(method: str, params) -> str | None:
-    """The PolicyWallet function a call or estimate runs, from its selector; None for anything else."""
-    first = params[0] if isinstance(params, list) and params else None
-    if method in ("eth_call", "eth_estimateGas", "eth_createAccessList") and isinstance(first, dict):
-        return abi.function_name(first.get("data") or first.get("input") or "")
-    return None
-
-
 def _about(method: str, params) -> str:
     """What one request tells whoever answers it, in a few words."""
     p = params if isinstance(params, list) else []
     first = p[0] if p else None
     if method in ("eth_call", "eth_estimateGas", "eth_createAccessList") and isinstance(first, dict):
-        fn = _function(method, params)
-        what = f"{fn}() on {first.get('to')}" if fn else f"call to {first.get('to') or 'a new contract'}"
+        what = f"call to {first.get('to') or 'a new contract'}"
         return f"{what} from {first['from']}" if first.get("from") else what
     if method == "eth_sendRawTransaction":
         return "the signed transaction"
@@ -149,8 +136,7 @@ def _record(message, labels: list[str] | None, remote: bool, tokens: list[str] |
         if method.startswith("crawler_"):   # the local handler's own status calls: answered by it, sent nowhere
             continue
         source = "remote" if remote else (labels[i] if labels is not None and i < len(labels) else None)
-        entry = {"method": method, "about": _about(method, item.get("params")), "source": source,
-                 "fn": _function(method, item.get("params"))}
+        entry = {"method": method, "about": _about(method, item.get("params")), "source": source, "fn": None}
         if not remote and tokens is not None and i < len(tokens) and tokens[i]:
             entry["token"] = tokens[i]   # the handler's full record of this answer, read once by attach_provenance
         sink.append(entry)
@@ -197,19 +183,6 @@ def _notify(host: str, wait: float, attempt: int) -> None:
         pass
 
 
-def strict_draft(tx: dict) -> dict:
-    """An EIP-1559 transaction (ints, hex or bytes) as the strict review's draft: every field, quantities in hex,
-    the calldata as `input`."""
-    hexs = lambda v: v if isinstance(v, str) else "0x" + bytes(v).hex()  # noqa: E731
-    slot = lambda k: "0x" + (format(k, "064x") if isinstance(k, int) else hexs(k).removeprefix("0x").rjust(64, "0"))  # noqa: E731
-    return {"chainId": hex(tx["chainId"]), "nonce": hex(tx["nonce"]), "gas": hex(tx["gas"]),
-            "maxFeePerGas": hex(tx["maxFeePerGas"]), "maxPriorityFeePerGas": hex(tx["maxPriorityFeePerGas"]),
-            "to": hexs(tx["to"]), "value": hex(tx["value"]),
-            "accessList": [{"address": hexs(a["address"]), "storageKeys": [slot(k) for k in a.get("storageKeys") or ()]}
-                           for a in tx.get("accessList") or ()],
-            "input": hexs(tx["data"])}
-
-
 class RpcError(Exception):
     def __init__(self, message: str, data: str | None = None, transport: bool = False, unreached: bool = False,
                  code: int | None = None):
@@ -225,7 +198,8 @@ class RpcError(Exception):
 
     @property
     def revert(self) -> str | None:
-        return abi.revert_name(self.data)
+        """The contract's revert reason, when the client can decode it (StarknetRpcError does); None here."""
+        return None
 
 
 class Unreached(OSError):
@@ -551,198 +525,3 @@ class Rpc:
 
     def chain_id(self) -> int:
         return int(self.call("eth_chainId", []), 16)
-
-    def balance(self, address: str) -> int:
-        return int(self.call("eth_getBalance", [address, "latest"]), 16)
-
-    def nonce(self, address: str) -> int:
-        return int(self.call("eth_getTransactionCount", [address, "pending"]), 16)
-
-    @staticmethod
-    def read_req(to: str, name: str, *args) -> tuple[str, list]:
-        return "eth_call", [{"to": to, "data": abi.encode_call(name, *args)}, "latest"]
-
-    @staticmethod
-    def decode_read(to: str, name: str, out) -> tuple:
-        if isinstance(out, RpcError):
-            raise out
-        if out in (None, "0x", ""):
-            # A call to an address with no code returns nothing: wrong address, or deployed on another chain.
-            raise RpcError(f"no PolicyWallet contract at {to} on this chain (empty reply to {name}())")
-        return abi.decode_return(name, out)
-
-    def read(self, to: str, name: str, *args) -> tuple:
-        return self.decode_read(to, name, self.call(*self.read_req(to, name, *args)))
-
-    def read_many(self, to: str, *reads: tuple) -> list[tuple]:
-        """Several view calls on one contract in one HTTP request. reads: (name, *args) tuples."""
-        outs = self.batch([self.read_req(to, name, *args) for name, *args in reads])
-        return [self.decode_read(to, name, out) for (name, *_), out in zip(reads, outs)]
-
-    def estimate_gas(self, sender: str, to: str, data: str) -> int:
-        return int(self.call("eth_estimateGas", [{"from": sender, "to": to, "data": data, "value": "0x0"}]), 16)
-
-    def fees(self) -> tuple[int, int]:
-        """(maxFeePerGas, maxPriorityFeePerGas): 2 x base fee + tip, like viem's default."""
-        block, tip = self.batch([("eth_getBlockByNumber", ["latest", False]), ("eth_maxPriorityFeePerGas", [])])
-        return self._fees(block, tip)
-
-    @staticmethod
-    def _fees(block, tip) -> tuple[int, int]:
-        if isinstance(block, RpcError):
-            raise block
-        base = int((block or {}).get("baseFeePerGas", "0x0"), 16)
-        tip = DEFAULT_TIP_WEI if isinstance(tip, RpcError) else int(tip, 16)
-        return Rpc._maximum_fee(base, tip), tip
-
-    @staticmethod
-    def _maximum_fee(base: int, tip: int) -> int:
-        return 2 * base + tip
-
-    def estimate_transfer_fee_inputs(self, sender: str, to: str, data: str) -> tuple[int, int]:
-        """Gas units and maximum wei per gas from one read-only RPC batch."""
-        gas, block, tip = self.batch([
-            ("eth_estimateGas", [{"from": sender, "to": to, "data": data, "value": "0x0"}]),
-            ("eth_getBlockByNumber", ["latest", False]),
-            ("eth_maxPriorityFeePerGas", []),
-        ])
-        gas_units, max_fee, _ = self._strict_fee_inputs(gas, block, tip)
-        return gas_units, max_fee
-
-    @staticmethod
-    def _strict_fee_inputs(gas, block, tip) -> tuple[int, int, int]:
-        for reply in (gas, block, tip):
-            if isinstance(reply, RpcError):
-                raise reply
-        if not isinstance(block, dict) or not isinstance(block.get("baseFeePerGas"), str):
-            raise RpcError("the network did not return a current base fee")
-        try:
-            gas_units = int(gas, 16)
-            base_fee = int(block["baseFeePerGas"], 16)
-            priority_fee = int(tip, 16)
-        except (TypeError, ValueError):
-            raise RpcError("the network returned malformed fee inputs") from None
-        if gas_units <= 0 or base_fee < 0 or priority_fee < 0:
-            raise RpcError("the network returned invalid fee inputs")
-        max_fee = Rpc._maximum_fee(base_fee, priority_fee)
-        if max_fee <= 0:
-            raise RpcError("the network returned a zero maximum fee")
-        return gas_units, max_fee, priority_fee
-
-    def tx_inputs(self, sender: str, to: str, data: str, *, strict_fees: bool = False) -> tuple:
-        """(gas estimate or its RpcError, maxFeePerGas, tip, pending nonce) in ONE HTTP request."""
-        gas, block, tip, nonce = self.batch([
-            ("eth_estimateGas", [{"from": sender, "to": to, "data": data, "value": "0x0"}]),
-            ("eth_getBlockByNumber", ["latest", False]),
-            ("eth_maxPriorityFeePerGas", []),
-            ("eth_getTransactionCount", [sender, "pending"]),
-        ])
-        if isinstance(nonce, RpcError):
-            raise nonce
-        if strict_fees:
-            gas_units, max_fee, priority_fee = self._strict_fee_inputs(gas, block, tip)
-            return gas_units, max_fee, priority_fee, int(nonce, 16)
-        max_fee, tip = self._fees(block, tip)
-        return (gas if isinstance(gas, RpcError) else int(gas, 16)), max_fee, tip, int(nonce, 16)
-
-    def send_raw(self, raw_hex: str) -> str:
-        self.strict_review(raw_hex)
-        return self.call("eth_sendRawTransaction", [raw_hex])
-
-    def strict_review(self, raw_hex: str) -> dict | None:
-        """Roadmap P0-6 (safe subset). A local RPC Handler in the strict profile relays a signed transaction only
-        with a live review of exactly that transaction, executed against its verified state. Every broadcast asks
-        for that review first (crawler_prepareOperation) and requires that it names the same transaction (its
-        signing hash). Returns the review; None when the endpoint does not review (not local, not the strict
-        profile, or not a type-2 transaction, which the strict profile refuses on its own). Every failure here is
-        raised as `unreached`: nothing was broadcast. A refusal carries the handler's reason (unsupported, stale,
-        missing coverage, would fail). Admission policy is unchanged: provider-trusted answers are not refused."""
-        if not is_loopback(self._host()) or self.url in _NOT_STRICT:
-            return None
-        try:
-            from eth_account import Account
-            from eth_account.typed_transactions import TypedTransaction
-            from hexbytes import HexBytes
-            raw = bytes.fromhex(raw_hex.removeprefix("0x"))
-            if not raw or raw[0] != 2:
-                return None
-            tx = TypedTransaction.from_bytes(HexBytes(raw))
-            fields = tx.as_dict()
-            unsigned_hash = "0x" + tx.hash().hex().removeprefix("0x")
-            sender = Account.recover_transaction(raw)
-        except Exception as e:  # noqa: BLE001 - the bytes this client signed; the node would refuse them as well
-            raise RpcError(f"the signed transaction could not be read for review ({type(e).__name__})", unreached=True) from None
-        if not fields.get("to"):
-            return None          # a contract creation: the strict profile reviews registered operations only and refuses it itself
-        draft = strict_draft(fields)
-        try:
-            review = self.call("crawler_prepareOperation", [sender, draft])
-        except RpcError as e:
-            if e.code == METHOD_NOT_FOUND:
-                _NOT_STRICT.add(self.url)
-                return None
-            why = "the handler could not be reached" if (e.transport or e.unreached) else str(e)
-            raise RpcError(f"the local RPC Handler's strict review did not pass ({why})",
-                           data=e.data, unreached=True, code=e.code) from None
-        if not (isinstance(review, dict) and str(review.get("signingHash", "")).lower() == unsigned_hash.lower()):
-            raise RpcError("the local RPC Handler reviewed a different transaction", unreached=True)
-        return review
-
-    def strict_readiness(self, sender: str, draft: dict) -> dict | None:
-        """Whether a strict handler could review this draft now (crawler_operationReadiness): {"state": ready |
-        unsupported | stale | missing_coverage | would_fail, ...}. None when the endpoint does not review. Never
-        raises: a preview shows the answer, the review at broadcast decides."""
-        if not is_loopback(self._host()) or self.url in _NOT_STRICT:
-            return None
-        try:
-            reply = self.call("crawler_operationReadiness", [sender, draft])
-        except RpcError as e:
-            if e.code == METHOD_NOT_FOUND:
-                _NOT_STRICT.add(self.url)
-            return None          # not a strict handler, or no answer now: the review at broadcast decides
-        return reply if isinstance(reply, dict) and isinstance(reply.get("state"), str) else None
-
-    def receipts(self, tx_hashes: list[str]) -> list:
-        """The receipt of each transaction, in ONE HTTP request: a dict, None (not mined, or not known to this
-        node) or the RpcError of that item."""
-        res = self.batch([("eth_getTransactionReceipt", [h]) for h in tx_hashes])
-        return [v if isinstance(v, (dict, RpcError)) else None for v in res]
-
-    def tx_states(self, sender: str, tx_hashes: list[str]) -> tuple:
-        """What the node knows about transactions `sender` broadcast, in ONE HTTP request:
-        (latest nonce, pending nonce, [receipt per hash], [transaction per hash]). A receipt or transaction is a
-        dict, None (not mined / not known to this node) or the RpcError of that item; a nonce is an int or its
-        RpcError."""
-        res = self.batch([("eth_getTransactionCount", [sender, "latest"]),
-                          ("eth_getTransactionCount", [sender, "pending"]),
-                          *(("eth_getTransactionReceipt", [h]) for h in tx_hashes),
-                          *(("eth_getTransactionByHash", [h]) for h in tx_hashes)])
-
-        def count(v):
-            try:
-                return v if isinstance(v, RpcError) else int(v, 16)
-            except (TypeError, ValueError):
-                return RpcError("the network returned a malformed nonce")
-
-        def item(v):
-            return v if isinstance(v, (dict, RpcError)) else None
-        n = len(tx_hashes)
-        return count(res[0]), count(res[1]), [item(v) for v in res[2:2 + n]], [item(v) for v in res[2 + n:]]
-
-    def revert_reason(self, sender: str, to: str, data: str, block: str) -> str | None:
-        """Why a mined transaction failed: the same call replayed at its block. The contract's error name, or
-        None when the node gives none (the replay passes on the block's end state, or the node cannot run it)."""
-        try:
-            self.call("eth_call", [{"from": sender, "to": to, "data": data}, block])
-        except RpcError as e:
-            return e.revert
-        return None
-
-    def wait_receipt(self, tx_hash: str) -> dict:
-        deadline = time.monotonic() + RECEIPT_TIMEOUT_S
-        while time.monotonic() < deadline:
-            r = self.call("eth_getTransactionReceipt", [tx_hash])
-            if r:
-                return r
-            time.sleep(RECEIPT_POLL_S)
-        raise RpcError("timed out waiting for the transaction to be mined")

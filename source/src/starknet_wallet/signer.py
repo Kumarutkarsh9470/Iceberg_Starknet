@@ -1,4 +1,4 @@
-"""The session signer for an IcebergAccount on Starknet (single process, same two phases as the Ethereum signer).
+"""The session signer for an IcebergAccount on Starknet (single process, two phases).
 
   prepare_send / prepare_send_token / prepare_pause
         while the agent graph runs: checks the PAUSED switch, this signer's own limits and the account's on-chain
@@ -14,9 +14,9 @@
         settles broadcasts whose outcome is still open.
 
 Chain-independent bookkeeping (audit hash chain, daily spend record, approval window, cancel, freeze, settle
-hooks, policy and Cedar re-checks) is policy_wallet.signer.SignerCore, shared with the Ethereum signer.
+hooks, policy and Cedar re-checks) is policy_wallet.signer.SignerCore.
 
-Differences from Ethereum that matter for safety:
+Starknet details that matter for safety:
   - The account pays its own fees, in STRK, and counts each transaction's whole fee bound against its fee caps in
     __validate__ (kept even when execution reverts). The bound is shown on the card and must fit under the caps.
   - The signature is over the transaction hash, which covers account, nonce, calldata, resource bounds, tip and
@@ -36,12 +36,11 @@ import time
 import at_rest
 from approval.models import PreparedAction, digest
 from core import chain
-from policy_wallet import phone_unlock
 from policy_wallet.config import Paths, RECEIPT_WAIT_POLL_S, RECEIPT_WAIT_S, UNKNOWN_RELEASE_S, ensure_home
 from policy_wallet.keystore import Keystore, KeystoreError, decrypt_key
 from policy_wallet.signer import (_chain_error, LOCKOUT_AFTER_FAILS, LOCKOUT_S, MAX_NAME_CHARS, MAX_PENDING, NONCE_MEMORY_S,
                                   PASSWORD_ATTEMPTS, PENDING_TTL_S, POLICY_VERSION_HEX, FeeCondition,
-                                  PolicyWalletRefused, Result, SignerCore, SignerError, _FROZEN_LOCAL, _FROZEN_ONCHAIN,
+                                  WalletRefused, Result, SignerCore, SignerError, _FROZEN_LOCAL, _FROZEN_ONCHAIN,
                                   _next_nonce, _NOT_MINED_YET, _Pending)
 from policy_wallet.signer_policy import PolicyFileError
 from starknet_py.net.signer.key_pair import KeyPair
@@ -84,8 +83,6 @@ class StarknetSessionSigner(SignerCore):
         ensure_home()
         self.rpc = rpc
         self.spec = chain.active()
-        if not self.spec.is_starknet:
-            raise SignerError("the Starknet signer runs only with a Starknet chain active")
         try:
             self.keystore = Keystore.load(Paths.keystore)
             self.public_key = int(self.keystore.address, 16)
@@ -210,21 +207,21 @@ class StarknetSessionSigner(SignerCore):
         try:
             return int(chain.canonical_address(to), 16)
         except chain.ChainError:
-            raise PolicyWalletRefused("Nothing was sent: a payment needs a Starknet recipient address.") from None
+            raise WalletRefused("Nothing was sent: a payment needs a Starknet recipient address.") from None
 
     def _checks(self, now: float, token: tokens.Token | None, to: int | None, allow_frozen: bool = False) -> dict:
         """Pending / freeze / session / allowlist / limit / fee-cap reads, ONE HTTP request."""
         self._drop_expired(now)
         self.reconcile()
         if sum(e.result is None for e in self._pending.values()) >= MAX_PENDING:
-            raise PolicyWalletRefused(f"Nothing was sent: {MAX_PENDING} payments are already waiting for your "
+            raise WalletRefused(f"Nothing was sent: {MAX_PENDING} payments are already waiting for your "
                                       "approval. Approve or decline them first.")
         if not allow_frozen and Paths.paused.exists():
-            raise PolicyWalletRefused(_FROZEN_LOCAL)
+            raise WalletRefused(_FROZEN_LOCAL)
         if not allow_frozen:
             ok, why = self.policy.check_expiry(int(now))
             if not ok:
-                raise PolicyWalletRefused(why)
+                raise WalletRefused(why)
         a = self._account
         reads = [(a, "is_paused"), (a, "get_session"), (a, "get_fee_limits"), (a, "get_fee_spent_today"),
                  (self.native.address, "balance_of", a)]
@@ -234,9 +231,9 @@ class StarknetSessionSigner(SignerCore):
         out = self.rpc.views(*reads)
         (paused,), session, (fee_tx, fee_day), (fee_spent,), (n_lo, n_hi) = out[:5]
         if not allow_frozen and paused:
-            raise PolicyWalletRefused(_FROZEN_ONCHAIN)
+            raise WalletRefused(_FROZEN_ONCHAIN)
         if (why := self._session_problem(session)):
-            raise PolicyWalletRefused(why)
+            raise WalletRefused(why)
         got = {"paused": bool(paused), "fee_tx": fee_tx, "fee_left": max(0, fee_day - fee_spent),
                "native_balance": n_lo + (n_hi << 128)}
         if token is not None:
@@ -256,26 +253,26 @@ class StarknetSessionSigner(SignerCore):
             return T.bounds_from_estimate(est, validated=False)
         except StarknetRpcError as e:
             if e.transport or e.unreached:
-                raise PolicyWalletRefused("Nothing was sent: the network could not be reached. Try again in a moment.",
+                raise WalletRefused("Nothing was sent: the network could not be reached. Try again in a moment.",
                                           detail=str(e)) from None
             why = _meaning(e.revert) or f"the network rejected a test run of {what}."
-            raise PolicyWalletRefused(f"Nothing was sent: {why}", detail=str(e.revert or e)) from None
+            raise WalletRefused(f"Nothing was sent: {why}", detail=str(e.revert or e)) from None
         except T.TxError as e:
-            raise PolicyWalletRefused(f"Nothing was sent: {e}.") from None
+            raise WalletRefused(f"Nothing was sent: {e}.") from None
 
     def _fee_fits(self, bounds: T.Bounds, got: dict, spend_native: int) -> None:
         fee = bounds.max_fee()
         if fee > got["fee_tx"] * MAX_FEE_SHARE_OF_CAP_PCT // 100:
-            raise PolicyWalletRefused(f"Nothing was sent: the network fee bound ({from_base(fee)} {self.native.symbol}) is "
+            raise WalletRefused(f"Nothing was sent: the network fee bound ({from_base(fee)} {self.native.symbol}) is "
                                       f"over this wallet's per-transaction fee cap ({from_base(got['fee_tx'])} "
                                       f"{self.native.symbol}). Fees are high right now; try later, or the owner can "
                                       "raise the cap.")
         if fee > got["fee_left"]:
-            raise PolicyWalletRefused(f"Nothing was sent: the network fee bound ({from_base(fee)} {self.native.symbol}) is "
+            raise WalletRefused(f"Nothing was sent: the network fee bound ({from_base(fee)} {self.native.symbol}) is "
                                       f"over what this wallet may still spend on fees today "
                                       f"({from_base(got['fee_left'])} {self.native.symbol}).")
         if got["native_balance"] < spend_native + fee:
-            raise PolicyWalletRefused(f"Nothing was sent: the wallet holds {from_base(got['native_balance'])} "
+            raise WalletRefused(f"Nothing was sent: the wallet holds {from_base(got['native_balance'])} "
                                       f"{self.native.symbol}, not enough for this payment and its fee bound "
                                       f"({from_base(fee)} {self.native.symbol}).")
 
@@ -285,10 +282,10 @@ class StarknetSessionSigner(SignerCore):
         try:
             nonce = _next_nonce(self.rpc.nonce(self._account), self._pending, now)
         except StarknetRpcError as e:
-            raise PolicyWalletRefused("Nothing was sent: the network could not be reached. Try again in a moment.",
+            raise WalletRefused("Nothing was sent: the network could not be reached. Try again in a moment.",
                                       detail=str(e)) from None
         if (why := self._nonce_held(nonce, now)):
-            raise PolicyWalletRefused(why)
+            raise WalletRefused(why)
         return nonce
 
     def estimate_transfer_fee(self, to: str, value_wei: int) -> int:
@@ -299,19 +296,19 @@ class StarknetSessionSigner(SignerCore):
         try:
             tok = tokens.token(self.spec.key, symbol)
         except ValueError as e:
-            raise PolicyWalletRefused(f"I couldn't estimate the network fee: {e}") from None
+            raise WalletRefused(f"I couldn't estimate the network fee: {e}") from None
         return self._estimate_transfer(tok, to, amount)
 
     def _estimate_transfer(self, tok: tokens.Token, to: str, amount: int) -> int:
         if type(amount) is not int or not 0 < amount < 2 ** 128:
-            raise PolicyWalletRefused("I couldn't estimate the network fee: it needs a recipient address and an amount "
+            raise WalletRefused("I couldn't estimate the network fee: it needs a recipient address and an amount "
                                       "above zero.")
         recipient = self._recipient(to)
         data = C.execute_calldata([C.transfer(tok.address, recipient, amount)])
         try:
             bounds = self._estimate(data, self._next(time.time()), f"this {tok.symbol} payment")
-        except PolicyWalletRefused as e:
-            raise PolicyWalletRefused(str(e).replace("Nothing was sent: ", "I couldn't estimate the network fee: ", 1),
+        except WalletRefused as e:
+            raise WalletRefused(str(e).replace("Nothing was sent: ", "I couldn't estimate the network fee: ", 1),
                                       detail=e.detail) from None
         return bounds.max_fee()
 
@@ -320,16 +317,16 @@ class StarknetSessionSigner(SignerCore):
         """A payment in the chain's native asset (STRK): an ERC-20 transfer from the account, signed by the session
         key. `name` is display only; who may be paid is the account's on-chain allowlist."""
         if type(value_wei) is not int or value_wei <= 0:
-            raise PolicyWalletRefused("Nothing was sent: a payment needs a recipient address and an amount above zero.")
+            raise WalletRefused("Nothing was sent: a payment needs a recipient address and an amount above zero.")
         return self._prepare_transfer("send", self.native, to, value_wei, name, fee_condition)
 
     def prepare_send_token(self, symbol: str, to: str, amount: int, name: str | None = None) -> PreparedAction:
         try:
             tok = tokens.token(self.spec.key, symbol)
         except ValueError as e:
-            raise PolicyWalletRefused(f"Nothing was sent: {e}") from None
+            raise WalletRefused(f"Nothing was sent: {e}") from None
         if type(amount) is not int or not 0 < amount < 2 ** 128:
-            raise PolicyWalletRefused("Nothing was sent: a payment needs a recipient address and an amount above zero.")
+            raise WalletRefused("Nothing was sent: a payment needs a recipient address and an amount above zero.")
         if tok == self.native:      # the same transfer and the same limits as a plain send
             return self._prepare_transfer("send", tok, to, amount, name, None)
         return self._prepare_transfer("token", tok, to, amount, name, None)
@@ -347,20 +344,20 @@ class StarknetSessionSigner(SignerCore):
                 if kind == "send":
                     ok, why = self.policy.check_send(amount, self.policy.chain_id, self.spent_today())
                     if not ok:
-                        raise PolicyWalletRefused(why)
+                        raise WalletRefused(why)
                 if got["per_tx"] == 0:
-                    raise PolicyWalletRefused(f"Nothing was sent: {tok.symbol} is not enabled for this wallet.")
+                    raise WalletRefused(f"Nothing was sent: {tok.symbol} is not enabled for this wallet.")
                 if not got["allowed"]:
-                    raise PolicyWalletRefused(f"Nothing was sent: {to_hex} is not on this wallet's allow-list. The owner "
+                    raise WalletRefused(f"Nothing was sent: {to_hex} is not on this wallet's allow-list. The owner "
                                               "can add it on the owner page.")
                 if amount > got["per_tx"]:
-                    raise PolicyWalletRefused(f"Nothing was sent: this is over the wallet's on-chain per-payment limit "
+                    raise WalletRefused(f"Nothing was sent: this is over the wallet's on-chain per-payment limit "
                                               f"for {tok.symbol} ({from_base(got['per_tx'], tok.decimals)}).")
                 if amount > got["remaining"]:
-                    raise PolicyWalletRefused(f"Nothing was sent: this is over the wallet's on-chain daily limit "
+                    raise WalletRefused(f"Nothing was sent: this is over the wallet's on-chain daily limit "
                                               f"({from_base(got['remaining'], tok.decimals)} {tok.symbol} left today).")
                 if got["balance"] < amount:
-                    raise PolicyWalletRefused(f"Nothing was sent: the wallet holds "
+                    raise WalletRefused(f"Nothing was sent: the wallet holds "
                                               f"{from_base(got['balance'], tok.decimals)} {tok.symbol}.")
                 nonce = self._next(now)
                 data = C.execute_calldata([call])
@@ -368,7 +365,7 @@ class StarknetSessionSigner(SignerCore):
                 self._fee_fits(bounds, got, amount if tok == self.native else 0)
             except StarknetRpcError as e:
                 raise _chain_error(e) from None
-            except PolicyWalletRefused as e:
+            except WalletRefused as e:
                 self.audit("rejected", kind=kind, to=to_hex, reason=str(e), detail=e.detail)
                 raise
             call_json = {"function": "transfer", "token": _hex64(tok.address), "symbol": tok.symbol, "to": to_hex,
@@ -379,7 +376,7 @@ class StarknetSessionSigner(SignerCore):
             if fee_condition is not None:
                 reviewed = bounds.max_fee()
                 if fee_condition.changed(reviewed):
-                    raise PolicyWalletRefused(f"Nothing was sent: the network fee changed since you asked. "
+                    raise WalletRefused(f"Nothing was sent: the network fee changed since you asked. "
                                               f"{fee_condition.readback(reviewed, self.native.symbol)} Send the request again.")
                 call_json["feeCondition"] = {
                     "primaryRecipient": fee_condition.to, "primaryValueWei": str(fee_condition.value_wei),
@@ -446,40 +443,6 @@ class StarknetSessionSigner(SignerCore):
                        "decimals": call_json.get("decimals")} if kind == "token" else {}))
         return prepared
 
-    # ---- not on this chain ----
-    def _not_here(self, what: str):
-        raise PolicyWalletRefused(f"Nothing was done: {what} is not available on {self.spec.name}.")
-
-    def prepare_private(self, *a, **k):
-        self._not_here("private payments")
-
-    def prepare_swap(self, *a, **k):
-        self._not_here("swapping")
-
-    def quote(self, *a, **k):
-        self._not_here("swapping")
-
-    def estimate_swap_fee(self, *a, **k):
-        self._not_here("swapping")
-
-    def prepare_wrap(self, *a, **k):
-        self._not_here("wrapping")
-
-    def prepare_unwrap(self, *a, **k):
-        self._not_here("wrapping")
-
-    def prepare_lend(self, *a, **k):
-        self._not_here("lending")
-
-    def lending_position(self, *a, **k):
-        self._not_here("lending")
-
-    def prepare_mint_nft(self, *a, **k):
-        self._not_here("NFT minting")
-
-    def receive_private(self, password: str, dry: bool = False) -> dict:
-        return {"status": "no_vault"}
-
     # ---- phase 2: approve ----
     def outcome(self, pending_id: str) -> dict | None:
         with self.lock:
@@ -499,13 +462,13 @@ class StarknetSessionSigner(SignerCore):
             nonce, chain_id, tip = int(p["nonce"]), int(p["chainId"], 16), int(p["tip"])
             account = int(p["wallet"], 16)
         except (KeyError, TypeError, ValueError):
-            raise PolicyWalletRefused("signed transaction does not match the approved one") from None
+            raise WalletRefused("signed transaction does not match the approved one") from None
         h = T.tx_hash(account, nonce, data, bounds, chain_id, tip)
         if not (_hex64(h) == entry.tx_hash == p["txHash"] and account == self._account
                 and chain_id == self.policy.chain_id == entry.tx["chainId"] and nonce == entry.tx["nonce"]
                 and bounds == entry.tx["bounds"] and tip == T.TIP and str(bounds.max_fee()) == p["maxFee"]
                 and tuple(C.decode_execute(data)) == entry.expect):
-            raise PolicyWalletRefused("signed transaction does not match the approved one")
+            raise WalletRefused("signed transaction does not match the approved one")
         return data, h
 
     def approve_and_send(self, pending_id: str, approved_digest: str, password: str) -> Result:
@@ -536,12 +499,8 @@ class StarknetSessionSigner(SignerCore):
                 return self._finish(pending_id, Result("rejected", f"{why}; nothing was signed"))
             if entry.kind != "pause" and (why := self._policy_changed(entry)):
                 return self._finish(pending_id, Result("rejected", why))
-            phone_secret = phone_unlock.secret_for(self.address) if self.keystore.needs_phone else None
-            if self.keystore.needs_phone and phone_secret is None:
-                password = None
-                return Result("locked", "the phone unlock has ended: unlock this wallet from your phone again")
             try:
-                key = decrypt_key(self.keystore, password, phone_secret)
+                key = decrypt_key(self.keystore, password)
             except KeystoreError:
                 entry.attempts += 1
                 self._fails += 1
@@ -553,7 +512,7 @@ class StarknetSessionSigner(SignerCore):
                     return self._finish(pending_id, Result("declined", "too many wrong passwords; nothing was signed"))
                 return Result("bad_password", f"wrong password ({PASSWORD_ATTEMPTS - entry.attempts} attempt(s) left)")
             finally:
-                password = phone_secret = None
+                password = None
             self._fails = 0
             try:
                 problem = None
@@ -584,14 +543,14 @@ class StarknetSessionSigner(SignerCore):
                 data, h = self._rebuild_and_check(entry)
                 private = int.from_bytes(key, "big")
                 if KeyPair.from_private_key(private).public_key != self.public_key:
-                    raise PolicyWalletRefused("this wallet's keystore does not hold its session key")
+                    raise WalletRefused("this wallet's keystore does not hold its session key")
                 signature = T.sign(h, private, self.public_key)
             except StarknetRpcError as e:
                 if e.transport or e.unreached:
                     self.audit("rpc_unavailable", pendingId=pending_id, stage="checks")
                     return Result("retry", f"{e}; nothing was signed. Approve again to retry")
                 return self._finish(pending_id, Result("rejected", f"{e}; nothing was sent"))
-            except (PolicyWalletRefused, T.TxError, C.CallError) as e:
+            except (WalletRefused, T.TxError, C.CallError) as e:
                 return self._finish(pending_id, Result("rejected", str(e)))
             finally:
                 key = private = None

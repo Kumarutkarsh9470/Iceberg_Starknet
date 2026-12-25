@@ -56,7 +56,7 @@ def fill_fallback_recipient(request, answer, contacts, end):
             if int(name, 16) == 0:
                 raise ValueError("zero address")
         except (ValueError, TypeErrorInPlan):
-            raise NotMerged("Enter one saved contact or a valid nonzero Ethereum address.") from None
+            raise NotMerged("Enter one saved contact or a valid nonzero Starknet address.") from None
     updated = request[:end] + " to " + name + request[end:]
     if len(updated) > MAX_REQUEST_CHARS:
         raise NotMerged("That recipient could not be placed safely. Edit the fallback payment and try again.")

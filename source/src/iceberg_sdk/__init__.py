@@ -2,8 +2,8 @@
 
     from iceberg_sdk import Wallet, verify_intent, prepare_transaction, review_transaction
 
-    wallet = Wallet(address="0x…", balance_wei=2 * 10**18, contacts={"bob": "0x…"})
-    intent = verify_intent("send 0.1 ETH to bob", wallet)
+    wallet = Wallet(address="0x…", balance_fri=20 * 10**18, contacts={"bob": "0x…"})   # a Starknet account
+    intent = verify_intent("send 2 STRK to bob", wallet)
     proposal = prepare_transaction(intent, wallet)
     review = review_transaction(proposal, wallet, policy=None)   # or a signing.PolicyEngine with your rules
     if review.verdict in ("ALLOW", "FLAG"): ...                  # show review.flags to the person, then sign
@@ -16,7 +16,8 @@ The three calls are the code the desktop wallet runs, not a copy:
 - review_transaction: Stage 6 (access_layer.validate_transfer, the same rules, verdicts and replies as the app) and,
   when given, the owner's Cedar spending rules (signing.PolicyEngine).
 
-Nothing here signs or sends; there is no key in this package. One payment per request, ETH or a supported token.
+Nothing here signs or sends; there is no key in this package. One payment per request: STRK (the native asset of
+Starknet) or a pinned token (starknet_wallet.tokens). Amounts in base units: fri for STRK (10**18 fri = 1 STRK).
 """
 from __future__ import annotations
 
@@ -41,9 +42,9 @@ class Wallet:
     audit shape ([{"to": "0x…", "asset", "amount", "confirmed_at", "authorised"}], policy_wallet.history.sent_payments);
     "authorised" defaults to true. A recipient paid before is not flagged as first-time."""
     address: str
-    balance_wei: int
+    balance_fri: int                     # STRK balance in fri
     contacts: Mapping[str, str]
-    chain_id: int | None = None          # default: the wallet's Sepolia chain id
+    chain_id: int | None = None          # default: the active Starknet network's (core.chain)
     history: Sequence[Mapping[str, Any]] = ()
     contact_dates: Mapping[str, str] = field(default_factory=dict)   # address (lowercase) -> ISO time added/changed
 
@@ -54,7 +55,7 @@ class Intent:
     action: str                          # "send", or "unknown" when the words are not an instruction to pay
     recipient: str | None                # the name or address as typed
     amount: str | None                   # the number as typed, e.g. "0.1"
-    asset: str | None                    # "ETH", "USDC", ...
+    asset: str | None                    # "STRK", "ETH", ...
     problems: tuple[str, ...]            # why it is not one clear payment (empty when it is)
     capabilities: frozenset              # tool families the typed words grant (security.capabilities)
 
@@ -66,13 +67,13 @@ class Intent:
 @dataclass(frozen=True)
 class Proposal:
     intent: Intent
-    to: str                              # recipient address (checksummed)
-    value_wei: int                       # ETH value (0 for a token)
+    to: str                              # recipient address (0x + 64 hex)
+    value_fri: int                       # STRK value in fri (0 for a token)
     asset: str
     amount: str
     chain_id: int
     plan: dict                           # the executor plan Stage 6 reviews
-    token: dict | None = None            # {"symbol", "units", "amount", "contract"} for an ERC-20
+    token: dict | None = None            # {"symbol", "units", "amount", "contract"} for a token other than STRK
 
 
 @dataclass(frozen=True)
@@ -83,13 +84,21 @@ class Review:
     rules: tuple[dict, ...]              # every Stage 6 rule with its status
     digest: str | None                   # binds an approval to exactly this review
     policy: str | None = None            # why the spending rules refused, if they did
-    transaction: dict | None = None      # {"to", "value", "data", "chainId"}: the exact call, when ALLOW / FLAG
+    transaction: dict | None = None      # {"to", "value", "data", "chainId"}: the exact call (the token contract's
+                                         # transfer, STRK included), when ALLOW / FLAG
 
 
 # ------------------------------------------------------------------ helpers
 def _chain(wallet: Wallet) -> int:
-    from signing.contract_actions import CHAIN_ID
-    return wallet.chain_id or CHAIN_ID
+    from core import chain
+    return wallet.chain_id or chain.active().cedar_chain_id
+
+
+def _tokens() -> dict:
+    """SYMBOL -> starknet_wallet.tokens.Token on the active network, the native asset (STRK) included."""
+    from core import chain
+    from starknet_wallet import tokens
+    return dict(tokens.TOKENS[chain.active().key])
 
 
 def _book(wallet: Wallet) -> list[dict]:
@@ -174,27 +183,24 @@ def prepare_transaction(intent: Intent, wallet: Wallet) -> Proposal:
         raise SDKError(f"'{intent.amount}' is not an amount") from None
     if number <= 0:
         raise SDKError("the amount must be more than zero")
-    asset = (intent.asset or "").upper()
-    if asset == "ETH":
-        value = int(number * 10 ** 18)
-        if Decimal(value) != number * 10 ** 18:
-            raise SDKError("an ETH amount has at most 18 decimals")
-        plan = {"kind": "plan", "steps": [to_step,
-                {"id": "amt", "op": "amount", "value": _span(text, intent.amount), "unit": "ETH"},
-                {"id": "pay", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}]}
-        return Proposal(intent, str(to), value, "ETH", intent.amount, chain, plan)
-    from llm.direct_plans import asset_plan
-    from signing.contract_actions import TOKENS
-    spec = TOKENS.get(asset)
+    from core import chain as chains
+    asset, native, tokens = (intent.asset or "").upper(), chains.active().native_symbol, _tokens()
+    spec = tokens.get(asset)
     if spec is None:
-        raise SDKError(f"{asset or 'this token'} is not supported (ETH or {', '.join(TOKENS)})")
-    units = int(number * 10 ** spec["decimals"])
-    if Decimal(units) != number * 10 ** spec["decimals"]:
-        raise SDKError(f"{asset} has {spec['decimals']} decimals")
+        raise SDKError(f"{asset or 'this token'} is not supported (only {', '.join(tokens)})")
+    units = int(number * 10 ** spec.decimals)
+    if Decimal(units) != number * 10 ** spec.decimals:
+        raise SDKError(f"{asset} has {spec.decimals} decimals")
+    if asset == native:
+        plan = {"kind": "plan", "steps": [to_step,
+                {"id": "amt", "op": "amount", "value": _span(text, intent.amount), "unit": native},
+                {"id": "pay", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}]}
+        return Proposal(intent, str(to), units, native, intent.amount, chain, plan)
+    from llm.direct_plans import asset_plan
     plan = asset_plan(_segments(text))
     if plan is None:
         raise SDKError("the token payment could not be planned from these words")
-    token = {"symbol": asset, "units": units, "amount": intent.amount, "contract": spec["address"]}
+    token = {"symbol": asset, "units": units, "amount": intent.amount, "contract": f"0x{spec.address:064x}"}
     return Proposal(intent, str(to), 0, asset, intent.amount, chain, plan, token)
 
 
@@ -206,8 +212,9 @@ class _WalletView:
         self.own_address = parse_address(wallet.address)
         self.contacts = {n: parse_address(a) for n, a in wallet.contacts.items()}
         self.contact_dates = dict(wallet.contact_dates)
-        self._balance = int(wallet.balance_wei)
-        self._history = [{"tx": f"sdk-{i}", "asset": "ETH", "amount": "0", "confirmed_at": "1970-01-01T00:00:00Z",
+        self._balance = int(wallet.balance_fri)
+        from core import chain
+        self._history = [{"tx": f"sdk-{i}", "asset": chain.active().native_symbol, "amount": "0", "confirmed_at": "1970-01-01T00:00:00Z",
                           "authorised": True, "contact_id": None, **h} for i, h in enumerate(wallet.history)]
 
     def get_balance(self, _address):
@@ -218,8 +225,8 @@ class _WalletView:
         return self._history
 
 
-def review_transaction(proposal: Proposal, wallet: Wallet, policy=None, *, spent_24h_wei: int = 0) -> Review:
-    """Stage 6 on the proposal, an ETH balance check, then (if `policy`, a signing.PolicyEngine, is given) the owner's
+def review_transaction(proposal: Proposal, wallet: Wallet, policy=None, *, spent_24h_fri: int = 0) -> Review:
+    """Stage 6 on the proposal, a STRK balance check, then (if `policy`, a signing.PolicyEngine, is given) the owner's
     spending rules (they block what they match). A refusal by any is REJECT with the reason; nothing is signed here.
     Token balances are not checked (the SDK has no chain access)."""
     from core import Wei, parse_address
@@ -227,33 +234,31 @@ def review_transaction(proposal: Proposal, wallet: Wallet, policy=None, *, spent
     if not isinstance(proposal, Proposal):
         raise SDKError("review_transaction takes the Proposal prepare_transaction returned")
     step = next(s["id"] for s in proposal.plan["steps"] if s.get("op") == "call")
-    amount = Wei(proposal.value_wei if proposal.token is None else proposal.token["units"])
+    amount = Wei(proposal.value_fri if proposal.token is None else proposal.token["units"])
     r = validate_transfer(_segments(proposal.intent.text), proposal.plan, [(parse_address(proposal.to), amount)], [],
                           _WalletView(wallet), proposal.chain_id, step=step, token=proposal.token)
     review = r.get("review")
     tx = None
-    if review is not None:
-        if proposal.token is None:
-            tx = {"to": proposal.to, "value": proposal.value_wei, "data": "0x", "chainId": proposal.chain_id}
-        else:
-            from access_layer.stage6_validation.checks.B._shared import erc20_calldata
-            tx = {"to": proposal.token["contract"], "value": 0, "chainId": proposal.chain_id,
-                  "data": erc20_calldata(proposal.to, proposal.token["units"])}
+    if review is not None:   # STRK is paid through its token contract's transfer, like any other token
+        from access_layer.stage6_validation.checks.B._shared import transfer_calldata
+        contract = proposal.token["contract"] if proposal.token is not None else f"0x{_tokens()[proposal.asset].address:064x}"
+        tx = {"to": contract, "value": 0, "chainId": proposal.chain_id,
+              "data": transfer_calldata(proposal.to, amount)}
     out = Review(verdict=r["verdict"], reply=r["reply"], flags=tuple((review or {}).get("flags", ())),
                  rules=tuple(r.get("rules") or ()), digest=r.get("digest"), transaction=tx)
     if out.verdict not in ("ALLOW", "FLAG"):
         return out
-    if proposal.value_wei > int(wallet.balance_wei):   # Stage 6 reads the balance but the app checks funds at signing
-        why = (f"Nothing was sent: this wallet holds {Decimal(int(wallet.balance_wei)).scaleb(-18).normalize():f} ETH, "
-               f"less than the {proposal.amount} ETH asked for.")
+    if proposal.value_fri > int(wallet.balance_fri):   # Stage 6 reads the balance but the app checks funds at signing
+        why = (f"Nothing was sent: this wallet holds {Decimal(int(wallet.balance_fri)).scaleb(-18).normalize():f} "
+               f"{proposal.asset}, less than the {proposal.amount} {proposal.asset} asked for.")
         return Review("REJECT", why, (), out.rules, None, why)
     if policy is None:
         return out
     if proposal.token is not None:
-        return Review("REJECT", "Nothing was sent: the SDK applies spending rules to ETH payments only; check token "
+        return Review("REJECT", "Nothing was sent: the SDK applies spending rules to STRK payments only; check token "
                       "rules with signing.TransactionSecurityModule.", (), out.rules, None, "token rules not checked")
-    verdict = policy.authorize(parse_address(proposal.to), Wei(proposal.value_wei), Wei(spent_24h_wei), time.time())
+    verdict = policy.authorize(parse_address(proposal.to), Wei(proposal.value_fri), Wei(spent_24h_fri), time.time())
     if verdict.allowed:
         return out
-    why = policy.explain(verdict, spent_24h=Wei(spent_24h_wei))
+    why = policy.explain(verdict, spent_24h=Wei(spent_24h_fri))
     return Review("REJECT", why, (), out.rules, None, why)

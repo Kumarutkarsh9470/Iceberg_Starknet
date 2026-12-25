@@ -191,11 +191,6 @@ class _Walker:
         return self.w
 
     def _run(self, plan: Any) -> None:
-        if isinstance(plan, Mapping) and plan.get("kind") in ("swap", "aave"):
-            kind = plan["kind"]
-            args = {k: v for k, v in plan.items() if k != "kind"}
-            self.w.effects.append(Effect(0, kind, kind, args, ()))
-            return
         if not isinstance(plan, Mapping) or plan.get("kind") != "plan" or set(plan) != {"kind", "steps"}:
             self.fail(None, "not_a_plan", "expected exactly {'kind': 'plan', 'steps': [...]}")
         steps = plan["steps"]

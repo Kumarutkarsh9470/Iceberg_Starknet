@@ -2,7 +2,7 @@
 
     {"format": 2, "last_seq": <int>, "sends": [[<unix time float>, "<wei>", <seq int>], ...]}
 
-Only the signer writes it, after an allowed send_eth. Entries older than WINDOW_S are pruned on write.
+Only the signer writes it, after an allowed send_native. Entries older than WINDOW_S are pruned on write.
 Every send gets the next sequence number (1, 2, 3, ...), and the header keeps the last one. On load the
 stored numbers must be consecutive and the last must equal last_seq, so entries removed from the middle or
 the end of the file are noticed. A fully pruned or emptied file cannot be told apart from a fresh one.

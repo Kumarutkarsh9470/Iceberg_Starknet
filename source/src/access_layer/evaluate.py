@@ -16,7 +16,7 @@ TEMPLATE_SLOT = {"which_recipient": "recipient", "confirm_request_class": "confi
 
 
 # Moved to stage6_validation/checks/B/_shared.py (the DAG's build stage); re-exported lazily because that package imports this one.
-_MOVED = {"build", "erc20_calldata", "decode_calldata"}
+_MOVED = {"build", "transfer_calldata", "decode_starknet_transfer"}
 
 
 def __getattr__(name):
