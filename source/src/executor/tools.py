@@ -181,7 +181,7 @@ def display_extraction(ex: "Executor", sid: str, args: Mapping[str, Labeled]) ->
             "recipient_name": None,
             "address": None,
             "amount": str(raw),
-            "currency": "ETH",
+            "currency": chain.active().native_symbol,
             "have_enough_information": True,
         }
     else:
@@ -204,7 +204,7 @@ def send_transaction(ex: "Executor", sid: str, args: Mapping[str, Labeled]) -> L
     if ex.sends >= MAX_SENDS_PER_PLAN:
         raise StepError(sid, "too_many_sends", ONE_PAYMENT, f"at most {MAX_SENDS_PER_PLAN} send per plan")
     if amount.value.value == 0:
-        raise StepError(sid, "zero_amount", "Nothing was sent: the amount is 0 ETH.")
+        raise StepError(sid, "zero_amount", f"Nothing was sent: the amount is 0 {chain.active().native_symbol}.")
     if ex.ctx.validate_send is not None:
         decision = ex.ctx.validate_send(ex, sid, to.value, amount.value)
         if isinstance(decision, Denied):

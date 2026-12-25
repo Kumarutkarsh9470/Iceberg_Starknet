@@ -98,8 +98,10 @@ def via_policy_wallet(rules: "CedarConnector", wallet, segments, plan) -> Callab
         # private_send may also come from the planner, but only in private mode: the user's own toggle, never a model choice
         private_mode = name == "private_send" and getattr(wallet, "private_mode", False) is True
         if name in PW_WRITE_TOOLS and not private_mode and policy_plan(segments) != plan:
+            examples = ("'privately send 0.01 ETH to bob' or 'freeze my wallet'" if chain.has("private")
+                        else "'freeze my wallet'")      # no private payments on Starknet in this version
             raise ValueError("Nothing was done: I run PolicyWallet actions only when you ask for them directly, e.g. "
-                             "'privately send 0.01 ETH to bob' or 'freeze my wallet'.")
+                             f"{examples}.")
         if name == "private_send":
             # The vault hides the recipient, so Cedar sees the vault as the payee: an 'only to contacts' rule
             # blocks private sends (fail closed); amount rules still apply.

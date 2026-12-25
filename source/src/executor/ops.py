@@ -109,7 +109,8 @@ def op_amount(ex: "Executor", sid: str, step: Mapping, guard: frozenset[Label]) 
         return Labeled(parse_amount(text.value, unit), text.labels | {Label.PLLM})
     except TypeErrorInPlan as e:
         raise StepError(sid, "bad_amount", f"Nothing was sent: I couldn't read {text.value!r} as an amount. Write it as a "
-                                           "plain number with a unit, e.g. '0.5 ETH'.", str(e)) from None
+                                           f"plain number with a unit, e.g. '0.5 {chain.active().native_symbol}'.",
+                        str(e)) from None
 
 
 _ARITH_FNS = ("add", "sub", "mul", "floordiv")

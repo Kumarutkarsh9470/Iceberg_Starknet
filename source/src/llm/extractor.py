@@ -8,11 +8,13 @@ MAX_OUTPUT_CHARS = 1_000
 CALL_BUDGET_S = 90.0       # wall-clock for one extract() across both attempts; no retry once it is spent
 PROMPT_DOC = Path(__file__).with_name("qllm_prompt.md")
 PROMPT_HASH = "605a8a7dae04fbf9b5c8edf4ff30b1d99cdc04db024b54ac18426917943ed680"   # Keccak-256 of qllm_prompt.md
+STARKNET_PROMPT_DOC = Path(__file__).with_name("qllm_prompt.starknet.md")   # on Starknet: its addresses and units
+STARKNET_PROMPT_HASH = "521b9221e31db390127fc6536d33676ec491785665979c0beccda577d561babe"   # Keccak-256 of qllm_prompt.starknet.md
 AMBIGUOUS_ADDRESSES = "refuse"  # "refuse" | "allow" — refuse when the text contains multiple candidate addresses
 AMBIGUOUS_EMAIL_ERROR = "ambiguous address"   # prefix of EmailExtraction.error when the rule above refuses an email's pick
 # Unit words (case-insensitive) that may follow a number in the text or name the email reply's currency, and the
-# unit each one means. Anything else (USD, USDC, dollars, EUR, ...) is refused, never converted. A "Ξ" prefix means ETH.
-UNIT_WORDS = {"eth": "ETH", "ether": "ETH", "ethereum": "ETH", "gwei": "gwei", "wei": "wei"}
+# unit each one means: the active chain's (core.chain: quoted_unit_words, and currency_signs such as "Ξ" for ETH).
+# Anything else (USD, USDC, dollars, EUR, ...) is refused, never converted.
 
 """Q-LLM: the quarantined model. Reads one untrusted text and returns one typed value.
 
@@ -38,6 +40,7 @@ from .client import ChatFn, QLLMUnavailable, qllm_chat
 from core import chain
 
 _ADDRESS_CANDIDATE = chain.chain_pattern(lambda a: rf"{a}(?![0-9a-fA-F])")
+UNIT_WORDS = chain.spec_map(lambda s: dict(s.quoted_unit_words))   # Ethereum: eth, ether, ethereum, gwei, wei
 
 class ReplyError(ValueError):
     """A bad Q-LLM reply. str(e) is the detail for the audit log; `hint` is a fixed sentence that is safe to
@@ -79,19 +82,30 @@ class EmailExtraction:
 
 # Enforced during decoding by Ollama, so the model cannot emit e.g. "0.3 ETH" or prose as a value.
 # Empty string allowed for found=false. parse_reply still re-checks everything with our own parsers.
-_VALUE_PATTERN = {
-    "address": r"^(0x[0-9a-fA-F]{40})?$",
+def _address_pattern(spec: chain.ChainSpec) -> str:
+    lo, hi = spec.min_text_digits, spec.max_text_digits     # Ethereum: exactly 40 hex digits
+    return rf"^(0x[0-9a-fA-F]{{{lo}}})?$" if lo == hi else rf"^(0x[0-9a-fA-F]{{{lo},{hi}}})?$"
+
+
+_VALUE_PATTERN = chain.spec_map(lambda s: {
+    "address": _address_pattern(s),
     "amount": rf"^([0-9]{{1,{MAX_WHOLE_DIGITS}}}(\.[0-9]{{1,18}})?)?$",
-}
+})
+
+
+def _prompt() -> tuple[Path, str]:
+    """The active chain's prompt file and its pinned hash (read when called)."""
+    return (STARKNET_PROMPT_DOC, STARKNET_PROMPT_HASH) if chain.active().is_starknet else (PROMPT_DOC, PROMPT_HASH)
 
 
 def _verify_prompt_hash() -> None:
     """Fail closed if the prompt file has been modified since build (normalizing CRLF -> LF)."""
+    doc, pinned = _prompt()
     digest = keccak.new(digest_bits=256)
-    digest.update(PROMPT_DOC.read_bytes().replace(b"\r\n", b"\n"))
-    if digest.hexdigest() != PROMPT_HASH:
+    digest.update(doc.read_bytes().replace(b"\r\n", b"\n"))
+    if digest.hexdigest() != pinned:
         raise RuntimeError(
-            f"Quarantined prompt tampered: expected {PROMPT_HASH}, "
+            f"Quarantined prompt tampered: expected {pinned}, "
             f"got {digest.hexdigest()}. Refusing to start."
         )
 
@@ -107,7 +121,7 @@ class QLLM:
     def __init__(self, chat: ChatFn = qllm_chat):
         _verify_prompt_hash()
         self.chat = chat
-        self.system_prompt = PROMPT_DOC.read_text(encoding="utf-8")
+        self.system_prompt = _prompt()[0].read_text(encoding="utf-8")
 
     def extract(self, text: str, field: str, question: str) -> Extraction:
         if field not in FIELDS:
@@ -157,7 +171,7 @@ class QLLM:
             # Grounding check: the extracted value must actually appear in the original text
             if result.status == "found" and field == "address":
                 value_str = result.value.hex if hasattr(result.value, "hex") else str(result.value)
-                if value_str.lower() not in text.lower():
+                if value_str.lower() not in text.lower() and not _address_written(text, result.value):
                     error = f"value {value_str} not written in the text"
                     hint = "the value you returned does not appear in the data"
                     continue
@@ -190,7 +204,7 @@ class QLLM:
         message = (
             f"Question: {question}\n"
             f"Task: Extract payment details from the email below. Return null for any field not clearly stated as a payment in the email.\n"
-            f"In amount, provide only the decimal number (e.g. \"0.015\"), and put the unit in currency (e.g. \"ETH\"). "
+            f"In amount, provide only the decimal number (e.g. \"0.015\"), and put the unit in currency (e.g. \"{chain.active().native_symbol}\"). "
             f"address_index is the [number] of the candidate address the email asks to send the payment to; null only if no candidate is that address.\n"
             f"Candidate addresses:\n{candidates_text}\n\n"
             f"DATA-{tag} START\n{text}\nDATA-{tag} END"
@@ -243,19 +257,39 @@ EMAIL_REPLY_KEYS = frozenset({"recipient_name", "address_index", "amount", "curr
 LEGACY_EMAIL_KEYS = frozenset({"have_enough_information"})   # older prompt output; ignored (recomputed in code)
 
 _NUMBER = r"[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?|[0-9]+(?:\.[0-9]+)?"
-_UNIT_ALT = "|".join(sorted(map(re.escape, UNIT_WORDS), key=len, reverse=True))
+
+
+def _alternation(words) -> str:
+    return "|".join(sorted(map(re.escape, words), key=len, reverse=True)) or "(?!)"
+
+
 # "<number> <unit>": the number must not continue an identifier or another number ("#500", "INV-500", "1.2.3").
-_TEXT_AMOUNT = re.compile(rf"(?<![\w.,+#/\-])(?P<num>{_NUMBER})[ \t]*(?P<unit>{_UNIT_ALT})(?![A-Za-z0-9_])",
-                          re.IGNORECASE | re.ASCII)
-_TEXT_XI_AMOUNT = re.compile(rf"Ξ[ \t]?(?P<num>{_NUMBER})(?![0-9A-Za-z_]|[.,][0-9])", re.ASCII)
+_TEXT_AMOUNT = chain.spec_pattern(lambda s: rf"(?<![\w.,+#/\-])(?P<num>{_NUMBER})[ \t]*"
+                                            rf"(?P<unit>{_alternation(s.quoted_unit_words)})(?![A-Za-z0-9_])",
+                                  re.IGNORECASE | re.ASCII)
+_TEXT_SIGN_AMOUNT = chain.spec_pattern(lambda s: rf"(?P<sign>{_alternation(s.currency_signs)})[ \t]?"
+                                                 rf"(?P<num>{_NUMBER})(?![0-9A-Za-z_]|[.,][0-9])", re.ASCII)
 
 
 def _written_amounts(text: str):
     """(number, unit) for every amount written with its unit in the text."""
     for m in _TEXT_AMOUNT.finditer(text):
         yield m["num"].replace(",", ""), UNIT_WORDS[m["unit"].lower()]
-    for m in _TEXT_XI_AMOUNT.finditer(text):
-        yield m["num"].replace(",", ""), "ETH"
+    signs = chain.active().currency_signs
+    for m in _TEXT_SIGN_AMOUNT.finditer(text):
+        yield m["num"].replace(",", ""), signs[m["sign"]]
+
+
+def _address_written(text: str, value: Address) -> bool:
+    """An address of the text is this one, in any form its chain allows (a Starknet address may be written without
+    its leading zeros)."""
+    for candidate in _ADDRESS_CANDIDATE.findall(text):
+        try:
+            if parse_address(candidate) == value:
+                return True
+        except TypeErrorInPlan:
+            continue
+    return False
 
 
 def amount_in_text(text: str, value: Wei) -> bool:
@@ -272,13 +306,15 @@ def amount_in_text(text: str, value: Wei) -> bool:
 
 
 _NULLISH = ("", "null", "none", "n/a", "na")
-UNSUPPORTED_CURRENCY = "the amount must be in ETH, gwei or wei; other currencies are not supported"   # fixed: sent back on retry
+def unsupported_currency() -> str:
+    """Fixed text (sent back on retry) in the active chain's units: "the amount must be in ETH, gwei or wei; ..."."""
+    return f"the amount must be in {chain.unit_list()}; other currencies are not supported"
 
 
 def _unit_of(word: str) -> str:
     unit = UNIT_WORDS.get(word.strip().lower())
     if unit is None:
-        raise ValueError(UNSUPPORTED_CURRENCY)
+        raise ValueError(unsupported_currency())
     return unit
 
 
@@ -375,9 +411,9 @@ def parse_email_reply(
                 unit_match = re.search(r"([A-Za-z]+)$", raw_trimmed)
                 embedded_unit = unit_match.group(1) if unit_match else None
 
-            # Unit from currency and/or the unit glued to the amount. Both must be ETH/gwei/wei and agree: a USD/USDC/EUR
-            # amount is refused, never read as ETH. With neither given the amount is read as ETH, and amount_in_text
-            # then only accepts it if the text writes that number with "ETH".
+            # Unit from currency and/or the unit glued to the amount. Both must be the chain's units (ETH/gwei/wei;
+            # STRK/fri) and agree: a USD/USDC/EUR amount is refused, never read as ETH. With neither given the amount
+            # is read in the native asset, and amount_in_text then only accepts it if the text writes it so.
             units = set()
             if currency is not None and currency.strip().lower() not in _NULLISH:
                 units.add(_unit_of(currency))
@@ -385,7 +421,7 @@ def parse_email_reply(
                 units.add(_unit_of(embedded_unit))
             if len(units) > 1:
                 raise ValueError("the amount's unit and the currency disagree")
-            unit = units.pop() if units else "ETH"
+            unit = units.pop() if units else chain.active().native_symbol
 
             try:
                 resolved_amount = parse_amount(clean_num, unit)

@@ -74,6 +74,9 @@ class ChainSpec:
     max_text_digits: int
     cedar_token_units: tuple         # tokens with their own Cedar amount limits (Ethereum: USDC); other tokens get the
                                      # recipient and time rules, their amounts bounded by the wallet contract
+    quoted_unit_words: dict          # unit words the quarantined extractor reads after a number in untrusted text (an
+                                     # invoice), and the unit each means; anything else is refused, never converted
+    currency_signs: dict             # a sign written before the number in such text, and its unit ("Ξ0.5")
     canonical: Callable[[str], str] = field(compare=False, repr=False)
     checksum_ok: Callable[[str], bool] = field(compare=False, repr=False)   # mixed-case text: does its case check?
 
@@ -179,6 +182,8 @@ CHAINS: dict[str, ChainSpec] = {
         capabilities=ETH_CAPABILITIES, hex_digits=40, min_text_digits=40, max_text_digits=40,
         address_form="0x plus 40 ASCII hex digits", address_name="0x-prefixed 40-hex-digit address",
         address_short="0x + 40 hex", address_help="0x followed by 40 hex characters", cedar_token_units=("USDC",),
+        quoted_unit_words={"eth": "ETH", "ether": "ETH", "ethereum": "ETH", "gwei": "gwei", "wei": "wei"},
+        currency_signs={"Ξ": "ETH"},
         canonical=_ethereum_canonical, checksum_ok=_ethereum_checksum_ok),
     "starknet-sepolia": ChainSpec(
         key="starknet-sepolia", family="starknet", name="Starknet Sepolia", native_symbol="STRK",
@@ -197,6 +202,7 @@ CHAINS: dict[str, ChainSpec] = {
         address_name="Starknet address (0x plus 1 to 64 hex digits)",
         address_short="a Starknet address (0x + up to 64 hex)",
         address_help="0x followed by up to 64 hex characters (a Starknet address)", cedar_token_units=(),
+        quoted_unit_words={"strk": "STRK", "fri": "fri"}, currency_signs={},
         canonical=_starknet_canonical, checksum_ok=_starknet_checksum_ok),
 }
 DEFAULT_CHAIN = "ethereum-sepolia"
