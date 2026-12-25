@@ -1,7 +1,9 @@
 # Iceberg
 
-> **Starknet port in progress.** The Cairo account contract (`source/contracts-starknet/`) is written and tested; the
-> engine still pays through the Ethereum PolicyWallet on Sepolia until its Starknet wallet path is done.
+> **Starknet.** With `ICEBERG_CHAIN=starknet-sepolia` the agent pays through the IcebergAccount, a Cairo account
+> contract, on Starknet Sepolia. The owner uses their own Argent X or Braavos wallet and can check the account with
+> storage proofs. Ethereum Sepolia (PolicyWallet) is still the default and works as before. Starknet design, results
+> and limits: [`docs/starknet.md`](docs/starknet.md); the technical paper: [`docs/whitepaper.md`](docs/whitepaper.md).
 
 A local AI agent for a smart-contract wallet, built to resist prompt injection. It turns a request typed in
 plain language ("send 0.1 ETH to bob") into a transaction proposal, using two models that run on your own machine.
@@ -17,10 +19,13 @@ plain language ("send 0.1 ETH to bob") into a transaction proposal, using two mo
 - **IcebergAccount (Starknet).** A Cairo account contract for the agent's wallet: the session key may only send allowed
   tokens to allowlisted recipients within per-payment and daily limits, with a capped fee; loosening a rule waits behind
   a delay, and a guardian can freeze ([`source/contracts-starknet/README.md`](source/contracts-starknet/README.md)).
+  The fee cap is charged during validation, so transactions that revert cannot burn the account either.
+- **Verified reads (Starknet).** The owner can check the account's settings and balances with storage proofs, linked
+  through block hashes to the block whose state Ethereum accepted, instead of trusting the RPC provider.
 - **PrivateVault** (Ethereum path). Private payments: the sender deposits a commitment that only the recipient can
   claim, and the recipient withdraws with a zero-knowledge proof that does not reveal which deposit it was.
 
-> Runs on testnets only (Ethereum Sepolia; Starknet Sepolia and devnet for the contract). All keys, contacts, emails and documents in this repository are test accounts or synthetic data.
+> Runs on testnets only (Ethereum Sepolia, Starknet Sepolia, local anvil and starknet-devnet). All keys, contacts, emails and documents in this repository are test accounts or synthetic data.
 
 ## 1. Repository layout
 
@@ -30,6 +35,8 @@ plain language ("send 0.1 ETH to bob") into a transaction proposal, using two mo
 | `diagram/source/` | Architecture diagram source (draw.io) and its build script |
 | `source/` | The complete code: the app, contracts, wallet pages, build tooling ([§3](#3-code-layout)) |
 | `tests/` | Runnable tests and benchmarks, plus `tests/results.md` with every result ([`tests/README.md`](tests/README.md)) |
+| `docs/starknet.md` | Iceberg on Starknet: keys and roles, one payment end to end, verified reads, benchmarks, Sepolia run |
+| `docs/whitepaper.md` | Technical paper: problem, threat model, design, evaluation, limitations |
 | `docs/components.md` | Existing vs built components, what each one can see, who can sign what, end-to-end traces |
 | `docs/failure_analysis.md` | Reproduced failures, their causes in the code, defence comparison, alternatives |
 
@@ -104,6 +111,7 @@ source/
 | Existing vs built components, who sees what, who signs what, end-to-end traces | [`docs/components.md`](docs/components.md) |
 | Failures, their causes, the comparison of fixes, remaining weaknesses | [`docs/failure_analysis.md`](docs/failure_analysis.md) |
 | How the tests are organised, and every result | [`tests/README.md`](tests/README.md), [`tests/results.md`](tests/results.md) |
+| Iceberg on Starknet: roles, payments, verified reads, benchmarks | [`docs/starknet.md`](docs/starknet.md) |
 | The Starknet account contract | [`source/contracts-starknet/README.md`](source/contracts-starknet/README.md) |
 | The PolicyWallet: session key, limits, private notes, phone unlock | [`source/src/policy_wallet/README.md`](source/src/policy_wallet/README.md) |
 | The Stage-6 checks on every proposal | [`source/src/access_layer/stage6_validation/checks/CHECKS.md`](source/src/access_layer/stage6_validation/checks/CHECKS.md) |
@@ -173,6 +181,10 @@ target\debug\iceberg.exe                                 # Linux: target/debug/i
   start them: run `ollama serve`, and `$env:OLLAMA_HOST="127.0.0.1:11435"; ollama serve` in a second terminal.
 - First use: type `send 0.01 ETH to bob`, or attach a file from `source/fixtures/dummydata/`. To pay on Sepolia, log in as
   admin with MetaMask, then create and deploy a PolicyWallet in Admin ([`source/src/policy_wallet/README.md`](source/src/policy_wallet/README.md)).
+- Starknet: start the app with `ICEBERG_CHAIN=starknet-sepolia` (PowerShell: `$env:ICEBERG_CHAIN = "starknet-sepolia"`).
+  Choose a Starknet Sepolia RPC on the login card (presets: local starknet-devnet, PublicNode, ZAN; none is used before
+  you choose), sign in with Argent X or Braavos, then create and deploy an IcebergAccount in Admin. The class
+  must already be declared on the network (`source/contracts-starknet/README.md`).
   Never type real keys or seed phrases: run records store the request text.
 
 ### 5.4 What is not in the repository
@@ -231,6 +243,13 @@ python tests/benchmarks/run.py --suite all --depth D1 --config all --out-dir <fo
 cd source/contracts; forge test; cd ../..
 # Starknet contract (Linux or WSL; scripts/devnet_check.py needs a running starknet-devnet)
 cd source/contracts-starknet; snforge test; cd ../..
+# Starknet engine tests against starknet-devnet --seed 0 --accounts 4 --chain-id TESTNET (skipped without it);
+# the signer and graph tests also need the contract's scarb build output (it has the test token)
+$env:ICEBERG_STARKNET_ARTIFACTS = "<checkout>\source\contracts-starknet\target\dev"
+python -m pytest tests/unit/test_starknet -q
+# Starknet benchmarks: the real-model cases on Starknet, and a compromised session key on-chain (docs/starknet.md)
+python tests/benchmarks/starknet/run_real_model.py legit --pg default --out-dir <folder>
+python tests/benchmarks/starknet/onchain_compare.py --agent-account <Agent Account build> --out <file>
 ```
 
 `--out-dir` writes a run next to the committed one so the two can be compared; `--limit N` is refused without it.

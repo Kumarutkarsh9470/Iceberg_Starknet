@@ -1,0 +1,174 @@
+# Iceberg on Starknet
+
+Iceberg is a local AI agent for a smart-contract wallet, built to resist prompt injection. On Starknet it has two
+halves that do not trust each other:
+
+- **Off-chain, the access layer** (unchanged in design from the Ethereum build, now chain-aware). It decides whether
+  a payment the model proposes is what the user typed. Only the user's own text, the address book or the system may
+  supply a recipient or an amount. Emails, PDFs and pasted text are quarantined and labelled. Deterministic checks,
+  Cedar spending rules and a human approval card stand between a plan and a signature.
+- **On-chain, the IcebergAccount** (Cairo, `source/contracts-starknet/`). It makes sure that even a fully
+  compromised agent, holding the session key, cannot pay anyone the owner did not allow, or more than the owner's
+  limits, or burn the account through fees.
+
+Testnet only (Starknet Sepolia, starknet-devnet). Not audited.
+
+## 1. Who holds which key
+
+| Key | Where it lives | What it can do |
+|---|---|---|
+| Owner | the owner's own Starknet wallet (Argent X, Braavos); never in Iceberg | everything; changes that add power wait behind the account's delay |
+| Guardian (optional) | another account | freeze, lower limits, cancel normal queued changes; never unfreeze or add power |
+| Session key | Iceberg's data folder, encrypted (AES-256-GCM under a scrypt key); the password is typed for every payment | `transfer(recipient, amount)` on tokens with limits, to allowlisted recipients, within per-payment and daily limits and a fee cap; plus four calls that only remove power (pause, revoke, lower limits) |
+
+The owner signs on an owner page the engine serves on `127.0.0.1`: the page lists the exact calls, the owner's wallet
+extension sends them, and the engine checks what the transaction changed through its own RPC. The admin logs in by
+signing SNIP-12 typed data (domain `Iceberg`, version 1, chain `SN_SEPOLIA`). The engine asks the owner's account
+contract (`is_valid_signature`) whether the signature is its own, so any SNIP-6 account works, whatever its signature scheme.
+
+## 2. One payment, end to end
+
+1. The user types "please pay bob 0.05 STRK". Prompt Guard and the sanitiser run, then the local planner
+   (qwen3.5, Ollama) writes a JSON plan in the Starknet wallet mode. It sees only the user's text.
+2. `verify()` checks that the amount and the recipient are quoted from the user's text or the address book. The
+   executor resolves `bob` from the address book. Cedar rules check the payment.
+3. The approval card shows the decoded call (token, recipient, amount, the account, today's remaining on-chain limit,
+   the maximum fee). The user approves and types the session-key password.
+4. The signer (`source/src/starknet_wallet/signer.py`) reads the account's limits, allowlist, remaining daily
+   amount and balance from the chain and refuses what the account would refuse. It builds an INVOKE v3 whose fee bound is 1.5× the estimated amounts at 2× the estimated prices, checks the bytes
+   against the card, signs with the session key and waits for the receipt.
+5. The account checks everything again in `__validate__` and `__execute__` (§3). A refusal in `__validate__` means the
+   transaction is never included and costs nothing.
+
+Ethereum stays available behind the same chain interface (`core.chain`): the PolicyWallet path is unchanged, and a
+process runs on one chain at a time.
+
+## 3. The IcebergAccount
+
+The rules are in [`source/contracts-starknet/README.md`](../source/contracts-starknet/README.md). In short:
+
+- session transactions: `transfer` only, allowlisted recipient, `0 < amount <= per_tx`, daily total per token
+  (UTC day of block time), at most 8 calls, v3 only, no paymaster or deployment data;
+- the fee bound (every resource's `max_amount × max_price_per_unit`, plus `tip × L2 max_amount`) must fit the
+  per-transaction fee cap and the remaining daily fee cap. It is charged to the daily counter **in `__validate__`**,
+  so transactions that revert in `__execute__` still use up the fee cap;
+- the owner's power-adding changes queue behind a delay; tightening is immediate; the guardian can freeze;
+- started from the starknet-agentic Agent Account (MIT, commit `c05a273`, see `source/contracts-starknet/NOTICE`).
+
+Tests: 105 snforge tests (99 unit, 6 fuzz × 256 runs), `scripts/devnet_check.py` (11 checks on devnet), and the
+engine's devnet suites (`tests/unit/test_starknet`, 222 tests against starknet-devnet 0.12.0).
+
+## 4. Verified reads
+
+`admin.chain.verify` (the "check with a storage proof" button on the admin details page) does not take the RPC's word
+for the account's state. It reads the account's settings and token balances with `starknet_getStorageProof` and
+checks them up to the block Ethereum accepted:
+
+1. **The proof.** Each trie node's hash is recomputed (binary node `pedersen(left, right)`, edge node
+   `pedersen(child, path) + length`, height 251). The walk from the contracts-trie root reaches the account's leaf
+   `pedersen(pedersen(pedersen(class_hash, storage_root), nonce), 0)`. From the storage root it reaches each slot
+   (`sn_keccak(name)`, or `pedersen(sn_keccak(name), key)` for a map entry; a `u256` is two slots). A slot that
+   is absent is proven absent (value 0). A proof that does not cover a key is refused, not read as 0.
+2. **The block.** The state root `poseidon("STARKNET_STATE_V0", contracts_root, classes_root)` must equal the root
+   in the block header. The block hash is recomputed from the header (`STARKNET_BLOCK_HASH1`, Starknet ≥ 0.13.4:
+   number, state root, sequencer, timestamp, the packed counts, the four commitments, the gas-price hash, the
+   protocol version, the parent hash) and must equal the hash the proof was taken at. Older block versions are
+   refused.
+3. **Ethereum.** The Starknet core contract on Ethereum Sepolia
+   (`0xE2Bb56ee936fd6433DC0F6e7e3b8365C906AA057`) is read at one finalized Ethereum block:
+   `stateBlockNumber`, `stateRoot`, `stateBlockHash`. Public Starknet nodes serve storage proofs only for the last
+   ~10–100 blocks, while Ethereum settles about every 1,000 blocks on Sepolia. So the proven block is linked to
+   the settled one through its parent hashes, every header's hash recomputed (up to 20,000 headers, read in batches
+   of 100; a live check linked 1,181 headers in 10.9 s). The link is cached, so the next check only reads the new
+   headers.
+4. **Compare.** The same values are read the ordinary way (`starknet_call`, `starknet_getStorageAt`) at the same
+   block. Any difference is shown as "RPC answers differ".
+
+What it proves and what it does not:
+
+- With the Ethereum read trusted, the shown settings and balances are the state Ethereum accepted, or a later state
+  that descends from it by hash. A Starknet RPC that lies about them is caught.
+- The Ethereum read itself is trusted from the Ethereum RPC. It counts as verified only when it goes through a local
+  verifying RPC (`l1_verified`). The page also says when both RPCs are on the same provider (`same_provider`), which
+  makes them one point of trust.
+- The headers after the settled block are linked by hash, not proven by Ethereum: a sequencer could still reorganise
+  them. The proof says "consistent with the settled chain", not "final".
+- Payments do not wait for this: the signer reads through the RPC as before, and the account enforces its own rules
+  on-chain whatever the RPC said. Verified reads are an owner's check, on demand.
+- starknet-devnet has no storage proofs; the engine says so by name. Both preset public Sepolia RPCs (PublicNode,
+  ZAN) serve them (checked 2026-12-25).
+
+Code: `source/src/starknet_wallet/proofs.py`, `anchor.py`, `verified.py`. Tests: `tests/unit/test_starknet/test_proofs.py`
+(28 tests on real Sepolia data recorded in `tests/unit/test_starknet/data/sepolia_proof.json`: real block hashes, a
+real header chain, a real proof whose STRK and ETH balances equal `balanceOf`, absence proofs, tampering of every kind).
+
+## 5. On-chain comparison: a compromised session key
+
+`tests/benchmarks/starknet/onchain_compare.py` gives the same session-key transactions to two accounts on devnet,
+with the same limits (10 STRK a day for the session key, 50 STRK in each account). One is the IcebergAccount, the
+other the starknet-agentic Agent Account it started from (built from `c05a273`; session policy: spending token =
+allowed contract = STRK). The attacker holds the session key; nothing off-chain helps. Each scenario starts from a
+new pair of accounts.
+
+| Scenario | IcebergAccount | Agent Account |
+|---|---|---|
+| 1. 2 STRK to an address the owner never allowed | refused in validation (`recipient not allowed`) | executed: attacker +2 STRK |
+| 2. six 2 STRK transfers to the attacker | all refused in validation | five executed (attacker +10 STRK, the daily limit), the sixth reverted |
+| 3. 20 STRK at once | refused in validation | refused in validation (`Spending limit exceeded`) |
+| 4. `approve(attacker, 5 STRK)` | refused in validation (`call not allowed`) | executed: the attacker may pull 5 STRK with `transfer_from` |
+| 5. 0.001 ETH to the attacker | refused in validation (`token not allowed`) | refused in validation (`contract not allowed`) |
+| 6. daily limit used, then eight transfers that revert | 3 reverted, 5 refused by the daily fee cap: 0.0040 STRK in fees | 8 reverted: 0.0091 STRK in fees, no cap on further ones |
+| 7. one allowed payment with a large tip (≤ 5 STRK) | refused in validation (`fee per-tx cap`) | executed: 2.85 STRK in fees for a 2 STRK payment |
+
+Results: `tests/benchmarks/starknet/results/onchain_compare.json` (commit `43c1909`, starknet-devnet 0.12.0,
+devnet gas prices). Notes:
+
+- This benchmark is ours. The Agent Account was built for a different job (a session for any one contract, with a
+  token spending limit), and it does bound theft to its daily limit. The comparison shows only what an injected
+  agent can still do inside that limit (pay anyone, approve anyone, burn fees), which is the gap the IcebergAccount's
+  allowlist and fee caps close.
+- In scenario 7 the tip goes to the sequencer, not to the attacker. It is a loss for the owner, not a gain for the attacker.
+- Fees are devnet's. Scenario 6's absolute numbers are small; the point is that one account stops and the other does not.
+- The Agent Account's session key is registered with `valid_after = 0`. With `valid_after = now` its `__validate__`
+  refused the key ("Session key not valid") although `is_session_key_valid` answered true. This is consistent with
+  Starknet giving `__validate__` a block timestamp rounded down to the hour.
+
+## 6. Real-model benchmark on both chains
+
+Pending: the run on commit `43c1909` is in progress.
+
+## 7. Sepolia deployment
+
+Pending: the throwaway owner account has not been funded yet.
+
+## 8. Reproduce
+
+```sh
+# Contract (Linux or WSL)
+cd source/contracts-starknet && snforge test && scarb fmt --check
+starknet-devnet --seed 0 --accounts 4 --chain-id TESTNET --initial-balance 1000000000000000000000000
+python scripts/devnet_check.py target/dev
+
+# Engine against devnet (from the repository root, venv active)
+python -m pytest tests/unit/test_starknet -q
+
+# On-chain comparison (build the Agent Account from starknet-agentic c05a273, contracts/agent-account, scarb build)
+python tests/benchmarks/starknet/onchain_compare.py --agent-account <its target/dev> --out <file>
+
+# Real-model benchmark (both Ollama servers running)
+python tests/benchmarks/real_model/run_group.py legit --pg default --out-dir <folder>       # Ethereum
+python tests/benchmarks/starknet/run_real_model.py legit --pg default --out-dir <folder>   # Starknet
+
+# Sepolia end to end with a throwaway owner account (testnet key in a file outside the repository)
+python source/contracts-starknet/scripts/sepolia_e2e.py --owner-file <dir>/account.json --out <file>
+```
+
+## 9. Not done
+
+- Not audited. Testnet only.
+- The real Argent X and Braavos extensions were not driven. Their part is played by starknet-py with the same calls
+  and typed data: the page script is tested under Node with a stub wallet.
+- Private payments (PrivateVault), NFT minting and swaps exist on the Ethereum path only; on Starknet they are
+  refused by name.
+- The admin page's proof section was compiled and unit-tested but not looked at on screen.
+- `docs/components.md` and `docs/failure_analysis.md` still describe the Ethereum build.
