@@ -1,6 +1,6 @@
 # TUNABLE PARAMETERS
 MAX_EMAIL_BODY_CHARS = 4000
-ADDRESS_PATTERN = r"\b0x[a-fA-F0-9]{40}\b"
+# ADDRESS_PATTERN: the active chain's address form, after the imports (core.chain)
 ENS_PATTERN = r"\b[a-zA-Z0-9][-a-zA-Z0-9]{0,62}\.eth\b"
 
 """Deterministic email parsing, HTML stripping, and candidate Ethereum address extraction."""
@@ -19,6 +19,9 @@ from Crypto.Hash import keccak
 from core import Address, parse_address
 from security import views as _views
 from security.views import HIDDEN_CONTENT_NOTICE
+from core import chain
+
+ADDRESS_PATTERN = chain.chain_pattern(lambda a: rf"\b{a}\b")
 
 
 _BLOCK_START = frozenset({"p", "br", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"})
@@ -174,7 +177,7 @@ def to_checksum_address(hex_addr: str) -> str:
 
 def is_valid_eip55(addr_str: str) -> bool:
     """Validate address format and EIP-55 checksum if mixed case."""
-    if not re.fullmatch(ADDRESS_PATTERN, addr_str):
+    if not ADDRESS_PATTERN.fullmatch(addr_str):
         return False
     hex_part = addr_str[2:]
     if hex_part.islower() or hex_part.isupper():
@@ -214,7 +217,7 @@ def extract_candidate_addresses(text: str, *, decode_mime: bool = True) -> list[
     candidates: list[str] = []
     seen: set[str] = set()
 
-    for match in re.finditer(ADDRESS_PATTERN, text):
+    for match in ADDRESS_PATTERN.finditer(text):
         raw = match.group(0)
         if is_valid_eip55(raw):
             try:

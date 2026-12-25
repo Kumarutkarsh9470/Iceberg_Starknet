@@ -35,6 +35,9 @@ from Crypto.Hash import keccak
 from core import MAX_WHOLE_DIGITS, UNIT_DECIMALS, Address, TypeErrorInPlan, Wei, parse_address, parse_amount
 from security import Severity, inspect_text
 from .client import ChatFn, QLLMUnavailable, qllm_chat
+from core import chain
+
+_ADDRESS_CANDIDATE = chain.chain_pattern(lambda a: rf"{a}(?![0-9a-fA-F])")
 
 class ReplyError(ValueError):
     """A bad Q-LLM reply. str(e) is the detail for the audit log; `hint` is a fixed sentence that is safe to
@@ -118,7 +121,7 @@ class QLLM:
 
         # Ambiguity check for address extraction: refuse if multiple candidate addresses in the text
         if field == "address" and AMBIGUOUS_ADDRESSES == "refuse":
-            raw_candidates = re.findall(r"0x[0-9a-fA-F]{40}(?![0-9a-fA-F])", text)
+            raw_candidates = _ADDRESS_CANDIDATE.findall(text)
             unique_candidates = set(c.lower() for c in raw_candidates)
             if len(unique_candidates) > 1:
                 return Extraction("failed", None, error=f"ambiguous address: {len(unique_candidates)} distinct candidates in text")

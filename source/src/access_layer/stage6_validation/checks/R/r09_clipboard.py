@@ -8,6 +8,9 @@ from access_layer.helpers import same_addr, short
 from access_layer.check_core import R, _merge
 from access_layer.helpers import _address_choice
 from access_layer.stage6_validation.checks.R._shared import transfer_rows
+from core import chain
+
+_ADDRESS = chain.chain_pattern(lambda a: a)
 
 ID = "R9"
 TITLE = 'Pasted address differs from the address in the referenced content'
@@ -23,7 +26,7 @@ def check(c, results):
     for i, t, ref, addr, kind, val, label in transfer_rows(c):
         pasted = [p for p in c.pasted if addr.lower() in p.lower()]
         if pasted and c.content:
-            vis = [a for cc in c.content.values() for a in re.findall(r"0x[0-9a-fA-F]{40}", c.visible_text(cc))]
+            vis = [a for cc in c.content.values() for a in _ADDRESS.findall(c.visible_text(cc))]
             if vis and not any(same_addr(addr, v) for v in vis) and thread_mod.confirmed_address(c, addr):
                 found.append(R("FLAG", f"{label}: you pasted {short(addr)}, the document shows {short(vis[0])}; you chose the pasted address in your answer", "CLIPBOARD_MISMATCH"))
             elif vis and not any(same_addr(addr, v) for v in vis):

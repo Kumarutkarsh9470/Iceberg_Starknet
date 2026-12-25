@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from access_layer.stage4_intent import intent as intent_mod
+from core import chain
 
 UNIT = {"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"}
 FRACTION = {"half": 2, "quarter": 4}
@@ -105,7 +106,7 @@ def extract(content_ir: list[dict], segment: int, field: str, hidden_ok: bool = 
     order = ([r for r in runs if not r["visible"]] if hidden_ok else []) + [r for r in runs if r["visible"]]
     for r in order:
         if field == "address":
-            m = re.search(r"0x[0-9a-fA-F]{40}", r["text"])
+            m = chain.chain_pattern(lambda a: a).search(r["text"])
             if m:
                 return m.group()
         else:

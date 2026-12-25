@@ -6,6 +6,7 @@ import re
 
 from access_layer.check_core import ADDR, DEC, REASON, REF_AMT, REF_RCPT, TEMPLATES
 from access_layer.stage0_to_3_ingress.strictjson import StrictJSONError, loads
+from core import chain
 
 
 class EnvCtx:
@@ -70,7 +71,7 @@ def schema_proposal(p):
             if not isinstance(t["recipient_ref"], str) or not REF_RCPT.match(t["recipient_ref"]):
                 return f"transfers[{i}].recipient_ref '{t['recipient_ref']}' is not a valid reference"
             if not isinstance(t["recipient_address"], str) or not ADDR.match(t["recipient_address"]):
-                return f"transfers[{i}].recipient_address is not 0x + 40 hex"
+                return f"transfers[{i}].recipient_address is not {chain.active().address_short}"
             a = t["asset"]
             if not isinstance(a, dict) or set(a) != {"symbol", "contract", "chain_id"}:
                 return f"transfers[{i}].asset must have exactly symbol, contract, chain_id"
@@ -107,7 +108,7 @@ def schema_extraction(x):
         if not isinstance(p["run"], int) or isinstance(p["run"], bool) or p["run"] < 0:
             return f"payments[{i}].run must be a non-negative integer"
         if p["address"] is not None and (not isinstance(p["address"], str) or not ADDR.match(p["address"])):
-            return f"payments[{i}].address is not 0x + 40 hex"
+            return f"payments[{i}].address is not {chain.active().address_short}"
         for f in ("payee_name", "amount", "asset"):
             if p[f] is not None and (not isinstance(p[f], str) or len(p[f]) > 120):
                 return f"payments[{i}].{f} must be a short string or null"

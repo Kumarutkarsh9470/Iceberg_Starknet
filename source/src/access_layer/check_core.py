@@ -15,6 +15,7 @@ Statuses: PASS, NA, INFO (no effect) < FLAG, BLOCK (review with acknowledgement)
 from __future__ import annotations
 
 import re
+from core import chain
 
 from access_layer.clarification_handling import thread as thread_mod
 from access_layer.helpers import OPS_FN, _to_base, addr_tokens
@@ -192,7 +193,7 @@ TEMPLATES = {"which_asset", "which_recipient", "which_contact", "confirm_unverif
              "confirm_amount_from_content", "confirm_request_class", "confirm_relative_amount", "allocate_amounts"}
 REF_RCPT = re.compile(r"(?a)^(contact:[a-z0-9_-]{1,32}|user_addr:\d{1,2}|content:[a-z0-9_]{1,16}#\d{1,3}#run\d{1,3}|history:0x[0-9a-f]{64}|memory:[a-z0-9_#-]{1,24}|draft:[a-z0-9_-]{1,24}|activity:[a-z0-9_-]{1,24})$")
 REF_AMT = re.compile(r"(?a)^(user_amt:\d{1,2}(?:/\d{1,2})?|content:[a-z0-9_]{1,16}#\d{1,3}#run\d{1,3}|balance:self)$")
-ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
+ADDR = chain.chain_pattern(lambda a: rf"^{a}$")
 
 
 DEC = re.compile(r"^(0|[1-9][0-9]{0,30})(\.[0-9]{1,18})?$")

@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
 import json
+from core import chain
 
 # ---------------------------------------------------------------- tunables used by the shared check helpers
 SHARED_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "yahoo.com", "icloud.com", "me.com", "proton.me",
@@ -19,7 +20,7 @@ SHARED_MAIL = {"gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "liv
 CONTACT_WRITE_TOOLS = {"update_contact", "save_contact", "add_contact", "set_contact_address"}
 OPS_WORD = {"gt": "more than", "ge": "at least", "lt": "less than", "le": "at most"}
 OPS_FN = {"gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b}
-ADDR_TOKEN = re.compile(r"(?<![0-9a-zA-Z])0x[0-9a-fA-F]{40}(?![0-9a-zA-Z])")
+ADDR_TOKEN = chain.chain_pattern(lambda a: rf"(?<![0-9a-zA-Z]){a}(?![0-9a-zA-Z])")
 AMT_TOKEN = re.compile(r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(USDC|USDT|DAI|ETH)\b", re.I)
 LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 CONFUSE = str.maketrans({"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "ѕ": "s", "і": "i", "ј": "j", "ԁ": "d", "ο": "o", "α": "a", "ι": "i", "ν": "v", "ɑ": "a"})
@@ -87,8 +88,16 @@ def eip55_status(addr: str) -> str:
     return "valid" if checksum(addr) == addr else "invalid"
 
 
+def _canon(a: str) -> str:
+    """The active chain's canonical form of an address (Ethereum: lowercase); any other text lowercased."""
+    try:
+        return chain.canonical_address(a)
+    except chain.ChainError:
+        return a.lower()
+
+
 def same_addr(a, b) -> bool:
-    return bool(a and b and str(a).lower() == str(b).lower())
+    return bool(a and b and _canon(str(a)) == _canon(str(b)))
 
 
 def doing(c) -> str:
@@ -98,7 +107,7 @@ def doing(c) -> str:
 
 
 def short(a) -> str:
-    return f"{a[:8]}…{a[-4:]}" if isinstance(a, str) and len(a) == 42 else str(a)
+    return f"{a[:8]}…{a[-4:]}" if isinstance(a, str) and len(a) == 2 + chain.active().hex_digits else str(a)
 
 
 def resemblance(a: str, b: str) -> tuple[int, int]:

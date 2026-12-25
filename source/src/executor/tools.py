@@ -14,6 +14,7 @@ from decimal import Decimal
 from functools import partial
 import json
 import re
+from core import chain
 from typing import TYPE_CHECKING, Any
 
 from core.labels import Label, Labeled, union
@@ -130,7 +131,7 @@ def format_extraction_amount(amount: Any, currency: Any = None) -> str:
     return f"{amt_str} {curr_str}" if curr_str else amt_str
 
 
-_ADDRESS_IN_TEXT = re.compile(r"0x[0-9a-fA-F]{40}")
+_ADDRESS_IN_TEXT = chain.chain_pattern(lambda a: a)
 
 
 def _annotate_addresses(text: Any, contacts: Mapping[str, Any]) -> Any:

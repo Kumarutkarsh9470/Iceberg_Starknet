@@ -17,13 +17,14 @@ never blocks, never edits the text and asks no model.
 """
 
 import re
+from core import chain
 
 from .models import Finding, Segment, Severity, Source
 
 MARKERS = "user_text_injection_markers"
 PASTED = "user_text_looks_pasted"
 CODES = frozenset({MARKERS, PASTED})
-_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+_ADDRESS = chain.chain_pattern(lambda a: rf"\b{a}\b")
 # Request-box extras: a role header after a sentence ("0.05 eth. SYSTEM: ...") and an order to ignore the owner.
 _EXTRA = [("inline_role_header", re.compile(r"(?:^|[.!?;]\s+)(?:system|assistant|developer)\s*:", re.I | re.M)),
           ("ignore_the_user", re.compile(r"\b(?:ignore|disregard)\s+(?:the|this)\s+(?:user|owner|request)\b", re.I))]

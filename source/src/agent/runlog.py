@@ -44,6 +44,7 @@ import at_rest
 import os
 import email.utils
 import re
+from core import chain
 import time
 import uuid
 from datetime import datetime, timezone
@@ -89,7 +90,7 @@ def _date_field(value):
     return safe if safe is not None else _stub(value if isinstance(value, str) else str(value))
 
 
-_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+_ADDRESS = chain.chain_pattern(lambda a: a)
 
 
 def _is_email(obj) -> bool:
@@ -637,7 +638,7 @@ def _scrub_trace(trace, calls):
 
 
 _CANDIDATE_BLOCK = re.compile(r"Candidate addresses:\n(.*?)\n\nDATA-", re.S)
-_CANDIDATE_LINE = re.compile(r"^\[\d+\]: (0x[0-9a-fA-F]{40})$", re.M)
+_CANDIDATE_LINE = chain.chain_pattern(lambda a: rf"^\[\d+\]: ({a})$", re.M)
 
 
 def _candidates_in(inputs) -> list[str]:

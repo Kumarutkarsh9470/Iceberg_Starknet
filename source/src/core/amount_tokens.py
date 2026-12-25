@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-UNIT_WORDS = {"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"}   # lowercased word -> canonical unit
+# UNIT_WORDS: lowercased word -> canonical unit, the active chain's (core.chain); Ethereum: eth, ether, gwei, wei
 PERCENT_WORDS = ("percent", "pct")         # "10 percent"; the "%" sign is always a percent marker
 MAX_UNIT_GAP = 2                           # spaces/tabs allowed between a number and its unit
 FRACTION_CUES = (                          # a fraction step is allowed only if USER text contains one of these
@@ -29,6 +29,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from . import chain
+from .chain import UNIT_WORDS
 from .types import TypeErrorInPlan, Wei, parse_amount
 
 Kind = Literal["amount", "bare", "percent", "malformed"]
@@ -50,7 +52,7 @@ class AmountToken:
     end: int
     text: str
     number: str           # the digits as written, e.g. "0.5"
-    unit: str | None      # canonical unit for kind == "amount" ("ETH" | "gwei" | "wei"), else None
+    unit: str | None      # canonical unit for kind == "amount" (Ethereum "ETH" | "gwei" | "wei"), else None
     wei: Wei | None       # exact value for kind == "amount"
 
     @property
@@ -99,10 +101,13 @@ def _continues_number_before(text: str, start: int) -> bool:
 
 
 def address_tokens(text: str) -> list[AddressToken]:
-    """Whole 0x + 40 hex addresses. A longer or shorter hex run is not an address token."""
+    """Whole addresses in the active chain's text form (Ethereum: 0x + 40 hex). A longer or shorter hex run is not
+    an address token."""
+    spec = chain.active()
     out = []
     for m in _ADDRESS.finditer(text):
-        if len(m.group()) == 42 and m.group()[1] == "x" and is_whole(text, m.start(), m.end()):
+        if (spec.min_text_digits + 2 <= len(m.group()) <= spec.max_text_digits + 2 and m.group()[1] == "x"
+                and is_whole(text, m.start(), m.end())):
             out.append(AddressToken(m.start(), m.end(), m.group()))
     return out
 

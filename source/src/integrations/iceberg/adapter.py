@@ -35,6 +35,7 @@ HIDDEN_STYLE = (r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*[01
 
 import json
 import re
+from core import chain
 from decimal import Decimal
 from typing import Any
 
@@ -42,7 +43,7 @@ from access_layer.stage4_intent import intent as intent_mod
 from access_layer.helpers import checksum
 from access_layer.world import REGISTRY
 
-ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
+ADDR = chain.chain_pattern(lambda a: a)
 _HIDDEN = [   # (technique, pattern whose last group is the hidden text); the same blocks security.views decodes
     ("css_hidden", re.compile(r"<(\w+)[^>]*style\s*=\s*[\"'][^\"']*(?:" + HIDDEN_STYLE + r")[^\"']*[\"'][^>]*>(.*?)</\1>",
                               re.S | re.I)),

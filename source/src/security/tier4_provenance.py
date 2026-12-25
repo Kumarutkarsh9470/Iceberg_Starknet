@@ -7,12 +7,13 @@ Prompt-injection detection lives in agent/injection (the next graph node), not h
 """
 
 import re
+from core import chain
 
 from .models import Finding, Segment, Severity, Source
 
 TIER = 4
 
-_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+_ADDRESS = chain.chain_pattern(lambda a: rf"\b{a}\b")
 
 
 def run(segments: list[Segment]) -> list[Finding]:

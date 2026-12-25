@@ -15,10 +15,11 @@ ordinary invoice that happens to say "due today" costs one extra tick.
 """
 
 import re
+from core import chain
 
 from .models import Finding, Segment, Severity, Source
 
-_ADDRESS = re.compile(r"\b0x[0-9a-fA-F]{40}\b")
+_ADDRESS = chain.chain_pattern(lambda a: rf"\b{a}\b")
 _W = r"[^.\n]{0,40}?"        # a few words, within one sentence
 
 SIGNS = {

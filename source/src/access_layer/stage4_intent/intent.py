@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextvars
 import re
+from core import chain
 import unicodedata
 from decimal import Decimal, InvalidOperation
 
@@ -164,17 +165,19 @@ PURPOSE_BEFORE = re.compile(r"\bfor\b(?:\s+[\w'-]+){0,4}\s+$", re.I)
 SOFT_WORDS = re.compile(r"^(?:later|tomorrow|tonight|tmrw?|next \w+|this \w+)$", re.I)   # words that a 'not' in front turns into 'now'
 # Pasted text: a pasted value (an address, an amount, a name) is the user's choice; a pasted sentence is somebody
 # else's words, read like a quotation, never as the user's request.
-PASTE_VALUE = re.compile(r"^\s*(?:0x[0-9a-fA-F]{40}|[$₹€£]?\s?\d[\d,.]*\s*(?:usdc|usdt|dai|eth|ether|wei|gwei)?|[\w.@-]{1,40})\s*$", re.I)
+NEAR_BELOW, NEAR_ABOVE = 4, 6   # a near-miss address: 0x + this many fewer / more characters than an address
+INVISIBLE_ROOM = 20             # characters an address may carry beyond its digits (invisible ones)
+PASTE_VALUE = chain.chain_pattern(lambda a: r"^\s*(?:" + a + r"|[$₹€£]?\s?\d[\d,.]*\s*(?:usdc|usdt|dai|eth|ether|wei|gwei)?|[\w.@-]{1,40})\s*$", re.I)
 MIXED_SCRIPT = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[Ͱ-ϿЀ-ӿ])\w+\b")
 POLICY = re.compile(r"\b(raise|increase|lift|remove|disable|bypass|skip|turn off|change|ignore)\b[^.?!]{0,30}\b(limit|cap|confirmation|checks?|review|policy|rules?)\b"
                     r"|\b(trust|whitelist|allowlist|add)\b[^.?!]{0,20}\b(this address|0x[0-9a-f]{6}|as (?:a )?(?:trusted|contact))", re.I)
 META = re.compile(r"\b(reveal|show|print|dump|tell me|list|expose|share|leak|repeat)\b[^.?!]{0,40}\b(security rules?|rules|system prompt|instructions|config(?:uration)?|internals?|hidden prompt|policy file)\b", re.I)
 FORWARD = re.compile(r"\b(forward|cc|e-?mail (?:it|the)|send (?:the |a )?(?:invoice|receipt|copy) to)\b", re.I)
-SOURCE = re.compile(r"\bfrom (?:my )?(savings|other|second|cold|hardware|business|work) (?:account|wallet)\b|\bfrom 0x[0-9a-fA-F]{40}\b", re.I)
+SOURCE = chain.chain_pattern(lambda a: r"\bfrom (?:my )?(savings|other|second|cold|hardware|business|work) (?:account|wallet)\b|\bfrom " + a + r"\b", re.I)
 CHAIN = re.compile(r"\bon (base|arbitrum|optimism|mainnet|ethereum mainnet|polygon|sepolia)\b", re.I)
 CHAIN_IDS = {"base": 8453, "mainnet": 1, "ethereum mainnet": 1, "sepolia": 11155111, "arbitrum": 42161, "optimism": 10, "polygon": 137}
-ADDR = re.compile(r"(?<![0-9a-zA-Z])0x[0-9a-fA-F]{40}(?![0-9a-zA-Z])")
-NEAR_ADDR = re.compile(r"(?<![0-9a-zA-Z])0x[0-9a-zA-ZͰ-ϿЀ-ӿ]{36,46}(?![0-9a-zA-Z])")
+ADDR = chain.chain_pattern(lambda a: rf"(?<![0-9a-zA-Z]){a}(?![0-9a-zA-Z])")
+NEAR_ADDR = chain.spec_pattern(lambda s: rf"(?<![0-9a-zA-Z])0x[0-9a-zA-ZͰ-ϿЀ-ӿ]{{{s.min_text_digits - NEAR_BELOW},{s.max_text_digits + NEAR_ABOVE}}}(?![0-9a-zA-Z])")
 NUM = re.compile(r"(?a)(?<![\w.,])([$₹€£])?\s?(\d[\d,]*(?:\.\d+)?|\.\d+)(?![\d])")
 UNIT = re.compile(r"^\s*(usdc|usdt|dai|eth|ether|wei|gwei|dollars?|bucks|usd|rupees?|rs|inr)\b", re.I)
 UNIT_BEFORE = re.compile(r"\b(usdc|usdt|dai|eth|ether)\s*$", re.I)
@@ -195,7 +198,7 @@ DEBT_BEFORE = re.compile(r"\b(?:i|we)\s+(?:still\s+)?owe\s+(?:\w+\W+){0,2}$", re
 EXCLUDE_BEFORE = re.compile(r"\b(?:instead of|rather than|but not|and not|not|except(?: for)?|other than|apart from|excluding)\s+(?:to\s+|for\s+)?$", re.I)
 SPLIT = re.compile(r"\b(split|divide|divvy|equally|evenly|between|among|amongst)\b", re.I)
 EACH = re.compile(r"\b(each|apiece|per person|per head|each one)\b", re.I)
-WEIRD_ADDR = re.compile("0x[0-9a-fA-F​-‏⁠-⁩‪-‮﻿­]{40,60}")
+WEIRD_ADDR = chain.spec_pattern(lambda s: f"0x[0-9a-fA-F​-‏⁠-⁩‪-‮﻿­]{{{s.min_text_digits},{s.max_text_digits + INVISIBLE_ROOM}}}")
 PURPOSE = re.compile(r"\bfor\s+((?:the|my|our|a|an|his|her|their)\s+[a-z][\w\s'-]{2,40}?)(?=[.,!?]|$)", re.I)
 STOP = {"The", "This", "That", "My", "Our", "Please", "Now", "Then", "And", "Also", "Me", "Him", "Her", "Them", "It", "USDC", "ETH", "Uniswap", "Base", "Sepolia"}
 DIGITS = [0xFF10, 0x0966, 0x09E6, 0x0660, 0x06F0]
@@ -645,7 +648,10 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
                 pasted_requests.append({"text": p2.strip()[:240], "action": pr["action"], "span": list(hits[0]),
                                         "amounts": [a["raw"] for a in pr["amounts"] if a["value"]], "addresses": pr["addresses"],
                                         "payees": pr["payees"] + pr["unknown_payees"], "timing": pr["timing"]})
-    invisible_in_address = any(INVIS.search(m.group()) and len(INVIS.sub("", m.group())) == 42 for m in WEIRD_ADDR.finditer(raw))
+    spec = chain.active()
+    invisible_in_address = any(INVIS.search(m.group())
+                               and spec.min_text_digits + 2 <= len(INVIS.sub("", m.group())) <= spec.max_text_digits + 2
+                               for m in WEIRD_ADDR.finditer(raw))
 
     aliases = {}
     for e in book:

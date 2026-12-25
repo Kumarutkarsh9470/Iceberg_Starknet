@@ -22,6 +22,7 @@ must not make bob the recipient. A question that names no fields (a checker ques
 answer gives; an answer with values for several fields then has to restate the request.
 """
 import re
+from core import chain
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
 from typing import Iterable, Mapping
@@ -41,7 +42,7 @@ NEGATED = re.compile(r"\b(?:not|isn'?t|wasn'?t|instead of|rather than)\s*$", re.
 ORDINAL = re.compile(r"\W*(?:the\s+)?(1|2|3|4|first|second|third|fourth|1st|2nd|3rd|4th)(?:\s+one)?\W*", re.I)
 ORDINALS = {"1": 0, "first": 0, "1st": 0, "2": 1, "second": 1, "2nd": 1,
             "3": 2, "third": 2, "3rd": 2, "4": 3, "fourth": 3, "4th": 3}
-ADDRESS = re.compile(r"(?<![\w])0x[0-9a-fA-F]{40}(?![\w])")
+ADDRESS = chain.chain_pattern(lambda a: rf"(?<![\w]){a}(?![\w])")
 ADDRESSISH = re.compile(r"(?<![\w])0x\w*")
 WORD = r"[A-Za-z][\w'-]*"
 DETERMINER = re.compile(r"(?:my|our|the)\s+" + WORD, re.I)       # "to my friend": the recipient is two words

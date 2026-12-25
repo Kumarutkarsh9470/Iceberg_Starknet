@@ -16,14 +16,17 @@ import json
 import re
 
 from core import MAX_WHOLE_DIGITS, parse_address
+from core import chain
 from signing.contract_actions import CHAIN_ID, TOKENS, ZERO_ADDRESS
 
 NUMBER = r"(?:0|[1-9][0-9]*)(?:\.[0-9]+)?"
-ADDRESS = r"0x[0-9a-fA-F]{40}"
 MAX_REPLY = 1000
 # A reply that is one typed address, with at most these words around it ("0x…", "to 0x…", "send it to 0x…."):
 # it answers the draft's recipient question as typed, without the model.
-ADDRESS_REPLY = rf"\s*(?:(?:send|pay|transfer)\s+(?:it\s+)?)?(?:to\s+)?(?P<address>{ADDRESS})[\s.!]*"
+ADDRESS_REPLY = chain.chain_pattern(lambda a: rf"\s*(?:(?:send|pay|transfer)\s+(?:it\s+)?)?(?:to\s+)?(?P<address>{a})[\s.!]*",
+                                    re.I)
+ADDRESS_EXACT = chain.chain_pattern(lambda a: a, re.I)
+ADDRESS_ALONE = chain.chain_pattern(lambda a: rf"(?<![\w]){a}(?![\w])")
 # A longer reply that holds exactly one address and none of these words: if the model names something that is not in
 # the reply as the recipient (often the unknown name still in the draft), the typed address is the recipient.
 ADDRESS_NEGATIONS = r"\b(?:not|no|never|don'?t|isn'?t|wasn'?t|instead of|rather than|except)\b"
@@ -206,7 +209,7 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
             evidence = {**evidence, "asset_id": asset.address or "native", "chain_id": conversation.scope[0] or CHAIN_ID}
         elif field.kind == "contact":
             contact = next((item for item in book if item.casefold() == value.casefold()), None)
-            if contact is None and not re.fullmatch(ADDRESS, value, re.I):
+            if contact is None and not ADDRESS_EXACT.fullmatch(value):
                 fields.pop(name, None)
                 unresolved[name] = value
                 continue
@@ -387,7 +390,7 @@ def _address_reply(conversation, question, text):
     if not conversation.transfer or not action or not question or not question.field:
         return None
     field = next((f for f in action.fields if f.name == question.field), None)
-    match = re.fullmatch(ADDRESS_REPLY, text, re.I)
+    match = ADDRESS_REPLY.fullmatch(text)
     if field is None or field.kind != "contact" or not match:
         return None
     return {field.name: (match["address"], {"span": list(match.span("address"))})}
@@ -395,7 +398,7 @@ def _address_reply(conversation, question, text):
 
 def _only_address(text):
     """The one 0x address a reply holds, unless the reply negates something ("not 0x…"). None otherwise."""
-    found = list(re.finditer(rf"(?<![\w]){ADDRESS}(?![\w])", text))
+    found = list(ADDRESS_ALONE.finditer(text))
     if len(found) != 1 or re.search(ADDRESS_NEGATIONS, text, re.I):
         return None
     return found[0].group()

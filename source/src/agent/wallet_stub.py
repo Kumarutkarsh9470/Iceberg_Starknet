@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from core import Address, Wei, parse_address
+from core import chain
 
 
 def book_path(folder: Path | None = None) -> Path:
@@ -134,10 +135,9 @@ def check_new_contact(book: dict[str, Address], name: str, address: str) -> dict
     try:
         addr = parse_address(text)
     except ValueError:
-        raise ValueError("An address is 0x followed by 40 hex characters.") from None
+        raise ValueError(f"An address is {chain.active().address_help}.") from None
     if text[2:] != text[2:].lower() and text[2:] != text[2:].upper():
-        from eth_utils import is_checksum_address
-        if not is_checksum_address(text):   # mixed case carries an EIP-55 checksum: a typo breaks it
+        if not chain.active().checksum_ok(text):   # mixed case carries a checksum (EIP-55 on Ethereum): a typo breaks it
             raise ValueError("The address's upper/lower case does not match its checksum: check it for a typo.")
     same = next((n for n, a in book.items() if a == addr), None)
     if same is not None:

@@ -1,11 +1,12 @@
 """Value types the interpreter works with: Address and Wei (integer base units).
 
-Address is a format check only (0x + 40 hex). Amounts never pass through float: text is parsed with a
-regex into integer wei.
+Address is a format check only, in the active chain's form (core.chain: Ethereum 0x + 40 hex; Starknet a field
+element, stored as 0x + 64 hex). Amounts never pass through float: text is parsed with a regex into integer base
+units of the chain's native asset (wei on Ethereum, fri on Starknet; the type keeps the name Wei).
 """
 
 # TUNABLE PARAMETERS
-UNIT_DECIMALS = {"ETH": 18, "gwei": 9, "wei": 0}
+# UNIT_DECIMALS: the active chain's units (core.chain); Ethereum {"ETH": 18, "gwei": 9, "wei": 0}
 MAX_WHOLE_DIGITS = 30            # rejects absurd amounts before they reach policy
 MAX_WEI = 10 ** (MAX_WHOLE_DIGITS + 18) - 1  # representation bound, not a spending authorization
 ALLOWED_PADDING = " \t\r\n"
@@ -13,26 +14,29 @@ ALLOWED_PADDING = " \t\r\n"
 import re
 from dataclasses import dataclass
 
-_HEX40 = re.compile(r"0x[0-9a-fA-F]{40}")
+from . import chain
+from .chain import UNIT_DECIMALS
+
 _AMOUNT = re.compile(r"(?:([0-9]+)(?:\.([0-9]+))?|\.([0-9]+))")
 
-_SOURCE_AMOUNT = re.compile(
-    r"(?<![\w.,+\-])([0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t]*(eth|gwei|wei)\b", re.IGNORECASE | re.ASCII,
+_SOURCE_AMOUNT = chain.spec_pattern(
+    lambda s: rf"(?<![\w.,+\-])([0-9]+(?:\.[0-9]+)?|\.[0-9]+)[ \t]*({s.source_unit_alternation()})\b",
+    re.IGNORECASE | re.ASCII,
 )
-_SOURCE_UNIT_AMOUNT = re.compile(
-    r"\b(eth|gwei|wei)[ \t]+([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![\w.,])", re.IGNORECASE | re.ASCII,
+_SOURCE_UNIT_AMOUNT = chain.spec_pattern(
+    lambda s: rf"\b({s.source_unit_alternation()})[ \t]+([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![\w.,])",
+    re.IGNORECASE | re.ASCII,
 )
 
 
 def source_amounts(text: str):
     """Yield explicitly denominated decimal amounts and their numeric spans."""
     found = []
+    words = chain.active().unit_words
     for match in _SOURCE_AMOUNT.finditer(text):
-        unit = match[2].lower()
-        found.append((match.span(1), match[1], "ETH" if unit == "eth" else unit))
+        found.append((match.span(1), match[1], words[match[2].lower()]))
     for match in _SOURCE_UNIT_AMOUNT.finditer(text):
-        unit = match[1].lower()
-        found.append((match.span(2), match[2], "ETH" if unit == "eth" else unit))
+        found.append((match.span(2), match[2], words[match[1].lower()]))
     yield from sorted(found, key=lambda item: item[0][0])
 
 
@@ -45,9 +49,12 @@ class Address:
     hex: str  # stored lowercase so the same address always compares equal
 
     def __post_init__(self) -> None:
-        if not isinstance(self.hex, str) or not _HEX40.fullmatch(self.hex):
-            raise TypeErrorInPlan("address must be exactly 0x plus 40 ASCII hex digits")
-        object.__setattr__(self, "hex", self.hex.lower())
+        spec = chain.active()
+        try:
+            canonical = spec.canonical(self.hex)
+        except chain.ChainError:
+            raise TypeErrorInPlan(f"address must be exactly {spec.address_form}") from None
+        object.__setattr__(self, "hex", canonical)
 
     def __str__(self) -> str:
         return self.hex
@@ -57,9 +64,12 @@ def parse_address(text: str) -> Address:
     if not isinstance(text, str):
         raise TypeErrorInPlan("address must be a string")
     text = text.strip(ALLOWED_PADDING)
-    if not _HEX40.fullmatch(text):
-        raise TypeErrorInPlan(f"not a 0x-prefixed 40-hex-digit address: {text!r}")
-    return Address(text.lower())
+    spec = chain.active()
+    try:
+        canonical = spec.canonical(text)
+    except chain.ChainError:
+        raise TypeErrorInPlan(f"not a {spec.address_name}: {text!r}") from None
+    return Address(canonical)
 
 
 @dataclass(frozen=True, order=True)
@@ -88,12 +98,14 @@ def parse_amount(text: str, unit: str) -> Wei:
         raise TypeErrorInPlan(f"amount too large: {text!r}")
     decimals = UNIT_DECIMALS[unit]
     if len(frac) > decimals:
-        raise TypeErrorInPlan(f"{text} {unit} is finer than 1 wei")
+        raise TypeErrorInPlan(f"{text} {unit} is finer than 1 {chain.active().base_unit}")
     return Wei(int(whole) * 10 ** decimals + (int(frac.ljust(decimals, "0")) if frac else 0))
 
 
 def format_wei(w: Wei) -> str:
-    """Exact ETH string, no rounding: Wei(5*10**17) -> '0.5 ETH'."""
-    whole, frac = divmod(w.value, 10 ** 18)
-    frac_s = str(frac).zfill(18).rstrip("0")
-    return f"{whole}.{frac_s} ETH" if frac_s else f"{whole} ETH"
+    """Exact string in the native asset, no rounding: Wei(5*10**17) -> '0.5 ETH' (Starknet: '0.5 STRK')."""
+    spec = chain.active()
+    decimals = spec.units[spec.native_symbol]
+    whole, frac = divmod(w.value, 10 ** decimals)
+    frac_s = str(frac).zfill(decimals).rstrip("0")
+    return f"{whole}.{frac_s} {spec.native_symbol}" if frac_s else f"{whole} {spec.native_symbol}"

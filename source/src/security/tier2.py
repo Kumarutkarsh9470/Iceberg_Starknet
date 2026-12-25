@@ -108,12 +108,13 @@ def visible_text(text: str, limit: int = 20_000) -> str:
 
 import logging
 import re
+from core import chain
 from enum import Enum
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_ADDRESS_PATTERN = re.compile(r"^0x[0-9a-fA-F]{40}$", re.ASCII)
+_ADDRESS_PATTERN = chain.chain_pattern(lambda a: rf"^{a}$", re.ASCII)
 _AMOUNT_PATTERN = re.compile(r"^\d+(?:\.\d+)?$", re.ASCII)
 _SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{2,10}$", re.ASCII)
 _HEX_CONFUSABLE = re.compile(r"0[xхXХ][0-9a-zA-Z\u0400-\u04FF\u0370-\u03FF]{4,}")
