@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal
 
-from core import Address, Segment, Source
+from core import Address, Segment, Source, chain
 from executor.tools import TOOLS
 from core.tool_specs import CONTRACT_ACTIONS, FEE_TOOLS, LEND_ALL_TOOLS, LEND_ALL_WORDS, LENDING_ACTIONS
 from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_WRITE_TOOLS
@@ -269,7 +269,8 @@ def repair_feedback(issues: Sequence[Issue]) -> str:
 
 _ILLUSTRATIVE = _phrase(cues.ILLUSTRATIVE_CUES)
 _EVENT = _phrase(cues.EVENT_CUES)
-_NETWORK = _phrase(cues.OTHER_NETWORKS)
+_NETWORK = chain.spec_pattern(   # the static list and the other chains this engine knows ("ethereum" on Starknet)
+    lambda s: _phrase((*cues.OTHER_NETWORKS, *chain.other_networks(s))).pattern, re.I)
 _SOURCE_WALLET = re.compile(r"\bfrom\s+(?:my|our|the|a)\s+([a-z][a-z-]*)\s+(?:wallet|account)\b", re.I)
 _READ_NEG = _phrase(cues.READ_NEGATIONS)
 _READ_VERB = _phrase(cues.READ_VERBS)
@@ -298,8 +299,8 @@ def request_restrictions(text: str) -> list[tuple[str, str]]:
                                          f"('{m.group()}'). I can only act now, so ask again once it has happened."))
     if m := _NETWORK.search(text):
         out.append(("other_network", f"I didn't do anything, because your request names another network "
-                                     f"('{m.group()}'). This wallet runs on Sepolia only; switch networks in your "
-                                     "wallet first."))
+                                     f"('{m.group()}'). This wallet runs on {chain.active().short_name} only; switch "
+                                     "networks in your wallet first."))
     m = _SOURCE_WALLET.search(text)
     if m and m.group(1).lower() not in cues.SOURCE_WALLET_OK:
         out.append(("other_source_wallet", f"I didn't do anything, because your request names another wallet "
@@ -536,7 +537,7 @@ def _span_at(operand: Any, view: Sequence[Segment]) -> tuple[str, int, str] | No
 
 
 def _eth_token_sends(plan: Any) -> list[str]:
-    """Ids of prepare_send_token steps whose asset is ETH (a quoted word or a constant)."""
+    """Ids of prepare_send_token steps whose asset is the native asset, ETH or STRK (a quoted word or a constant)."""
     steps = plan.get("steps") if isinstance(plan, dict) else None
     found = []
     for step in steps if isinstance(steps, list) else ():
@@ -545,7 +546,7 @@ def _eth_token_sends(plan: Any) -> list[str]:
         asset = step["args"].get("asset")
         word = (asset.get("span") or {}).get("text") if isinstance(asset, dict) and isinstance(asset.get("span"), dict) else \
             asset.get("const") if isinstance(asset, dict) else asset
-        if isinstance(word, str) and word.strip().upper() == "ETH":
+        if isinstance(word, str) and word.strip().upper() == chain.active().native_symbol:
             found.append(str(step.get("id")))
     return found
 
@@ -635,11 +636,13 @@ def _tool_plan(fns: Sequence[Any], other: Sequence[str], view: Sequence[Segment]
                 "Ask again for the fee, with the amount, e.g. 'network fee to swap 0.01 ETH for USDC'.")
         issues.append(Issue("fee_not_price", None, user, "the user asks for the network fee of a swap: call "
                             "estimate_swap_fee with asset_in, asset_out and amount, not get_swap_quote", True, True))
+    native = chain.active().native_symbol
     for sid in _eth_token_sends(plan):
-        # ETH is not a token: the wallet refuses prepare_send_token("ETH") when it runs, after the user waited.
-        user = f"I couldn't prepare this ETH payment correctly, so {outcome}. Try again, or rephrase it."
-        issues.append(Issue("eth_as_token", sid, user, "ETH is not a token: pay ETH with `amount` and `contact` steps "
-                            "and send_transaction, not prepare_send_token", True, True))
+        # The native asset is not a token (ETH; STRK on Starknet): the wallet refuses prepare_send_token for it when it
+        # runs, after the user waited.
+        user = f"I couldn't prepare this {native} payment correctly, so {outcome}. Try again, or rephrase it."
+        issues.append(Issue("eth_as_token", sid, user, f"{native} is not a token: pay {native} with `amount` and "
+                            "`contact` steps and send_transaction, not prepare_send_token", True, True))
     for fn in dict.fromkeys(f for f in other if f not in TOOLS):   # closed world, as in effects.op_call
         issues.append(Issue("unknown_tool", None, f"The plan uses an action the wallet does not have: {fn!r}.",
                             f"the plan calls {fn!r}, which is not a registered tool", False, True))
@@ -705,7 +708,7 @@ _WALK_MESSAGES = {
     "unknown_contact": "'{word}' isn't one of your contacts, so {outcome}. Add them as a contact, or type their 0x address.",
     "bad_address": "'{word}' isn't a valid 0x address, so {outcome}. Check the address and try again.",
     "bad_amount": ("I couldn't read '{word}' as an amount, so {outcome}. "
-                   "Write it as a plain number with a unit, like '0.01 ETH'."),
+                   "Write it as a plain number with a unit, like '0.01 {native}'."),
 }
 
 
@@ -716,7 +719,7 @@ def _walk_message(code: str, detail: str, outcome: str = NOTHING_DONE) -> str:
                 "Reply with it exactly as you mean it (a contact name, address or amount).")
     word = _QUOTED.match(detail)
     if code in _WALK_MESSAGES and word:
-        return _WALK_MESSAGES[code].format(word=word[2], outcome=outcome)
+        return _WALK_MESSAGES[code].format(word=word[2], outcome=outcome, native=chain.active().native_symbol)
     return couldnt_prepare(outcome)
 
 

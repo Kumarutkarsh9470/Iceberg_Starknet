@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
 
-from core import Address, format_wei
+from core import Address, chain, format_wei
 
 from .effects import FeeQuote, AddrLit, Arith, Balance, Cmp, Contact, Effect, Frac, IntVal, SelfAddr, TokenAmt, Untrusted
 
@@ -30,7 +30,7 @@ def _amount_words(v: Any) -> str:
     if isinstance(v, FeeQuote):
         return "the estimated network fee"
     if isinstance(v, TokenAmt):
-        return f"{v.text} ({format_wei(v.wei)}, {v.wei.value} wei)"
+        return f"{v.text} ({format_wei(v.wei)}, {v.wei.value} {chain.active().base_unit})"
     if isinstance(v, Balance):
         return "your whole balance" if isinstance(v.of, SelfAddr) else "another address's balance"
     if isinstance(v, Frac):

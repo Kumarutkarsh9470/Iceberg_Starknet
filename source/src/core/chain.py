@@ -29,7 +29,7 @@ STARKNET_ADDRESS_BOUND = 2 ** 251 - 256   # Starknet's address domain (starknet-
 
 import os
 import re
-from collections.abc import Mapping, Set
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
@@ -57,6 +57,10 @@ class ChainSpec:
     subunit_words: tuple             # words of asset_words that name a fraction of an asset ("wei"): never written
                                      # before the number
     text_names: tuple                # how a request names this network ("on sepolia"), longest first
+    short_name: str                  # the network in a sentence: "This wallet runs on <short_name> only"
+    foreign_names: tuple             # how a request names this network when the engine runs on another chain: there it
+                                     # is "another network" ("send 1 STRK on ethereum" to the Starknet engine)
+    own_wallet_words: tuple          # "from my <word> wallet" words that name the connected wallet, not another one
     cedar_chain_id: int              # fits in Cedar's i64
     explorer_tx: str                 # format string with {}
     explorer_address: str
@@ -68,6 +72,8 @@ class ChainSpec:
     address_help: str                # "An address is <address_help>." (address book)
     min_text_digits: int             # fewest digits read as an address in free text
     max_text_digits: int
+    cedar_token_units: tuple         # tokens with their own Cedar amount limits (Ethereum: USDC); other tokens get the
+                                     # recipient and time rules, their amounts bounded by the wallet contract
     canonical: Callable[[str], str] = field(compare=False, repr=False)
     checksum_ok: Callable[[str], bool] = field(compare=False, repr=False)   # mixed-case text: does its case check?
 
@@ -167,11 +173,12 @@ CHAINS: dict[str, ChainSpec] = {
         unit_words={"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"},
         source_unit_words=("eth", "gwei", "wei"),
         asset_words={"usdc": "USDC", "usdt": "USDT", "dai": "DAI", "eth": "ETH", "ether": "ETH", "wei": "ETH", "gwei": "ETH"},
-        subunit_words=("gwei", "wei"), text_names=("sepolia",),
+        subunit_words=("gwei", "wei"), text_names=("sepolia",), short_name="Sepolia",
+        foreign_names=("ethereum sepolia", "ethereum"), own_wallet_words=("metamask", "sepolia", "eth", "ethereum"),
         explorer_tx="https://sepolia.etherscan.io/tx/{}", explorer_address="https://sepolia.etherscan.io/address/{}",
         capabilities=ETH_CAPABILITIES, hex_digits=40, min_text_digits=40, max_text_digits=40,
         address_form="0x plus 40 ASCII hex digits", address_name="0x-prefixed 40-hex-digit address",
-        address_short="0x + 40 hex", address_help="0x followed by 40 hex characters",
+        address_short="0x + 40 hex", address_help="0x followed by 40 hex characters", cedar_token_units=("USDC",),
         canonical=_ethereum_canonical, checksum_ok=_ethereum_checksum_ok),
     "starknet-sepolia": ChainSpec(
         key="starknet-sepolia", family="starknet", name="Starknet Sepolia", native_symbol="STRK",
@@ -182,13 +189,14 @@ CHAINS: dict[str, ChainSpec] = {
         # "gwei" and "wei" are not ETH words here (read as ETH they would count 10**9 or 10**18 times too much); an
         # amount written in them has no unit, and the reader asks which one is meant.
         asset_words={"strk": "STRK", "eth": "ETH", "ether": "ETH", "usdc": "USDC", "usdt": "USDT", "dai": "DAI", "fri": "STRK"},
-        subunit_words=("fri",), text_names=("starknet sepolia", "starknet", "sepolia"),
+        subunit_words=("fri",), text_names=("starknet sepolia", "starknet", "sepolia"), short_name="Starknet Sepolia",
+        foreign_names=("starknet sepolia", "starknet"), own_wallet_words=("argent", "braavos", "starknet", "sepolia", "strk"),
         explorer_tx="https://sepolia.voyager.online/tx/{}", explorer_address="https://sepolia.voyager.online/contract/{}",
         capabilities=STARKNET_CAPABILITIES, hex_digits=64, min_text_digits=STARKNET_MIN_HEX_DIGITS, max_text_digits=64,
         address_form="0x plus 1 to 64 hex digits, below 2**251 - 256 (a Starknet address)",
         address_name="Starknet address (0x plus 1 to 64 hex digits)",
         address_short="a Starknet address (0x + up to 64 hex)",
-        address_help="0x followed by up to 64 hex characters (a Starknet address)",
+        address_help="0x followed by up to 64 hex characters (a Starknet address)", cedar_token_units=(),
         canonical=_starknet_canonical, checksum_ok=_starknet_checksum_ok),
 }
 DEFAULT_CHAIN = "ethereum-sepolia"
@@ -218,6 +226,24 @@ def set_active(key: str) -> ChainSpec:
     previous = active()
     _active = CHAINS[key]
     return previous
+
+
+def other_networks(spec: ChainSpec | None = None) -> dict:
+    """name -> Cedar chain id of every other chain this engine knows, as a request names it (ChainSpec.foreign_names)."""
+    spec = spec or active()
+    return {n: other.cedar_chain_id for other in CHAINS.values() if other.key != spec.key for n in other.foreign_names}
+
+
+def unit_list(spec: ChainSpec | None = None) -> str:
+    """The native asset's units in a sentence: "ETH, gwei or wei"; "STRK or fri"."""
+    units = list((spec or active()).units)
+    return units[0] if len(units) == 1 else ", ".join(units[:-1]) + " or " + units[-1]
+
+
+def a_native(spec: ChainSpec | None = None) -> str:
+    """"an ETH" / "a STRK": the native symbol with its article."""
+    symbol = (spec or active()).native_symbol
+    return ("an " if symbol[0] in "AEIOU" else "a ") + symbol
 
 
 def canonical_address(text: str) -> str:
@@ -348,6 +374,22 @@ class _SpecMap(_SpecDerived, Mapping):
 
     def __repr__(self) -> str:
         return f"<mapping of {active().key}: {self._current()!r}>"
+
+
+class _SpecSeq(_SpecDerived, Sequence):
+    def __getitem__(self, i):
+        return self._current()[i]
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+    def __repr__(self) -> str:
+        return f"<sequence of {active().key}: {self._current()!r}>"
+
+
+def spec_seq(build: Callable[[ChainSpec], tuple]) -> Sequence:
+    """A read-only sequence that is build(active chain's spec): spec_seq(lambda s: tuple(s.units))."""
+    return _SpecSeq(build)
 
 
 def spec_set(build: Callable[[ChainSpec], frozenset]) -> Set:

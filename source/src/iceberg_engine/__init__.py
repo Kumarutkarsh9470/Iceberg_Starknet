@@ -799,7 +799,7 @@ def op_rules_list(params: dict, event) -> dict:
     return {
         "rules": [{"id": r["id"], "description": r.get("description", "")} for r in sm.current_rules()],
         "templates": [{"key": t.key, "title": t.title, "help": t.help} for t in rt.TEMPLATES],
-        "units": list(rt.AMOUNT_UNITS), "scopes": list(rt.SCOPES), "default_unit": rt.DEFAULT_UNIT,
+        "units": list(rt.AMOUNT_UNITS), "scopes": list(rt.SCOPES), "default_unit": rt.default_unit(),
         "recipient_kinds": [rt.A_CONTACT, rt.AN_ADDRESS],
         "contacts": sorted(wallet_stub.load_address_book(_security_scope()[3])),
         "scope": "session" if _auth.session_id() else "default",
@@ -880,7 +880,8 @@ def _usdc_twin(sm, key, form) -> tuple[dict | None, str | None]:
     """The USDC counterpart to add with a new ETH per-send / daily limit when the rules have none of that kind."""
     from fixtures.ui import rule_templates as rt
     field = rt.COUNTERPART_FIELD.get(key)
-    if field is None or not isinstance(form, dict) or form.get("unit") == rt.USDC_UNIT:
+    if field is None or not isinstance(form, dict) or form.get("unit") == rt.USDC_UNIT \
+            or rt.USDC_UNIT not in rt.AMOUNT_UNITS:      # no USDC limits on this chain (Starknet)
         return None, None
     if any((c.source, c.field) == field for r in sm.engine.rules for c in r.conditions):
         return None, None

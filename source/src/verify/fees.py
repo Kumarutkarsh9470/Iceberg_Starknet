@@ -3,7 +3,7 @@
 import re
 from dataclasses import dataclass
 
-from core import Segment, Source, TypeErrorInPlan, parse_address
+from core import Segment, Source, TypeErrorInPlan, chain, parse_address
 
 from . import cues
 from .effects import AddrLit, Contact, FeeQuote, TokenAmt
@@ -85,7 +85,7 @@ def validate_fee_guard(plan, walk, sketch, view):
     clause = clauses[0]
     qualifiers = re.sub(r"\bor (?:less|more)\b", "", clause.text, flags=re.I)
     if _UNSUPPORTED.search(qualifiers):
-        raise ValueError("Use one comparison against the total network fee in ETH, gwei or wei.")
+        raise ValueError(f"Use one comparison against the total network fee in {chain.unit_list()}.")
     else_markers = _otherwise_markers(sketch, view)
     if len(else_markers) > 1:
         raise ValueError("Use at most one fallback branch.")
@@ -142,10 +142,13 @@ def validate_fee_guard(plan, walk, sketch, view):
         condition, = send.conditions
         to, amount = send.args["to"], send.args["amount"]
         if not isinstance(to, (AddrLit, Contact)) or not isinstance(amount, TokenAmt) or amount.wei.value <= 0:
-            raise ValueError("Each branch needs an explicit ETH amount and a saved recipient or address.")
+            raise ValueError(f"Each branch needs an explicit {chain.active().native_symbol} amount and a saved "
+                             "recipient or address.")
         token = numbers.get((amount.segment, amount.start, amount.end))
         if token is None or token.in_condition or not token.in_send_clause:
-            raise ValueError("The payment amount must come from its branch and include an ETH, gwei or wei unit.")
+            article = chain.a_native().split()[0]          # "an ETH, gwei or wei unit"; "a STRK or fri unit"
+            raise ValueError(f"The payment amount must come from its branch and include {article} {chain.unit_list()} "
+                             "unit.")
         is_else = fallback(amount.segment, amount.start)
         branch_recips = [m for m in sketch.recipients if fallback(m.segment, m.start) == is_else]
         recipient_kind, recipient_key = ("contact", to.key) if isinstance(to, Contact) else ("address", to.hex.lower())

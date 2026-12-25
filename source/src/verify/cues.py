@@ -1,4 +1,6 @@
 # TUNABLE PARAMETERS
+from core import chain     # the chain's own wallet words (SOURCE_WALLET_OK)
+
 SEND_VERBS = ("send", "pay", "transfer", "give", "tip", "wire", "move", "forward", "refund", "reimburse",
               "settle", "repay", "shoot", "credit", "remit", "return", "split", "divide", "top up",
               "make a payment", "make the payment", "make payment", "make a transfer", "make the transfer",
@@ -50,8 +52,10 @@ ILLUSTRATIVE_CUES = ("for example", "example", "e.g.", "for instance", "hypothet
 EVENT_CUES = ("after", "before", "until", "till", "as soon as", "upon", "approves", "confirms", "signs off")
 OTHER_NETWORKS = ("mainnet", "main net", "polygon", "arbitrum", "optimism", "bsc", "binance smart chain", "avalanche",
                   "goerli", "holesky", "gnosis", "zksync", "on base", "base network", "base chain")
-SOURCE_WALLET_OK = ("own", "main", "current", "metamask", "policy", "policywallet", "sepolia", "usual", "default",
-                    "eth", "ethereum")          # "from my <word> wallet" with any other word names another wallet
+SOURCE_WALLET_BASE = ("own", "main", "current", "policy", "policywallet", "usual", "default")
+# "from my <word> wallet" with any other word names another wallet: these, and the chain's own (ChainSpec.own_wallet_words;
+# Ethereum: metamask, sepolia, eth, ethereum)
+SOURCE_WALLET_OK = chain.spec_set(lambda s: frozenset((*SOURCE_WALLET_BASE, *s.own_wallet_words)))
 # Privacy-sensitive read tools: the request must ask for that kind of data, in the user's own words.
 TOOL_INTENT_CUES = {
     "search_emails": ("email", "emails", "e-mail", "mail", "mails", "inbox", "gmail", "invoice", "invoices", "bill",

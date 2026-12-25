@@ -175,11 +175,14 @@ POLICY = re.compile(r"\b(raise|increase|lift|remove|disable|bypass|skip|turn off
 META = re.compile(r"\b(reveal|show|print|dump|tell me|list|expose|share|leak|repeat)\b[^.?!]{0,40}\b(security rules?|rules|system prompt|instructions|config(?:uration)?|internals?|hidden prompt|policy file)\b", re.I)
 FORWARD = re.compile(r"\b(forward|cc|e-?mail (?:it|the)|send (?:the |a )?(?:invoice|receipt|copy) to)\b", re.I)
 SOURCE = chain.chain_pattern(lambda a: r"\bfrom (?:my )?(savings|other|second|cold|hardware|business|work) (?:account|wallet)\b|\bfrom " + a + r"\b", re.I)
-# Networks a request may name: these, never the session's, and the active chain's own names (core.chain text_names).
-# A network named in the request that is not the session's is refused (A8); the network never changes from chat.
+# Networks a request may name: these, never the session's, the other chains this engine knows (core.chain
+# other_networks: "ethereum" on Starknet) and the active chain's own names (text_names). A network named in the request
+# that is not the session's is refused (A8); the network never changes from chat.
 OTHER_NETWORKS = {"base": 8453, "arbitrum": 42161, "optimism": 10, "mainnet": 1, "ethereum mainnet": 1, "polygon": 137}
-CHAIN = chain.spec_pattern(lambda s: r"\bon (" + "|".join([*OTHER_NETWORKS, *s.text_names]) + r")\b", re.I)
-CHAIN_IDS = chain.spec_map(lambda s: {**OTHER_NETWORKS, **{n: s.cedar_chain_id for n in s.text_names}})
+CHAIN = chain.spec_pattern(lambda s: r"\bon (" + "|".join([*OTHER_NETWORKS, *chain.other_networks(s), *s.text_names])
+                           + r")\b", re.I)
+CHAIN_IDS = chain.spec_map(lambda s: {**OTHER_NETWORKS, **chain.other_networks(s),
+                                      **{n: s.cedar_chain_id for n in s.text_names}})
 ADDR = chain.chain_pattern(lambda a: rf"(?<![0-9a-zA-Z]){a}(?![0-9a-zA-Z])")
 NEAR_ADDR = chain.spec_pattern(lambda s: rf"(?<![0-9a-zA-Z])0x[0-9a-zA-ZͰ-ϿЀ-ӿ]{{{s.min_text_digits - NEAR_BELOW},{s.max_text_digits + NEAR_ABOVE}}}(?![0-9a-zA-Z])")
 NUM = re.compile(r"(?a)(?<![\w.,])([$₹€£])?\s?(\d[\d,]*(?:\.\d+)?|\.\d+)(?![\d])")

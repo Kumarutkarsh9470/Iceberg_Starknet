@@ -2,7 +2,7 @@
 LOOKALIKE_PREFIX = 4      # hex characters after "0x" that must match a saved address for a lookalike warning
 LOOKALIKE_SUFFIX = 4      # hex characters at the end that must match
 LARGE_SHARE = (1, 2)      # sending this share of the balance or more (num, den) needs an acknowledgement
-SMALL_UNITS = ("wei", "gwei")   # an amount written in these units is shown converted to ETH
+# an amount written in the native asset's smaller units is shown converted (core.chain subunit_words: gwei, wei; fri)
 
 """Advisories: deterministic warnings that never block a plan; the user acknowledges each one.
 
@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from fractions import Fraction
 from typing import Any
 
-from core import Address, Segment, Source, format_wei
+from core import Address, Segment, Source, chain, format_wei
 
 from . import cues
 from .effects import AddrLit, Arith, Balance, Effect, Frac, SelfAddr, TokenAmt
@@ -97,12 +97,13 @@ def _recipient_advisories(e: Effect, book: Mapping[str, str]) -> list[Issue]:
 def _amount_advisories(e: Effect) -> list[Issue]:
     amount = e.args.get("amount")
     out = []
-    small = [t for t in _leaves(amount) if isinstance(t, TokenAmt) and _unit(t) in SMALL_UNITS]
+    native = chain.active().native_symbol
+    small = [t for t in _leaves(amount) if isinstance(t, TokenAmt) and _unit(t) in chain.active().subunit_words]
     if small:
         t = small[0]
         out.append(_warn("small_unit", e.step_id,
-                         f"The amount is written in {_unit(t)}: {t.text} is {_eth(t)} ETH. "
-                         "Make sure you did not mean ETH."))
+                         f"The amount is written in {_unit(t)}: {t.text} is {_eth(t)} {native}. "
+                         f"Make sure you did not mean {native}."))
     share = _balance_share(amount)
     if share is not None and share >= Fraction(*LARGE_SHARE):
         words = "your whole balance" if share == 1 else f"{share.numerator}/{share.denominator} of your balance"
@@ -152,11 +153,12 @@ def _leaves(v: Any) -> Iterable[Any]:
 
 def _unit(t: TokenAmt) -> str:
     word = t.text.lower().rstrip()
-    return next((u for u in sorted(SMALL_UNITS, key=len, reverse=True) if word.endswith(u)), "eth")   # gwei before wei
+    small = sorted(chain.active().subunit_words, key=len, reverse=True)       # gwei before wei
+    return next((u for u in small if word.endswith(u)), chain.active().native_symbol.lower())
 
 
 def _eth(t: TokenAmt) -> str:
-    return format_wei(t.wei).removesuffix(" ETH")
+    return format_wei(t.wei).removesuffix(" " + chain.active().native_symbol)
 
 
 def _balance_share(v: Any) -> Fraction | None:

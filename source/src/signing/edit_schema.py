@@ -14,6 +14,7 @@ Fields (field_source, field) -> operators -> value:
     ethereum_transaction.to        eq | neq        {"address": "0x.."} | {"contact": "name"}
                                    in | not_in     [<target>, ...]
     ethereum_transaction.value     eq|lt|lte|gt|gte  {"amount": "<exact text>", "unit": "ETH"|"gwei"|"wei"}
+                                   (the active chain's units: Starknet "STRK"|"fri")
     ethereum_transaction.chain_id  eq|neq|lt|lte|gt|gte  <int>      in | not_in  [<int>, ...]
     system.hour_utc                (same as chain_id)               hour of the signer's clock, 0..23 UTC
     system.spent_24h               eq|lt|lte|gt|gte  <amount>       sent in the last 24h INCLUDING this send
@@ -25,12 +26,14 @@ signer.policy.PolicyEngine parses this into typed rules (signer.conditions) and 
 This module is pure data so the agent's plan schema can import it without pulling in the engine.
 """
 
+from core import chain
+
 # TUNABLE PARAMETERS
 MAX_CHANGES = 5
 MAX_CONDITIONS = 6
 MAX_TEXT_CHARS = 128                # longest address / contact / amount string the model may write
 MAX_LIST = 20                       # entries in an in / not_in list
-UNITS = ("ETH", "gwei", "wei")      # must match wallet_types.UNIT_DECIMALS
+UNITS = chain.spec_seq(lambda spec: tuple(spec.units))   # the active chain's units (Ethereum: ETH, gwei, wei)
 USDC_UNIT = "USDC"                  # unit of a USDC limit (usdc_transaction.value / system.usdc_spent_24h)
 USDC_DECIMALS = 6                   # USDC base units per token: limits are exact to 0.000001 USDC
 REFERENCE_LISTS = ("contacts",)
@@ -63,28 +66,33 @@ def _obj(props: dict) -> dict:
 
 TEXT = {"type": "string", "maxLength": MAX_TEXT_CHARS}
 TARGET = {"anyOf": [_obj({"address": TEXT}), _obj({"contact": TEXT})]}
-VALUE_SCHEMAS = {
-    "address": TARGET,
-    "address_list": {"type": "array", "items": TARGET, "minItems": 1, "maxItems": MAX_LIST},
-    "amount": _obj({"amount": TEXT, "unit": {"enum": list(UNITS)}}),
-    "usdc_amount": _obj({"amount": TEXT, "unit": {"const": USDC_UNIT}}),
-    "int": {"type": "integer"},
-    "int_list": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": MAX_LIST},
-    "reference": {"enum": list(REFERENCE_LISTS)},
-}
+def _change_schemas(spec: chain.ChainSpec) -> dict:
+    """op -> schema of one change, with `spec`'s units in the amount values."""
+    value_schemas = {
+        "address": TARGET,
+        "address_list": {"type": "array", "items": TARGET, "minItems": 1, "maxItems": MAX_LIST},
+        "amount": _obj({"amount": TEXT, "unit": {"enum": list(spec.units)}}),
+        "usdc_amount": _obj({"amount": TEXT, "unit": {"const": USDC_UNIT}}),
+        "int": {"type": "integer"},
+        "int_list": {"type": "array", "items": {"type": "integer"}, "minItems": 1, "maxItems": MAX_LIST},
+        "reference": {"enum": list(REFERENCE_LISTS)},
+    }
+    condition_schemas = [
+        _obj({"field_source": {"const": src}, "field": {"const": field},
+              "operator": {"enum": list(OPERATORS[kind])}, "value": value_schemas[kind]})
+        for (src, field), kinds in FIELDS.items() for kind in kinds
+    ]
+    rule_schema = _obj({
+        "conditions": {"type": "array", "items": {"anyOf": condition_schemas}, "minItems": 1,
+                       "maxItems": MAX_CONDITIONS},
+    })
+    return {
+        "add": _obj({"op": {"const": "add"}, "rule": rule_schema}),
+        "remove": _obj({"op": {"const": "remove"}, "rule_id": TEXT}),
+    }
 
-CONDITION_SCHEMAS = [
-    _obj({"field_source": {"const": src}, "field": {"const": field},
-          "operator": {"enum": list(OPERATORS[kind])}, "value": VALUE_SCHEMAS[kind]})
-    for (src, field), kinds in FIELDS.items() for kind in kinds
-]
-RULE_SCHEMA = _obj({
-    "conditions": {"type": "array", "items": {"anyOf": CONDITION_SCHEMAS}, "minItems": 1, "maxItems": MAX_CONDITIONS},
-})
-CHANGE_SCHEMAS = {
-    "add": _obj({"op": {"const": "add"}, "rule": RULE_SCHEMA}),
-    "remove": _obj({"op": {"const": "remove"}, "rule_id": TEXT}),
-}
+
+CHANGE_SCHEMAS = chain.spec_map(_change_schemas)   # built once per chain
 
 
 def edit_json_schema() -> dict:

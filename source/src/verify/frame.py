@@ -19,6 +19,8 @@ recipients and conditions still come from spans and are checked by the walk, the
 
 from collections.abc import Sequence
 
+from core import chain
+
 from .issues import Issue
 from .sketch import IntentSketch
 
@@ -56,7 +58,7 @@ def issues(frame: dict | None, sends: bool) -> list[Issue]:
             "negation": "a request not to pay", "cancellation": "a cancellation"}[frame["statement"]]
     return [Issue("frame_not_a_send", None,
                   f"I read your message as {what} ('{said}'), not an instruction to pay, so nothing was sent. If you "
-                  "want to pay, say so directly, for example 'Send 0.1 ETH to Bob'.",
+                  f"want to pay, say so directly, for example 'Send 0.1 {chain.active().native_symbol} to Bob'.",
                   f"the plan sends, but its intent frame says the message is {frame['statement']}", False, False)]
 
 

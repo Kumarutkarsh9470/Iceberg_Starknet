@@ -35,7 +35,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from core import Address, TypeErrorInPlan, Wei, format_wei, parse_address, parse_amount
+from core import Address, TypeErrorInPlan, Wei, chain, format_wei, parse_address, parse_amount
 
 from .edit_schema import FIELDS, MAX_LIST, OPERATORS, REFERENCE_LISTS, USDC_DECIMALS, USDC_UNIT
 
@@ -146,13 +146,16 @@ def _parse_value(kind: str, field: str, v: Any, where: str, resolve: Resolver) -
         return v
     if kind == "amount":
         if not isinstance(v, dict) or set(v) != {"amount", "unit"} or not all(isinstance(x, str) for x in v.values()):
-            raise PolicyError(f"{where}: amount must be {{'amount': '<text>', 'unit': 'ETH'|'gwei'|'wei'}}")
+            units = "|".join(f"'{u}'" for u in chain.UNIT_DECIMALS)      # Ethereum: 'ETH'|'gwei'|'wei'
+            raise PolicyError(f"{where}: amount must be {{'amount': '<text>', 'unit': {units}}}")
         try:
             w = parse_amount(v["amount"], v["unit"])
         except TypeErrorInPlan as e:
             raise PolicyError(f"{where}: {e}") from None
-        if w.value % GWEI:
-            raise PolicyError(f"{where}: {format_wei(w)} is not a whole number of gwei")
+        if w.value % GWEI:     # Cedar holds amounts in units of 10**9 base units (gwei on Ethereum)
+            if "gwei" in chain.UNIT_DECIMALS:
+                raise PolicyError(f"{where}: {format_wei(w)} is not a whole number of gwei")
+            raise PolicyError(f"{where}: {format_wei(w)} is finer than {format_wei(Wei(GWEI))}")
         if w.value // GWEI > CEDAR_LONG_MAX:
             raise PolicyError(f"{where}: {format_wei(w)} is too large to enforce")
         return w
@@ -191,7 +194,7 @@ def _value_json(c: Cond) -> Any:
     if c.kind == "address_list":
         return [{"address": str(a)} for a in c.value]
     if c.kind == "amount":
-        return {"amount": str(c.value.value), "unit": "wei"}
+        return {"amount": str(c.value.value), "unit": chain.active().base_unit}   # wei; fri on Starknet
     if c.kind == "usdc_amount":
         return {"amount": format_usdc(c.value), "unit": USDC_UNIT}
     if c.kind == "int_list":

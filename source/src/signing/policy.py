@@ -24,7 +24,7 @@ exact loosening -> warnings appended to the readback as "WARNING: ..." lines).
 """
 
 # TUNABLE PARAMETERS
-MAX_SEND_WEI = 1000 * 10 ** 18    # built-in ceiling per send (1000 ETH) that holds even with an empty rulebook; owner rules only tighten it
+MAX_SEND_WEI = 1000 * 10 ** 18    # built-in ceiling per send (1000 ETH; 1000 STRK on Starknet) that holds even with an empty rulebook; owner rules only tighten it
 CHAIN_ID = 11155111           # Sepolia; the chain this signer sends on
 PRINCIPAL = 'User::"owner"'
 RESOURCE = 'Wallet::"main"'
@@ -215,7 +215,7 @@ class PolicyEngine:
         if type(nft_mints_24h) is not int or not 0 <= nft_mints_24h < CEDAR_LONG_MAX:
             return Verdict(False, (), ("the NFT mint count must be a whole number",))
         if amount.value > MAX_SEND_WEI:
-            return Verdict(False, (), ("send above the built-in 1000 ETH ceiling",))
+            return Verdict(False, (), (f"send above the built-in {format_wei(Wei(MAX_SEND_WEI))} ceiling",))
         ctx = self.context(to, amount, spent_24h_before, time.time() if now is None else now,
                            recipient_is_untrusted_email=recipient_is_untrusted_email,
                            usdc_units=usdc_units, usdc_spent_24h_before=usdc_spent_24h_before,

@@ -17,15 +17,22 @@ Every rule is a BLOCK rule (see signer/edit_schema.py). Templates:
 """
 
 # TUNABLE PARAMETERS
-DEFAULT_UNIT = "ETH"
 USDC_ROUND_UNITS = 10 ** 4      # an automatic USDC limit is rounded DOWN to whole cents (stricter, never looser)
 
 import json
 from dataclasses import dataclass
 
-from signing.edit_schema import MAX_LIST, UNITS, USDC_DECIMALS, USDC_UNIT
+from core import chain
+from signing.edit_schema import MAX_LIST, USDC_DECIMALS, USDC_UNIT
 
-AMOUNT_UNITS = (*UNITS, USDC_UNIT)   # the Rules form's unit picker: a USDC limit is its own rule
+# The Rules form's unit picker: the chain's units, then each token with its own Cedar limits (a USDC limit is its own
+# rule). Ethereum: ETH, gwei, wei, USDC; Starknet: STRK, fri.
+AMOUNT_UNITS = chain.spec_seq(lambda spec: (*spec.units, *spec.cedar_token_units))
+
+
+def default_unit() -> str:
+    """The unit the Rules form starts with: the chain's native asset."""
+    return chain.active().native_symbol
 
 ANYONE, A_CONTACT, AN_ADDRESS, NOT_CONTACTS = "anyone", "a contact", "an address", "anyone not in my contacts"
 SCOPES = (ANYONE, A_CONTACT, AN_ADDRESS, NOT_CONTACTS)
@@ -113,7 +120,7 @@ def usdc_counterpart(key: str, form: dict, usdc_per_eth: int) -> dict | None:
     from core import parse_amount
     if key not in COUNTERPART_FIELD or form.get("unit") == USDC_UNIT:
         return None
-    wei = parse_amount(_text(form.get("amount"), "an amount"), form.get("unit") or DEFAULT_UNIT).value
+    wei = parse_amount(_text(form.get("amount"), "an amount"), form.get("unit") or default_unit()).value
     units = wei * int(usdc_per_eth) // 10 ** 18 // USDC_ROUND_UNITS * USDC_ROUND_UNITS
     if units <= 0:
         return None
