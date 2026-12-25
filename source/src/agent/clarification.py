@@ -54,11 +54,28 @@ class Network:
         return matches[0] if len(matches) == 1 else None
 
 
+def _starknet_network(key: str) -> Network:
+    """A Starknet network from its pinned tokens (starknet_wallet.tokens); aliases are the chain's other words for an
+    asset (core.chain asset_words: "ether" for ETH). Transfers only in this version."""
+    from starknet_wallet import tokens as starknet_tokens
+    spec = chain.CHAINS[key]
+    native = starknet_tokens.native(key)
+
+    def aliases(symbol):
+        return tuple(w for w in spec.whole_asset_words if spec.asset_words[w] == symbol and w != symbol.lower())
+    return Network(spec.name, (
+        Asset(native.symbol, native.decimals, None, aliases(native.symbol)),
+        *(Asset(t.symbol, t.decimals, f"0x{t.address:064x}", aliases(t.symbol))
+          for t in starknet_tokens.TOKENS[key].values() if t != native),
+    ), frozenset({"transfer"}))
+
+
 NETWORKS = {
     CHAIN_ID: Network("Sepolia", (
         Asset("ETH", 18, None, ("ether", "ethereum")),
         *(Asset(symbol, spec["decimals"], spec["address"]) for symbol, spec in TOKENS.items()),
     ), frozenset({"transfer", "swap_quote"})),
+    chain.CHAINS["starknet-sepolia"].cedar_chain_id: _starknet_network("starknet-sepolia"),
 }
 
 
@@ -109,7 +126,7 @@ class Question:
 
 
 def network_for(scope):
-    return NETWORKS.get(CHAIN_ID if scope[0] is None else scope[0])
+    return NETWORKS.get(chain.active().cedar_chain_id if scope[0] is None else scope[0])
 
 
 def action_for(conversation):
@@ -206,7 +223,7 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
                 unresolved[name] = value
                 continue
             value = asset.symbol
-            evidence = {**evidence, "asset_id": asset.address or "native", "chain_id": conversation.scope[0] or CHAIN_ID}
+            evidence = {**evidence, "asset_id": asset.address or "native", "chain_id": conversation.scope[0] or chain.active().cedar_chain_id}
         elif field.kind == "contact":
             contact = next((item for item in book if item.casefold() == value.casefold()), None)
             if contact is None and not ADDRESS_EXACT.fullmatch(value):

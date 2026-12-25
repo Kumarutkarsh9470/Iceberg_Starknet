@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from functools import partial
 from typing import TYPE_CHECKING
 
-from core import Address, Label, Labeled, Segment, Source, Wei, parse_address
+from core import Address, Label, Labeled, Segment, Source, Wei, chain, parse_address
 from executor.check import Allowed as Allowed_, Denied as Denied_, Decision, check as _check_fn
 from core.tool_specs import CONTRACT_ACTIONS
 from policy_wallet.specs import CONTACT_TOOL_ARGS, PW_WRITE_TOOLS
@@ -125,6 +125,21 @@ def policy_wallet_asset(rules: "CedarConnector", wallet) -> Callable:
 
     def check(asset: str, amount: int, target: str) -> None:
         asset = asset.upper()
+        spec = chain.active()
+        if spec.is_starknet:
+            # The native asset against the amount rules; a token against the recipient rules (its amount is bounded
+            # on-chain by the account's per-token limits).
+            if asset == spec.native_symbol:
+                verdict = rules.is_authorized(Labeled(parse_address(target), frozenset({Label.SYSTEM})),
+                                              Labeled(Wei(amount), frozenset({Label.SYSTEM})),
+                                              caller=Label.SYSTEM, guard=frozenset())
+                if not verdict.allowed:
+                    raise ValueError(rules.explain(verdict))
+            else:
+                verdict, explanation = rules.security_module.check_token_recipient(parse_address(target))
+                if not verdict.allowed:
+                    raise ValueError(explanation)
+            return
         if asset == "USDC":
             verdict, explanation = rules.security_module.check_usdc_spend(parse_address(target), int(amount))
             if not verdict.allowed:
@@ -140,6 +155,19 @@ def policy_wallet_asset(rules: "CedarConnector", wallet) -> Callable:
             raise ValueError(rules.explain(verdict))
 
     def action(name: str, args: dict):
+        if chain.active().is_starknet:
+            # Token sends only: the Starknet wallet refuses swaps, lending, wraps and NFT mints itself
+            # (StarknetWalletAccount), before anything is prepared.
+            if name == "prepare_send_token":
+                from policy_wallet.agent import _number
+                from starknet_wallet import tokens as starknet_tokens
+                symbol = str(args["asset"]).strip().upper()
+                try:
+                    decimals = starknet_tokens.token(chain.active().key, symbol).decimals
+                except ValueError as e:
+                    raise ValueError(f"Nothing was sent: {e}.") from None
+                check(symbol, assets.to_units(_number(args["amount"], symbol), decimals), str(args["to"]))
+            return wallet.asset_action(name, args)
         if name == "prepare_send_token":
             symbol = str(args["asset"]).strip().upper()
             reg = assets.for_chain(wallet.chain_id)

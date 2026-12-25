@@ -29,7 +29,6 @@ from typing import Iterable, Mapping
 
 FIELDS = ("amount", "asset", "recipient")
 ASK_FIELDS = (*FIELDS, "other")
-EXTRA_UNITS = ("gwei", "wei")    # ETH units the planner accepts besides the network's asset names
 SYMBOLS = "$₹€£"
 VERB = re.compile(r"\b(?:send|pay|transfer|give|tip|wire|forward|swap|exchange|convert|trade|sell|buy|quote)\b", re.I)
 YES = re.compile(r"^\W*(?:yes|yeah|yep|yup|ya|sure|ok(?:ay)?|correct|right|exactly|confirm(?:ed)?|that'?s (?:right|correct|it)"
@@ -109,11 +108,13 @@ class _Words:
 
 
 def units_for(scope) -> tuple[str, ...]:
-    """Asset and unit words for a conversation scope: the network's assets and aliases, plus gwei and wei."""
+    """Asset and unit words for a conversation scope: the network's assets and aliases, plus the native asset's
+    smaller units (gwei and wei; fri on Starknet)."""
     from .clarification import network_for
     network = network_for(scope)
-    names = [n for a in network.assets for n in (a.symbol, *a.aliases)] if network else ["ETH"]
-    return (*names, *EXTRA_UNITS)
+    spec = chain.active()
+    names = [n for a in network.assets for n in (a.symbol, *a.aliases)] if network else [spec.native_symbol]
+    return (*names, *spec.subunit_words)     # the native asset's smaller units the planner accepts (gwei, wei; fri)
 
 
 def merge(original: str, answer: str, ask: Ask, contacts: Iterable[str], units: Iterable[str]) -> Merged:

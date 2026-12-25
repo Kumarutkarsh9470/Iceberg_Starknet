@@ -245,6 +245,9 @@ def _review_token_send(ex: "Executor", sid: str, values: Mapping[str, Any]) -> N
     verifier advisories) through ctx.validate_send. Recipient and amount are decoded from the canonical calldata
     (signing.contract_actions), i.e. from the bytes that would be signed. A request the action builder itself
     refuses (bad amount, token contract as recipient) is left to the tool, which reports it in its own words."""
+    if chain.active().is_starknet:
+        _review_starknet_token_send(ex, sid, values)
+        return
     from signing.contract_actions import ContractAction, TOKENS, decode_action, raw_amount, token
     try:
         symbol = token(values["asset"])
@@ -257,6 +260,30 @@ def _review_token_send(ex: "Executor", sid: str, values: Mapping[str, Any]) -> N
     spec = {"symbol": action.asset, "units": action.amount, "decimals": decimals,
             "amount": format(Decimal(action.amount).scaleb(-decimals).normalize(), "f"), "contract": TOKENS[action.asset]["address"]}
     decision = ex.ctx.validate_send(ex, sid, action.recipient, Wei(action.amount), token=spec)
+    if isinstance(decision, Denied):
+        raise PolicyDenied(decision)
+
+
+def _review_starknet_token_send(ex: "Executor", sid: str, values: Mapping[str, Any]) -> None:
+    """A Starknet token send gets the same inline review, on the recipient and base units the wallet will prepare:
+    the same token table (starknet_wallet.tokens) and the same amount parsing as StarknetWalletAccount. The native
+    asset is not a token here (a plain payment, reviewed as one); like an amount that does not parse, it is left to
+    the wallet, which refuses it."""
+    from policy_wallet import assets
+    from policy_wallet.agent import _number
+    from starknet_wallet import tokens as starknet_tokens
+    spec_chain = chain.active()
+    try:
+        t = starknet_tokens.token(spec_chain.key, values["asset"])
+        if t.symbol == spec_chain.native_symbol:
+            return
+        units = assets.to_units(_number(values["amount"], t.symbol), t.decimals)
+        recipient = parse_address(str(values["to"]))
+    except (KeyError, TypeError, ValueError):
+        return
+    spec = {"symbol": t.symbol, "units": units, "decimals": t.decimals,
+            "amount": format(Decimal(units).scaleb(-t.decimals).normalize(), "f"), "contract": f"0x{t.address:064x}"}
+    decision = ex.ctx.validate_send(ex, sid, recipient, Wei(units), token=spec)
     if isinstance(decision, Denied):
         raise PolicyDenied(decision)
 

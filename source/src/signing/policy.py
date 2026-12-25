@@ -71,7 +71,7 @@ from typing import Any
 
 import cedarpy
 
-from core import Address, Wei, format_wei
+from core import Address, Wei, chain, format_wei
 
 from .conditions import CEDAR_LONG_MAX, GWEI, format_usdc, make_resolver, to_cedar
 from .edit_schema import USDC_UNIT
@@ -113,12 +113,12 @@ class Proposal:
 
 class PolicyEngine:
     def __init__(self, contacts: Mapping[str, Address], rules: tuple[Rule, ...] = (), version: int = 0,
-                 chain_id: int = CHAIN_ID, smt_enabled: bool = smt.SMT_ENABLED):
+                 chain_id: int | None = None, smt_enabled: bool = smt.SMT_ENABLED):
         self.smt_enabled = smt_enabled
         self.contacts = dict(contacts)
         self._contact_addrs = frozenset(self.contacts.values())
         self._resolve = make_resolver(self.contacts)
-        self.chain_id = chain_id
+        self.chain_id = chain.active().cedar_chain_id if chain_id is None else chain_id   # Ethereum Sepolia: CHAIN_ID
         self.rules = tuple(rules)
         self.version = version
         self.cedar_json = validate(self.rules)

@@ -35,6 +35,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END
 from langgraph.types import interrupt
 
+from core import chain
 from core.stage_timing import timed
 from approval import approve_node, digest, request_approval_node
 
@@ -226,6 +227,15 @@ def make_authorizer(module):
 
         def spend(asset, target, amount):
             asset = str(asset).upper()
+            spec = chain.active()
+            if spec.is_starknet:
+                # Cedar's amounts are the native asset's. A token's amount is bounded on-chain by the account's
+                # per-token limits (and reviewed by Stage 6); Cedar judges its recipient and time.
+                if asset == spec.native_symbol:
+                    v, why = rules.check_send(Address(str(target)), Wei(int(amount)), chain_id=chain_id)
+                else:
+                    v, why = rules.check_token_recipient(Address(str(target)), chain_id=chain_id)
+                return None if v.allowed else (why or DENIED_NO_RULE)
             if asset == "USDC":
                 v, why = rules.check_usdc_spend(Address(str(target)), int(amount), chain_id=chain_id)
             elif asset in ("ETH", "WETH"):
@@ -235,7 +245,7 @@ def make_authorizer(module):
             return None if v.allowed else (why or DENIED_NO_RULE)
 
         if kind == "send":
-            return spend("ETH", to, value_wei)
+            return spend(chain.active().native_symbol, to, value_wei)
         if kind == "private":          # the vault hides the recipient: the rules see the vault as the payee
             return spend("ETH", call["vault"], call["amountWei"])
         if kind == "token":

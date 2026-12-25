@@ -93,9 +93,8 @@ class PolicyWalletAccount(StubWallet):
 
     def fresh(self) -> "PolicyWalletAccount":
         """A new account for one graph run (an edit re-runs interpret and must be able to prepare again)."""
-        account = PolicyWalletAccount(own_address=self.own_address, contacts=dict(self.contacts),
-                                      contact_dates=dict(self.contact_dates),
-                                      chain_id=self.chain_id, status=dict(self.status))
+        account = type(self)(own_address=self.own_address, contacts=dict(self.contacts),
+                             contact_dates=dict(self.contact_dates), chain_id=self.chain_id, status=dict(self.status))
         object.__setattr__(account, "_signer", self.signer)
         object.__setattr__(account, "_nft_image", self.nft_image)
         object.__setattr__(account, "_private_mode", self.private_mode)
@@ -128,12 +127,16 @@ class PolicyWalletAccount(StubWallet):
             raise ValueError("I couldn't reach this wallet's signer, so nothing was done. Reopen the wallet and try again.")
         return signer
 
+    def native_asset(self) -> tuple[str, int]:
+        """(symbol, decimals) of the asset send_transaction moves."""
+        return "ETH", 18
+
     def payment_history(self) -> list[dict]:
         """Payments this wallet already sent (its local audit log), for the validator's history checks."""
         from .config import Paths
         from .history import sent_payments
         names = {a: n for n, a in self.contacts.items()}
-        out = sent_payments(Paths.audit)
+        out = sent_payments(Paths.audit, *self.native_asset())
         for h in out:
             try:
                 h["contact_id"] = names.get(parse_address(h["to"]))
@@ -148,7 +151,7 @@ class PolicyWalletAccount(StubWallet):
         from .history import activity
         if parse_address(str(address)) != parse_address(str(self.own_address)):
             raise ValueError("I can only show this wallet's own transaction history.")
-        rows = list(reversed(activity(Paths.audit)))
+        rows = list(reversed(activity(Paths.audit, self.native_asset()[0])))
         return PolicyWalletHistory({"items": rows[:HISTORY_ROWS_SHOWN],
                                     "index": {"source": "signer log", "total": len(rows)}})
 

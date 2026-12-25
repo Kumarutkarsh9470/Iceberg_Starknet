@@ -71,7 +71,7 @@ def _capped(path: Path, out: list[dict]) -> list[dict]:
     return out[-MAX_HISTORY:]
 
 
-def sent_payments(audit_path: Path) -> list[dict]:
+def sent_payments(audit_path: Path, asset: str = "ETH", decimals: int = 18) -> list[dict]:
     """[{tx, to, asset, amount, confirmed_at, authorised}] oldest first, in the validator's history shape."""
     prepared, out, skipped = {}, [], 0
     for line in _lines(audit_path, strict=True):
@@ -88,11 +88,11 @@ def sent_payments(audit_path: Path) -> list[dict]:
         elif e.get("event") in ("sent", "unknown") and pid in prepared:   # unknown: maybe broadcast, counts
             p = prepared.pop(pid)
             try:
-                amount = Decimal(int(p["valueWei"])).scaleb(-18)
+                amount = Decimal(int(p["valueWei"])).scaleb(-decimals)
             except (KeyError, ValueError, TypeError):
                 continue
             out.append({"tx": str(e.get("sentTx") or e.get("txHash") or pid), "to": p["to"], "contact_id": None,
-                        "asset": "ETH", "amount": format(amount.normalize(), "f"),
+                        "asset": asset, "amount": format(amount.normalize(), "f"),
                         "confirmed_at": e.get("ts"), "authorised": True})
     _warn_skipped(audit_path, skipped)
     return _capped(audit_path, out)
@@ -105,10 +105,11 @@ def _show(units, decimals) -> str | None:
         return None
 
 
-def activity(audit_path: Path) -> list[dict]:
+def activity(audit_path: Path, native: str = "ETH") -> list[dict]:
     """Everything this wallet's session key broadcast (ETH payments, token payments, swaps, Aave, wraps), oldest first, for the
     payments list. [{tx, kind, to, amount, amount_eth, confirmed_at}]; `amount` is a display string with the asset,
-    e.g. "5 USDC" or "0.01 ETH -> at least 24.9 USDC". sent_payments() stays ETH-only: the validator compares ETH."""
+    e.g. "5 USDC" or "0.01 ETH -> at least 24.9 USDC". `native`: the native asset's symbol (STRK on Starknet).
+    sent_payments() stays native-only: the validator compares the native asset."""
     prepared, out, skipped = {}, [], 0
     for line in _lines(audit_path):
         try:
@@ -125,7 +126,7 @@ def activity(audit_path: Path) -> list[dict]:
             p = prepared.pop(pid)
             if p["kind"] == "send":
                 eth, to = _show(p.get("valueWei"), 18), p.get("to")
-                amount = eth and f"{eth} ETH"
+                amount = eth and f"{eth} {native}"
             elif p["kind"] == "token":
                 eth, to = None, p.get("to")
                 n = _show(p.get("amount"), p.get("decimals"))

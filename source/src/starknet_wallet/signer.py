@@ -113,6 +113,11 @@ class StarknetSessionSigner(SignerCore):
         self.native = tokens.native(self.spec.key)
         self.init_core()
 
+    def _rules_chain_id(self, entry: "_Pending") -> int:
+        """Cedar knows a Starknet network by its 8-byte id (core.chain cedar_chain_id); the transaction carries the
+        full chain id. Any other id becomes -1, which the rules refuse."""
+        return self.spec.cedar_chain_id if entry.tx["chainId"] == self.policy.chain_id else -1
+
     # ---- policy version (what an approval is bound to) ----
     def policy_version(self) -> str:
         import hashlib
@@ -167,7 +172,9 @@ class StarknetSessionSigner(SignerCore):
         key, expiry = session
         return {
             "wallet": self.wallet, "session_address": self.address, "session_active": key == self.public_key,
-            "chain": self.spec.key, "chain_id": self.policy.chain_id, "native_symbol": self.native.symbol,
+            # chain_id: the engine-wide id (Cedar, the access layer); network_chain_id: Starknet's own chain id
+            "chain": self.spec.key, "chain_id": self.spec.cedar_chain_id, "network_chain_id": hex(self.policy.chain_id),
+            "native_symbol": self.native.symbol,
             "session_expires": expiry,
             "per_tx_eth": from_base(per_lo + (per_hi << 128)), "daily_eth": from_base(day_lo + (day_hi << 128)),
             "remaining_today_eth": from_base(rem_lo + (rem_hi << 128)),
@@ -373,12 +380,13 @@ class StarknetSessionSigner(SignerCore):
                 reviewed = bounds.max_fee()
                 if fee_condition.changed(reviewed):
                     raise PolicyWalletRefused(f"Nothing was sent: the network fee changed since you asked. "
-                                              f"{fee_condition.readback(reviewed)} Send the request again.")
+                                              f"{fee_condition.readback(reviewed, self.native.symbol)} Send the request again.")
                 call_json["feeCondition"] = {
                     "primaryRecipient": fee_condition.to, "primaryValueWei": str(fee_condition.value_wei),
                     "thresholdWei": str(fee_condition.limit_wei), "quotedWei": str(reviewed),
                     "operator": fee_condition.operator, "comparisonResult": fee_condition.expected}
-                extra_lines = [fee_condition.readback(reviewed), "This payment was selected by the fee comparison."]
+                extra_lines = [fee_condition.readback(reviewed, self.native.symbol),
+                               "This payment was selected by the fee comparison."]
             shown = f"{from_base(amount, tok.decimals)} {tok.symbol}"
             return self._register(
                 kind, [call], nonce, bounds, "starknet_transfer",
@@ -434,8 +442,8 @@ class StarknetSessionSigner(SignerCore):
                                       policy_version=version)
         self.audit("prepared", pendingId=pid, kind=kind, txHash=_hex64(h),
                    **({"to": to, "valueWei": str(value)} if kind == "send" else {}),
-                   **({"to": to, "token": call_json.get("token"), "amount": call_json.get("amount")}
-                      if kind == "token" else {}))
+                   **({"to": to, "asset": call_json.get("symbol"), "amount": call_json.get("amount"),
+                       "decimals": call_json.get("decimals")} if kind == "token" else {}))
         return prepared
 
     # ---- not on this chain ----
@@ -569,7 +577,7 @@ class StarknetSessionSigner(SignerCore):
                     fresh = self.estimate_transfer_fee(condition.to, condition.value_wei)
                     if condition.changed(fresh):
                         return self._finish(pending_id, Result(
-                            "rejected", f"{condition.readback(fresh)} The selected branch changed. "
+                            "rejected", f"{condition.readback(fresh, self.native.symbol)} The selected branch changed. "
                             "Run the request again to review the new payment."))
                 if entry.kind != "pause" and (problem := self._final_authorization(entry)):
                     return self._finish(pending_id, Result("rejected", problem))

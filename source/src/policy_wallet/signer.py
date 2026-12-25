@@ -54,7 +54,6 @@ from eth_utils import is_address, keccak, to_checksum_address
 from hexbytes import HexBytes
 
 from approval.models import PreparedAction, digest
-from core import chain
 
 from . import abi, assets, lending, nft
 from .config import (LEND_GAS_PCT, MAX_GAS_EXECUTE, MAX_GAS_LEND, MAX_GAS_MINT, MAX_GAS_PAUSE, MAX_GAS_PRIVATE, MAX_GAS_SWAP,
@@ -179,10 +178,10 @@ class FeeCondition:
         compare = {"eq": eq, "ne": ne, "ge": ge, "gt": gt, "le": le, "lt": lt}[self.operator]
         return compare(fee_wei, self.limit_wei) != self.expected
 
-    def readback(self, fee_wei: int) -> str:
+    def readback(self, fee_wei: int, unit: str = "ETH") -> str:
+        """`unit`: the native asset's symbol (the Starknet signer passes STRK)."""
         symbol = {"gt": ">", "ge": "≥", "lt": "<", "le": "≤", "eq": "=", "ne": "≠"}[self.operator]
         result = self.expected != self.changed(fee_wei)
-        unit = chain.active().native_symbol
         return (f"Primary transfer fee {wei_to_eth(fee_wei)} {unit} {symbol} {wei_to_eth(self.limit_wei)} {unit} is "
                 f"{str(result).lower()}.")
 
@@ -512,9 +511,13 @@ class SignerCore:
         if check is None:
             return None
         try:
-            return check(entry.kind, entry.to, entry.value_wei, entry.tx["chainId"], entry.prepared)
+            return check(entry.kind, entry.to, entry.value_wei, self._rules_chain_id(entry), entry.prepared)
         except Exception as e:  # noqa: BLE001 - fail closed
             return f"the spending rules could not be checked ({type(e).__name__}); nothing was signed"
+
+    def _rules_chain_id(self, entry: "_Pending") -> int:
+        """The id the owner's Cedar rules know this transaction's network by: here the transaction's own chain id."""
+        return entry.tx["chainId"]
 
     def _nonce_taken(self, pending_id: str, entry: "_Pending") -> str | None:
         """Two payments prepared side by side get the same pending nonce. Once one is signed, the other would

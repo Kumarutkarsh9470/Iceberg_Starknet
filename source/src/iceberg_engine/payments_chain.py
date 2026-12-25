@@ -56,9 +56,10 @@ def _hex_int(v, what: str) -> int:
 
 def local(audit_path, names: dict[str, str]) -> list[dict]:
     """Rows from the signer's log, newest first. `names`: lowercase address -> contact name."""
+    from core import chain
     from policy_wallet.history import activity
     rows = []
-    for h in reversed(activity(audit_path)):
+    for h in reversed(activity(audit_path, chain.active().native_symbol)):
         to = h["to"]
         rows.append({"tx": h["tx"], "to": to, "name": names.get(to.lower()) if to else None,
                      "amount_eth": h["amount_eth"], "amount": h["amount"],

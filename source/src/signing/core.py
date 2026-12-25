@@ -409,6 +409,20 @@ class TransactionSecurityModule:
             v = self.engine.authorize(to, Wei(0), eth_spent, now, usdc_units=units, usdc_spent_24h_before=spent)
             return v, "" if v.allowed else self.engine.explain(v, usdc_spent_24h=spent)
 
+    def check_token_recipient(self, to: Address, *, chain_id: int | None = None) -> tuple[Verdict, str]:
+        """Dry run of the recipient and time rules for a token whose amount the wallet's contract bounds itself (a
+        Starknet token, under the account's per-token limits): the amount rules see no native asset moving."""
+        with self._read():
+            if type(to) is not Address:
+                raise PolicyError("to must be an Address")
+            if chain_id is not None and chain_id != self.engine.chain_id:
+                raise PolicyRefusal(f"Nothing was sent: this payment is for chain {chain_id!r}, but your spending rules "
+                                    f"are set for chain {self.engine.chain_id}.")
+            now = self.clock()
+            spent = self.ledger.spent_since(now - WINDOW_S)
+            v = self.engine.authorize(to, Wei(0), spent, now)
+            return v, "" if v.allowed else self.engine.explain(v, spent_24h=spent)
+
     def check_nft_mint(self, owner: Address, *, chain_id: int | None = None) -> tuple[Verdict, str]:
         """Dry run of one NFT mint against the rules. Cedar sees the token's receiver (the wallet owner) as the
         recipient, value 0, and nft_mints_24h = mints recorded in the last 24h + this one, so recipient, hour and

@@ -33,6 +33,7 @@ LATE_RECEIPTS_PER_READ = 3     # payments an earlier run of the app left "pendin
 OVERVIEW_BLOCK_RETRIES = 2     # account home: step back this many times when a lagging RPC node lacks the read block
 OVERVIEW_WORKERS = 4           # account home: wallets read at once (each over its own connection, so its own Tor circuit)
 
+import os
 import sys
 import threading
 import time
@@ -40,6 +41,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import at_rest
+from core import chain
 
 from . import EngineError, _S, _str, log_exception, scrub
 
@@ -69,9 +71,16 @@ _P = _State()
 def _pw():
     try:
         from policy_wallet import config
-        from policy_wallet.agent import PolicyWalletAccount
-        from policy_wallet.rpc import Rpc, RpcError
-        from policy_wallet.signer import SessionSigner, SignerError
+        from policy_wallet.rpc import RpcError
+        from policy_wallet.signer import SignerError
+        if chain.active().is_starknet:      # one chain per process (core.chain)
+            from starknet_wallet.agent import StarknetWalletAccount as PolicyWalletAccount
+            from starknet_wallet.rpc import StarknetRpc as Rpc
+            from starknet_wallet.signer import StarknetSessionSigner as SessionSigner
+        else:
+            from policy_wallet.agent import PolicyWalletAccount
+            from policy_wallet.rpc import Rpc
+            from policy_wallet.signer import SessionSigner
     except ImportError as e:
         raise EngineError("missing_packages", f"PolicyWallet needs packages that are not installed: {e.name}. "
                                               "Run `pip install -r requirements.txt`.") from None
@@ -90,7 +99,15 @@ def _key():
             return path.stat().st_mtime_ns
         except OSError:
             return None
-    return (config.active_profile(), str(config.home()), config.rpc_url(), stamp(paths.keystore))
+    return (config.active_profile(), str(config.home()), _rpc_url(config), stamp(paths.keystore))
+
+
+def _rpc_url(config) -> str:
+    """config.rpc_url(), without the Ethereum default provider on Starknet: no public Starknet endpoint is preset,
+    so a Starknet wallet needs a saved choice or POLICY_WALLET_RPC_URL."""
+    if not chain.active().is_starknet:
+        return config.rpc_url()
+    return config.saved_rpc_url() or os.environ.get("POLICY_WALLET_RPC_URL", "")
 
 
 def _file_stamps():
@@ -115,17 +132,21 @@ def _reload_files(signer) -> None:
 
     from eth_utils import to_checksum_address
     from policy_wallet.signer_policy import PolicyFileError, SignerPolicy
+    policy_class, canonical = SignerPolicy, to_checksum_address
+    if chain.active().is_starknet:
+        from starknet_wallet import policy as starknet_policy
+        policy_class, canonical = starknet_policy.StarknetSignerPolicy, chain.canonical_address
 
     now = _file_stamps()
     if now == _P.files:
         return
     paths = _pw()[0].Paths
     try:
-        policy = SignerPolicy.load(paths.policy)
+        policy = policy_class.load(paths.policy)
     except (PolicyFileError, OSError, ValueError) as e:
         raise EngineError("not_ready", f"PolicyWallet not ready: the signer policy cannot be read: {e}") from None
     try:
-        wallet = to_checksum_address(json.loads(at_rest.read_text(paths.wallet))["address"])
+        wallet = canonical(json.loads(at_rest.read_text(paths.wallet))["address"])
     except (OSError, ValueError, KeyError, TypeError):
         wallet = None             # keep the last good address; status() then reports the problem
     if wallet is not None and signer.wallet is not None and wallet.lower() != str(signer.wallet).lower():
@@ -156,6 +177,9 @@ def _signer():
             _drop_flow("the wallet settings changed")    # same folder: the cancellation is audited correctly
         _forget("the active PolicyWallet changed")
         _P.signer, _P.signer_key = None, None
+        if not key[2]:
+            raise EngineError("not_ready", f"PolicyWallet not ready: set an RPC URL for {chain.active().name} "
+                                           "(POLICY_WALLET_RPC_URL, or the RPC setting in Admin).")
         try:
             signer = SessionSigner(Rpc(key[2], wallet=key[0]))
         except (SignerError, RpcError, OSError, ValueError) as e:
@@ -653,8 +677,15 @@ def _settle(force: bool = False) -> bool:
         _S.run_lock.release()
 
 
+def _ethereum_only(what: str) -> None:
+    """Refuse an app view that still reads the Ethereum PolicyWallet contract, on another chain (Starknet: later)."""
+    if chain.active().is_starknet:
+        raise EngineError("refused", f"{what} is not available on {chain.active().name} in this version.")
+
+
 def op_payments_chain(params: dict, event) -> dict:
     """The session wallet's payments read from the chain (payments_chain.chain), merged with the local log."""
+    _ethereum_only("The on-chain payment history")
     from policy_wallet import profiles
     from policy_wallet import rpc as rpc_module
     from . import payments_chain
@@ -816,6 +847,7 @@ def _end_user_state() -> None:
 
 def _verify_session_onchain(w: dict) -> None:
     """Verify the wallet's session is valid both locally and on-chain before allowing session login."""
+    _ethereum_only("Session login")
     from policy_wallet import config, profiles
     from policy_wallet.rpc import Rpc, RpcError
     from policy_wallet.signer_policy import PolicyFileError, SignerPolicy
@@ -1000,7 +1032,7 @@ def _last_payment(pid: str) -> dict | None:
     from policy_wallet.history import activity
     from . import payments_chain
     try:
-        rows = activity(profiles.folder(pid) / "audit.jsonl")
+        rows = activity(profiles.folder(pid) / "audit.jsonl", chain.active().native_symbol)
     except Exception:   # noqa: BLE001 - an unreadable log shows as no payment
         return None
     if not rows:
@@ -1020,6 +1052,7 @@ def op_overview(params: dict, event) -> dict:
     from . import admin, auth
     if not (auth._A.account or auth.role() == "admin"):
         raise EngineError("login_required", "Log in to your account first.")
+    _ethereum_only("The account overview")
     _, _, _, rpc, signer_policy = admin._pw()
     wallets = _wallets()
     rows = [{"id": w["id"], "last": _last_payment(w["id"])} for w in wallets]
