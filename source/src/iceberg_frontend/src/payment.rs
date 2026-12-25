@@ -6,7 +6,7 @@ pub const LOGIN_NAME_CHARS: usize = 60;
 /// Longest contact name / address the address-book fields keep (the engine refuses longer ones too).
 pub const BOOK_FIELD_CHARS: usize = 100;
 
-// PolicyWallet session login (Login page) and payment approval (Home) (src/iceberg_engine/payments.py).
+// Wallet session login (Login page) and payment approval (Home) (src/iceberg_engine/payments.py).
 // The address-book fields here edit the session's own book, or the admin's book when the admin is logged in.
 //
 // Logging in to a wallet by name + password sends runs through that wallet's session key. The password is
@@ -51,8 +51,6 @@ pub enum Msg {
     Chain,
     /// Read the session wallet's payments from the chain (Wallet tab); read only.
     Payments,
-    /// Open the image of the NFT mint on the approval card (decoded from the calldata) in the system viewer.
-    NftPreview,
 }
 
 impl std::fmt::Debug for Msg {
@@ -76,7 +74,6 @@ impl std::fmt::Debug for Msg {
             Msg::BookCancel => f.write_str("BookCancel"),
             Msg::Chain => f.write_str("Chain"),
             Msg::Payments => f.write_str("Payments"),
-            Msg::NftPreview => f.write_str("NftPreview"),
         }
     }
 }
@@ -97,8 +94,6 @@ pub enum POp {
     Chain,
     /// pw.payments.chain: the session wallet's payments read from the chain.
     Payments,
-    /// pw.nft_preview: the mint's image was written to a temp file and opened (or not).
-    NftPreview,
     /// pw.overview: the account home's per-wallet balance, today's spend and last payment.
     Overview,
 }
@@ -210,18 +205,18 @@ pub fn refresh(app: &App) -> Task<Message> {
         return Task::none();
     }
     let status = app.call(Op::Pay(POp::Status), "pw.status", json!({}));
-    // The home figures: the account home (no session or admin logged in) and the admin home (W13); not in a session.
-    let account_home = app.auth.account().is_some() && app.auth.role().is_none() && app.auth.token.is_none();
-    // Admin: only while its home is showing, so the Admin page does not read every wallet again on each refresh.
+    // The home figures, for the admin home (W13) only: logged out nobody is shown balances, and in a session the
+    // Wallet page reads its own. Only while that home is showing, so the Admin page does not read every wallet
+    // again on each refresh.
     let admin_home = app.auth.role() == Some(crate::auth::Role::Admin) && app.page == crate::app::Page::Login;
-    if account_home || admin_home {
+    if admin_home {
         Task::batch([status, app.call(Op::Pay(POp::Overview), "pw.overview", json!({}))])
     } else {
         status
     }
 }
 
-/// A run reply: `payment` is the approval the engine is holding (PolicyWallet on), else nothing is pending.
+/// A run reply: `payment` is the approval the engine is holding (wallet session on), else nothing is pending.
 pub fn on_run(app: &mut App, run: &Value) {
     let flow = run.get("payment").filter(|p| p.is_object()).cloned();
     if flow.is_some() || app.pay.on() {
@@ -244,7 +239,7 @@ pub fn finish_payment(app: &mut App, sent: bool) -> Task<Message> {
     app.sent_loader = Some(if sent { format!("Sent · {short}") } else { "Declined".to_owned() });
     let what = if sent {
         app.pay.flow.as_ref().and_then(|f| model::arr(f, &["preview", "summary"]).first().and_then(Value::as_str).map(model::safe))
-            .unwrap_or_else(|| "Your payment went out from the PolicyWallet.".to_owned())
+            .unwrap_or_else(|| "Your payment went out from the wallet.".to_owned())
     } else {
         "Declined".to_owned()
     };
@@ -276,7 +271,6 @@ pub fn finish_cancel(app: &mut App) -> Task<Message> {
 fn play_outcome_loader(app: &mut App) {
     app.now = std::time::Instant::now();
     app.loading_since = Some(app.now);
-    app.loading_gate = false;
     app.loading_out = None;
 }
 
@@ -291,10 +285,6 @@ fn act(app: &mut App, op: &str, params: Value) -> Task<Message> {
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
-        Msg::NftPreview => match flow_id(app) {
-            Some(id) if app.ready() => app.call(Op::Pay(POp::NftPreview), "pw.nft_preview", json!({"flow": id})),
-            _ => Task::none(),
-        },
         Msg::LoginName(v) => {
             app.pay.login_name = v.chars().take(LOGIN_NAME_CHARS).collect();
             Task::none()
@@ -430,7 +420,7 @@ fn book_op(app: &App, action: &str) -> &'static str {
 }
 
 pub fn on_reply(app: &mut App, op: POp, r: Result<Value, Failure>) -> Task<Message> {
-    if !matches!(op, POp::Status | POp::Chain | POp::Payments | POp::NftPreview | POp::Overview) {
+    if !matches!(op, POp::Status | POp::Chain | POp::Payments | POp::Overview) {
         app.pay.busy = false;
     }
     match (op, r) {
@@ -473,7 +463,7 @@ pub fn on_reply(app: &mut App, op: POp, r: Result<Value, Failure>) -> Task<Messa
         (POp::Flow, Ok(v)) => {
             if let Some(flow) = v.get("flow").filter(|f| f.is_object()).cloned() {
                 let tone = match model::s(&flow, &["result", "status"]) {
-                    Some("sent") => Some((Tone::Ok, "Sent from the PolicyWallet".to_owned())),
+                    Some("sent") => Some((Tone::Ok, "Sent from the wallet".to_owned())),
                     Some("saved") => Some((Tone::Ok, "Contact saved".to_owned())),
                     Some("removed") => Some((Tone::Ok, "Contact removed".to_owned())),
                     // These four WERE signed and broadcast (or may have been): "Nothing was signed" would invite a
@@ -532,17 +522,6 @@ pub fn on_reply(app: &mut App, op: POp, r: Result<Value, Failure>) -> Task<Messa
         (POp::Payments, r) => {
             app.pay.payments_busy = false;
             app.pay.payments = Some(r.map_err(|e| e.message));
-            Task::none()
-        }
-        (POp::NftPreview, Ok(v)) => {
-            if v.get("opened").and_then(Value::as_bool) != Some(true) {
-                let path = model::s(&v, &["path"]).unwrap_or("?").to_owned();
-                app.toast(Tone::Warn, format!("Could not open an image viewer; the image is at {path}"));
-            }
-            Task::none()
-        }
-        (POp::NftPreview, Err(e)) => {
-            app.toast(Tone::Warn, e.message);
             Task::none()
         }
         (POp::Flow, Err(e)) => {

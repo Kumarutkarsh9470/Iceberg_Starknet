@@ -7,7 +7,7 @@ pub const TOAST_MARGIN: f32 = 24.0;
 pub const OPTICAL_CENTER: f32 = 0.46;
 pub const PAGE_TOP: f32 = 28.0;
 pub const PAGE_BOTTOM: f32 = 40.0;
-/// A pinned status card (an owner action waiting for MetaMask, an error): gap to the pane's top edge and sides.
+/// A pinned status card (an owner action waiting for the owner's signature, an error): gap to the pane's top edge and sides.
 pub const DOCK_MARGIN: f32 = 14.0;
 
 // The window shell: a top bar on the window background (logo left, page tabs centred, engine health
@@ -20,11 +20,9 @@ pub mod auth_ui;
 pub mod ambient;
 pub mod account;
 pub mod conversation;
-pub mod dive;
 pub mod history;
 pub mod login;
 pub mod payment;
-pub mod private;
 pub mod gmail;
 
 /// Scrollable ids, for scripted scrolling (devscript) and focus handling.
@@ -61,8 +59,6 @@ pub fn view(app: &App) -> El<'_> {
 fn build(app: &App) -> El<'_> {
     let p = app.pal;
     let page: El = match app.page {
-        // Tor connecting at launch: nothing else has started yet (App::tor_gate).
-        _ if app.tor_gate() => account::tor_boot(app),
         Page::Login if account::loading(app) => account::loader(app),
         Page::Login => login::view(app),
         Page::Run => run::view(app),
@@ -70,7 +66,6 @@ fn build(app: &App) -> El<'_> {
         Page::History => history::view(app),
         Page::Rules => rules::view(app),
         Page::Wallet => wallet::view(app),
-        Page::Private => private::view(app),
         Page::Admin => admin::view(app),
         Page::Log => wallet::log(app),
     };
@@ -155,7 +150,7 @@ pub fn centered_w<'a>(app: &'a App, key: &'static str, max_w: f32, build: impl F
 }
 
 /// `page` with `dock` pinned to the top of the visible area, above the scrolled content, so a status that needs the
-/// user (an owner action waiting for MetaMask, an error) is seen wherever the page is scrolled. Only the card itself
+/// user (an owner action waiting for the owner's signature, an error) is seen wherever the page is scrolled. Only the card itself
 /// takes clicks; the page under the rest of the overlay still scrolls and clicks.
 pub fn docked<'a>(p: Pal, page: El<'a>, dock: Option<El<'a>>, max_w: f32) -> El<'a> {
     let Some(d) = dock else { return page };
@@ -175,7 +170,7 @@ pub fn intro<'a>(p: Pal, title: &str, note: &str) -> El<'a> {
     column![text(title.to_owned()).size(SIZE_TITLE).font(SANS_BOLD).color(p.text), text(note.to_owned()).size(SIZE_M + 1.0).font(SANS_ITALIC).color(p.muted)].spacing(6).into()
 }
 
-/// A PolicyWallet payment is open and not yet final (the approval card, not the result card, is showing).
+/// A wallet payment is open and not yet final (the approval card, not the result card, is showing).
 pub fn waiting_payment(app: &App) -> bool {
     app.pay.flow.as_ref().is_some_and(|f| f.get("result").is_none_or(serde_json::Value::is_null))
 }
@@ -201,12 +196,12 @@ pub fn checks(app: &App) -> Vec<(&'static str, bool, bool, String)> {
         .collect()
 }
 
-/// The PolicyWallet as a check, from `pw.status`: listed whenever it has been read, optional unless a session is
+/// The wallet as a check, from `pw.status`: listed whenever it has been read, optional unless a session is
 /// logged in (only a session makes requests and pays; while logged out the engine reads nothing on-chain).
 fn pw_check(app: &App) -> Option<(&'static str, bool, bool, String)> {
     let st = app.pay.status.as_ref()?;
     if !app.pay.on() {
-        return Some(("policywallet", false, true, "no session logged in".to_owned()));
+        return Some(("wallet", false, true, "no session logged in".to_owned()));
     }
     let ok = crate::view::payment::ready(app);
     let msg = match st.get("wallet").filter(|w| w.is_object()) {
@@ -214,7 +209,7 @@ fn pw_check(app: &App) -> Option<(&'static str, bool, bool, String)> {
                                  model::s(w, &["balance_eth"]).map(model::safe).unwrap_or_default(), app.auth.chain().native),
         _ => format!("not ready: {}", crate::view::payment::reason(app)),
     };
-    Some(("policywallet", ok, false, msg))
+    Some(("wallet", ok, false, msg))
 }
 
 pub fn models_down(app: &App) -> bool {
@@ -231,7 +226,7 @@ pub fn health_state(app: &App) -> (iced::Color, String) {
         Conn::Failed(_) | Conn::Exited(_) => (p.danger, "engine stopped".to_owned()),
         Conn::Ready { .. } if app.status.is_none() => (p.faint, "checking…".to_owned()),
         Conn::Ready { .. } => {
-            let failing: Vec<_> = checks(app).into_iter().filter(|c| !c.1 && (c.0 != "policywallet" || app.pay.on())).collect();
+            let failing: Vec<_> = checks(app).into_iter().filter(|c| !c.1 && (c.0 != "wallet" || app.pay.on())).collect();
             match failing.as_slice() {
                 [] => (p.ok, "all checks pass".to_owned()),
                 [one] if one.2 => (p.warn, format!("{} off", one.0)),

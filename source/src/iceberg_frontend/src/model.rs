@@ -53,29 +53,23 @@ pub fn show(v: &Value) -> String {
 // ---------------------------------------------------------------- the chain
 
 /// The chain the engine runs on, as `auth.status` "chain" says (engine: auth.chain_public). Until the engine has
-/// answered, and for an engine that does not say, the Ethereum Sepolia values apply.
+/// answered, and for an engine that does not say, the Starknet Sepolia values apply (the only chain this build has).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Chain {
     pub key: String,
-    /// "ethereum" | "starknet"
-    pub family: String,
-    /// "Ethereum Sepolia", "Starknet Sepolia"; `short` as in "Sepolia testnet"; `network` its id ("11155111").
+    /// "Starknet Sepolia"; `short` as in "Starknet Sepolia testnet"; `network` its id ("SN_SEPOLIA").
     pub name: String,
     pub short: String,
     pub network: String,
-    /// The native asset ("ETH", "STRK"): the unit of every `*_eth` amount the engine sends.
+    /// The native asset ("STRK"): the unit of every `*_eth` amount the engine sends (the key names are historical).
     pub native: String,
-    /// The wallet app the owner signs in ("MetaMask", "Argent X or Braavos").
+    /// The wallet app the owner signs in ("Argent X or Braavos").
     pub owner_wallet: String,
-    /// The on-chain wallet's contract ("PolicyWallet", "IcebergAccount").
+    /// The on-chain wallet's contract ("IcebergAccount").
     pub contract: String,
-    /// An address's length as the engine writes it (42, 66).
+    /// An address's length as the engine writes it (66).
     pub address_chars: usize,
-    /// Signing in from a phone, local PC accounts and private payments exist on this chain.
-    pub phone: bool,
-    pub pc_accounts: bool,
-    pub private: bool,
-    /// Starknet: the RPC an admin login is checked through (its host; None when one must be chosen) and the presets.
+    /// The RPC an admin login is checked through (its host; None when one must be chosen) and the presets.
     pub login_rpc: Option<LoginRpc>,
 }
 
@@ -89,9 +83,8 @@ pub struct LoginRpc {
 impl Default for Chain {
     fn default() -> Self {
         Chain {
-            key: "ethereum-sepolia".into(), family: "ethereum".into(), contract: "PolicyWallet".into(), name: "Ethereum Sepolia".into(), short: "Sepolia".into(), network: "11155111".into(),
-            native: "ETH".into(), owner_wallet: "MetaMask".into(), address_chars: 42, phone: true, pc_accounts: true, private: true,
-            login_rpc: None,
+            key: "starknet-sepolia".into(), contract: "IcebergAccount".into(), name: "Starknet Sepolia".into(), short: "Starknet Sepolia".into(),
+            network: "SN_SEPOLIA".into(), native: "STRK".into(), owner_wallet: "Argent X or Braavos".into(), address_chars: 66, login_rpc: None,
         }
     }
 }
@@ -102,18 +95,13 @@ impl Chain {
         let d = Chain::default();
         let Some(c) = st.get("chain").filter(|c| c.is_object()) else { return d };
         let text = |k: &str, or: String| s(c, &[k]).map(safe).unwrap_or(or);
-        let flag = |k: &str, or: bool| c.get(k).and_then(Value::as_bool).unwrap_or(or);
         let login_rpc = c.get("login_rpc").filter(|l| l.is_object()).map(|l| LoginRpc {
             host: s(l, &["host"]).map(safe),
             presets: arr(l, &["presets"]).iter().filter_map(|p| Some((s(p, &["id"])?.to_owned(), safe(s(p, &["label"])?)))).collect(),
         });
         Chain {
-            private: c.get("capabilities").and_then(Value::as_array).map_or(d.private, |caps| caps.iter().any(|x| x.as_str() == Some("private"))),
             address_chars: c.get("address_chars").and_then(Value::as_u64).map_or(d.address_chars, |n| n as usize),
-            phone: flag("phone", d.phone),
-            pc_accounts: flag("pc_accounts", d.pc_accounts),
             key: text("key", d.key),
-            family: text("family", d.family),
             contract: text("contract", d.contract),
             name: text("name", d.name),
             short: text("short_name", d.short),
@@ -124,7 +112,7 @@ impl Chain {
         }
     }
 
-    /// "Sepolia testnet", "Starknet Sepolia testnet" (page footers).
+    /// "Starknet Sepolia testnet" (page footers).
     pub fn testnet(&self) -> String {
         format!("{} testnet", self.short)
     }
@@ -270,12 +258,9 @@ pub fn rule_line(description: &str) -> (RuleKind, String, String) {
     if let Some(v) = after("amount >").or_else(|| cond.split_once(" amount > ").filter(|(a, _)| !a.contains(' ')).map(|(_, v)| v.trim().to_owned())) {
         return (RuleKind::Cap, "Per payment".into(), format!("max {v} for any single send"));
     }
-    if let Some((_, v)) = cond.split_once(" in 24h incl. this ").filter(|(a, _)| !a.contains("NFT")) {
+    if let Some((_, v)) = cond.split_once(" in 24h incl. this ") {
         let v = v.split_once("> ").map_or(v, |x| x.1);
         return (RuleKind::Cap, "Per day".into(), format!("max {v} in total over any 24 hours"));
-    }
-    if let Some((_, v)) = cond.split_once("NFT mints in 24h incl. this one > ") {
-        return (RuleKind::Cap, "NFT mints".into(), format!("at most {v} mints in any 24 hours"));
     }
     if cond == "recipient not in contacts" {
         return (RuleKind::Allow, "Address book only".into(), "every contact in the book may be paid".into());
@@ -582,21 +567,6 @@ pub fn trusted(label: &str) -> bool {
     TRUSTED_LABELS.contains(&label)
 }
 
-/// File names the run tray treats as an NFT image instead of an untrusted document.
-pub fn is_image_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".webp"].iter().any(|ext| lower.ends_with(ext))
-}
-
-/// PNG, JPEG, GIF or WebP by their first bytes (the engine decodes and checks the image again).
-pub fn is_image_bytes(b: &[u8]) -> bool {
-    b.starts_with(b"\x89PNG\r\n\x1a\n")
-        || b.starts_with(&[0xff, 0xd8, 0xff])
-        || b.starts_with(b"GIF87a")
-        || b.starts_with(b"GIF89a")
-        || (b.len() >= 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP")
-}
-
 /// Standard base64 (RFC 4648, padded), for documents that are not UTF-8.
 pub fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -634,14 +604,11 @@ mod tests {
     #[test]
     fn rule_lines_follow_the_signer_descriptions() {
         let k = |d: &str| rule_line(d);
-        assert_eq!(k("BLOCK a send when amount > 0.1 ETH"), (RuleKind::Cap, "Per payment".into(), "max 0.1 ETH for any single send".into()));
-        assert_eq!(k("BLOCK a send when USDC amount > 5 USDC").1, "Per payment");
-        assert_eq!(k("BLOCK a send when total sent in 24h incl. this send > 0.25 ETH").2, "max 0.25 ETH in total over any 24 hours");
-        assert_eq!(k("BLOCK a send when USDC spent in 24h incl. this one > 10 USDC").2, "max 10 USDC in total over any 24 hours");
+        assert_eq!(k("BLOCK a send when amount > 10 STRK"), (RuleKind::Cap, "Per payment".into(), "max 10 STRK for any single send".into()));
+        assert_eq!(k("BLOCK a send when total sent in 24h incl. this send > 25 STRK").2, "max 25 STRK in total over any 24 hours");
         assert_eq!(k("BLOCK a send when recipient not in contacts").0, RuleKind::Allow);
         assert_eq!(k("BLOCK a send when recipient = 0xabc"), (RuleKind::Block, "Blocked".into(), "0xabc".into()));
-        assert_eq!(k("BLOCK a send when NFT mints in 24h incl. this one > 3").1, "NFT mints");
-        assert_eq!(k("BLOCK a send when recipient = 0xabc AND amount > 0.1 ETH").0, RuleKind::Custom);
+        assert_eq!(k("BLOCK a send when recipient = 0xabc AND amount > 10 STRK").0, RuleKind::Custom);
         assert_eq!(k("BLOCK a send when something new").2, "blocks a send when something new");
     }
 
@@ -701,21 +668,20 @@ mod tests {
     #[test]
     fn chain_from_status() {
         assert_eq!(Chain::from_status(&json!({"role": "user"})), Chain::default());
-        assert_eq!(Chain::default().testnet(), "Sepolia testnet");
+        assert_eq!(Chain::default().testnet(), "Starknet Sepolia testnet");
         let st = json!({"chain": {
-            "key": "starknet-sepolia", "family": "starknet", "name": "Starknet Sepolia", "short_name": "Starknet Sepolia",
+            "key": "starknet-sepolia", "name": "Starknet Sepolia", "short_name": "Starknet Sepolia",
             "network_id": "SN_SEPOLIA", "native": "STRK", "contract": "IcebergAccount", "owner_wallet": "Argent X or Braavos", "address_chars": 66,
-            "capabilities": ["send_native", "session_keys"], "phone": false, "pc_accounts": false,
+            "capabilities": ["pause", "send", "send_token"],
             "login_rpc": {"host": null, "presets": [{"id": "lava", "label": "Lava"}, {"id": 3, "label": "bad"}]}}});
         let c = Chain::from_status(&st);
         assert_eq!((c.native.as_str(), c.owner_wallet.as_str(), c.address_chars), ("STRK", "Argent X or Braavos", 66));
-        assert_eq!((c.phone, c.pc_accounts, c.private), (false, false, false));
         assert_eq!(c.testnet(), "Starknet Sepolia testnet");
-        assert_eq!((c.network.as_str(), c.family.as_str(), c.contract.as_str()), ("SN_SEPOLIA", "starknet", "IcebergAccount"));
+        assert_eq!((c.network.as_str(), c.contract.as_str()), ("SN_SEPOLIA", "IcebergAccount"));
         assert_eq!(c.login_rpc, Some(LoginRpc { host: None, presets: vec![("lava".into(), "Lava".into())] }));
-        // A field the engine leaves out keeps the Ethereum default.
-        let part = Chain::from_status(&json!({"chain": {"native": "STRK"}}));
-        assert_eq!((part.native.as_str(), part.address_chars, part.phone, part.private), ("STRK", 42, true, true));
+        // A field the engine leaves out keeps the Starknet default.
+        let part = Chain::from_status(&json!({"chain": {"name": "Other"}}));
+        assert_eq!((part.name.as_str(), part.native.as_str(), part.address_chars), ("Other", "STRK", 66));
     }
 
     #[test]

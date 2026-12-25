@@ -63,11 +63,11 @@ fn rail<'a>(p: Pal, steps: Vec<Step>, spin: char, glow: f32) -> El<'a> {
     row(items).spacing(8).align_y(Alignment::Center).wrap().into()
 }
 
-/// Stage event the engine sends once the PolicyWallet was read through the RPC (before the pipeline's first stage).
+/// Stage event the engine sends once the wallet was read through the RPC (before the pipeline's first stage).
 const WALLET_EVENT: &str = "wallet";
 
 fn wallet_line<'a>(p: Pal, t: f64) -> El<'a> {
-    text(format!("PolicyWallet read through the RPC in {} (before the stages above)", model::secs(Some(t)))).size(SIZE_XS).color(p.faint).into()
+    text(format!("Wallet read through the RPC in {} (before the stages above)", model::secs(Some(t)))).size(SIZE_XS).color(p.faint).into()
 }
 
 fn spin(app: &App, live: &Live) -> char {
@@ -83,8 +83,8 @@ pub fn live<'a>(app: &'a App, live: &'a Live) -> El<'a> {
     let last_t = live.events.last().map(|e| e.1).unwrap_or(0.0);
     let mut active_found = false;
     let wallet = live.events.iter().find(|(n, _)| n == WALLET_EVENT).map(|e| e.1);
-    // Logged in to a PolicyWallet, the run first reads it through the RPC (`wallet` event when done).
-    let mut active_desc = if app.pay.on() && wallet.is_none() { "Reading your PolicyWallet through the RPC" } else { "Starting the pipeline" };
+    // Logged in to a wallet, the run first reads it through the RPC (`wallet` event when done).
+    let mut active_desc = if app.pay.on() && wallet.is_none() { "Reading your wallet through the RPC" } else { "Starting the pipeline" };
     let steps: Vec<Step> = model::visible_stages(policy_branch)
         .into_iter()
         .map(|i| {
@@ -192,7 +192,7 @@ pub fn view<'a>(app: &'a App, which: Which, l: &'a Loaded, reveal: f32) -> El<'a
     }
     if let Some(t) = wallet_t.filter(|_| app.debug) {
         // Before the first stage, not part of it: shown so a slow RPC is not mistaken for a slow stage.
-        meta = meta.push(stat(p, "policywallet read", model::secs(Some(t))));
+        meta = meta.push(stat(p, "wallet read", model::secs(Some(t))));
     }
     let meta = meta.wrap().vertical_spacing(6);
 
@@ -353,7 +353,8 @@ fn overview<'a>(app: &'a App, l: &'a Loaded, which: Which) -> El<'a> {
                     row![
                         key("send"),
                         text(model::safe(s(snd, &["amount"]).unwrap_or("?"))).size(SIZE_L).font(UI_SEMIBOLD).color(p.ok),
-                        text(if app.debug { format!("{} wei", s(snd, &["wei"]).unwrap_or("?")) } else { String::new() }).size(SIZE_XS).color(p.faint),
+                        // The record's "wei" key holds base units, which are fri on Starknet (the name is historical).
+                        text(if app.debug { format!("{} fri", s(snd, &["wei"]).unwrap_or("?")) } else { String::new() }).size(SIZE_XS).color(p.faint),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -372,7 +373,7 @@ fn overview<'a>(app: &'a App, l: &'a Loaded, which: Which) -> El<'a> {
         out = out.push(section(p, if sends.len() == 1 { "Transfer" } else { "Transfers" }, None, cards));
     }
 
-    // A PolicyWallet payment: what it sent out and to whom, and each request it made, as its approval card showed them
+    // A wallet payment: what it sent out and to whom, and each request it made, as its approval card showed them
     // (saved with the outcome by the engine: payments._save, disclosure.requests). Older records have neither.
     let told = arr(rec, &["policy_wallet", "disclosure"]);
     let made = arr(rec, &["policy_wallet", "requests"]);

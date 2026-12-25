@@ -9,8 +9,8 @@ pub const GUIDE: [&str; 5] = [
     "4. Click \"choose file…\" here and pick that download. It is copied into this app's data folder; keep it private.",
     "5. Click connect and allow read-only access in the browser. Searches and your token go to Google.",
 ];
-/// Who sees what, shown in the tray: connected, and before connecting. Gmail requests go directly, not over Tor.
-pub const EGRESS_LIVE: &str = "Google sees: your sign-in token, each search a request makes and which emails it opens, with this computer's IP (not over Tor).";
+/// Who sees what, shown in the tray: connected, and before connecting. Gmail requests go directly from this computer.
+pub const EGRESS_LIVE: &str = "Google sees: your sign-in token, each search a request makes and which emails it opens, with this computer's IP.";
 pub const EGRESS_CONNECT: &str = "Connecting sends Google your sign-in; afterwards each search a request makes and which emails it opens, with this computer's IP.";
 
 // Gmail on Home: a composer switch ("gmail", lit when the planner's Gmail tools have a mailbox) that opens

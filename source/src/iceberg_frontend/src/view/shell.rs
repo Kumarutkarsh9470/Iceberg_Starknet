@@ -25,7 +25,6 @@ fn page_icon(pg: Page) -> Icon {
         Page::Rules => Icon::Rules,
         Page::Wallet => Icon::Wallet,
         Page::Admin => Icon::Shield,
-        Page::Private => Icon::Link,
         Page::Log => Icon::Panel,
     }
 }
@@ -108,7 +107,6 @@ fn page_labels(app: &App) -> Vec<(Page, &'static str)> {
                 Page::Rules => "Rules",
                 Page::Wallet => if admin { "Address book" } else { "Wallet" },
                 Page::Admin => "Admin",
-                Page::Private => "Private",
                 Page::Log => "Engine",
                 Page::Query => return None,
             };
@@ -186,11 +184,10 @@ pub fn sidebar(app: &App) -> El<'_> {
             Page::Rules => ("Rules", app.rules.as_ref().map(|r| model::arr(r, &["rules"]).len()), app.proposal.is_some().then(|| dot(p.warn))),
             Page::Wallet => (if admin { "Address book" } else { "Wallet" }, None, None),
             Page::Admin => ("Admin", None, app.admin.action.is_some().then(|| dot(p.accent))),
-            Page::Private => ("Private", None, None),
             Page::Log => ("Engine", None, matches!(app.conn, crate::app::Conn::Failed(_) | crate::app::Conn::Exited(_)).then(|| dot(p.danger))),
             Page::Query => continue,
         };
-        if !more && matches!(pg, Page::Admin | Page::Private | Page::Log) && !(admin && pg == Page::Admin) {
+        if !more && matches!(pg, Page::Admin | Page::Log) && !(admin && pg == Page::Admin) {
             more = true;
             col = col.push(container(text("More").size(12).color(p.faint)).padding(Padding { top: 16.0, bottom: 6.0, left: 10.0, right: 0.0 }));
         }
@@ -224,11 +221,7 @@ pub fn top_bar(app: &App) -> El<'_> {
             right = right.push(ghost("session login".into(), app.ready().then_some(Message::Nav(Page::Login)), false));
         }
         right = right.push(ghost("log out".into(), (app.ready() && !app.auth.busy).then_some(Message::Auth(crate::auth::Msg::Logout)), false));
-    } else if let Some((_, label)) = app.auth.account() {
-        right = right.push(crate::view::health_chip(app, model::safe(label)));
-        right = right.push(ghost("switch account".into(), (app.ready() && !app.auth.busy).then_some(Message::Auth(crate::auth::Msg::AccountLogout)), false));
-    }
-    if app.auth.who().is_none() && app.auth.account().is_none() {
+    } else {
         right = right.push(crate::view::health(app));
     }
     right = right.push(crate::view::auth_ui::theme_button(p));

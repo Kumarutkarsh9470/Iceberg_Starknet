@@ -2,10 +2,6 @@
 /// Width of the label column in the admin forms, and of the name column in contact lists.
 pub const LABEL_W: f32 = 120.0;
 pub const NAME_W: f32 = 130.0;
-/// Characters of a pv1 private address shown in the list (it is 131 long).
-pub const PV1_SHOWN: usize = 24;
-/// Subscriptions listed in the on-chain details (the engine reads at most MAX_MANDATES_READ, newest first).
-pub const MANDATES_SHOWN: usize = 20;
 /// Page width (Figma W8 cards): Wallets | Network on top, then the selected wallet in two columns.
 pub const PAGE_MAX_W: f32 = 1180.0;
 pub const GRID_GAP: f32 = 14.0;
@@ -20,9 +16,10 @@ pub const CARD_TITLE: f32 = 14.0;
 pub const BANNER_FILL_A: f32 = 0.08;
 pub const BANNER_EDGE_A: f32 = 0.3;
 
-// Admin: the PolicyWallets the agent can pay from (one active), and for the selected one its signer
+// Admin: the IcebergAccounts the agent can pay from (one active), and for the selected one its signer
 // policy (this computer) next to its on-chain state (read through the RPC). Every on-chain button opens
-// the browser for MetaMask; the pending action shows as a banner at the top until it is final.
+// this computer's browser for the owner's Starknet wallet; the pending action shows as a banner at the top until it
+// is final.
 
 use iced::widget::{column, container, pick_list, row, space, text, text_input};
 use iced::{Alignment, Length, Padding};
@@ -34,7 +31,7 @@ use crate::app::{App, Message};
 use crate::model;
 use crate::theme::{self, MONO, Pal, SIZE_L, SIZE_M, SIZE_S, SIZE_XS, UI_SEMIBOLD};
 use crate::view::{centered_w, intro};
-use crate::widget::{El, action, address, chip, copy_button, empty, ic, icon, overline, pane, pill, sized, stat};
+use crate::widget::{El, action, address, chip, copy_button, empty, ic, icon, overline, pane, pill, sized};
 
 fn m(msg: Msg) -> Message {
     Message::Admin(msg)
@@ -71,11 +68,7 @@ fn body<'a>(app: &'a App, list: &'a Value) -> El<'a> {
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let mut col = column![head].spacing(GRID_GAP);
-    // MetaMask on the phone or in this browser, and the PC account's password: only where both exist.
-    if app.auth.chain().phone {
-        col = col.push(phone_channel(app));
-    }
+    let col = column![head].spacing(GRID_GAP);
     // Top: the wallet list and the network side by side (both page-wide settings). Below, at full width: the
     // selected wallet. A side column here left a long empty strip next to the wallet's cards.
     let current = app.admin.current();
@@ -90,62 +83,6 @@ fn body<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         None => text("Select a wallet on the left.").size(SIZE_S).color(p.faint).into(),
     };
     col.push(top).push(main).into()
-}
-
-fn phone_channel<'a>(app: &'a App) -> El<'a> {
-    let p = app.ink();
-    let by_phone = app.auth.admin_by_phone();
-    let offline = by_phone && app.auth.phone_offline();
-    let busy = app.auth.busy || !app.ready();
-    let mut col = column![].spacing(10);
-    let mut bar = row![
-        overline(p, "MetaMask signer"),
-        chip(p, if offline { "phone page closed: logging out unless it reopens" } else if by_phone { "phone" } else { "browser" },
-             if offline { p.warn } else if by_phone { p.ok } else { p.muted }),
-        space::horizontal(),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-    if by_phone {
-        if app.auth.phone_qr.is_some() {
-            bar = bar.push(action("new phone QR", (!busy).then_some(Message::Auth(crate::auth::Msg::PhoneConnect)), theme::ghost(p)));
-        }
-        bar = bar.push(action("use this computer instead", (!busy).then_some(Message::Auth(crate::auth::Msg::PhoneDisconnect)), theme::secondary(p)));
-    } else {
-        bar = bar.push(action("use phone for MetaMask", (!busy).then_some(Message::Auth(crate::auth::Msg::PhoneConnect)), theme::secondary(p)));
-    }
-    col = col.push(bar);
-    if let Some(qr) = &app.auth.phone_qr {
-        col = col.push(crate::phone::qr_box(qr));
-        col = col.push(note(p, "Open in MetaMask's browser on your phone (same Wi-Fi). Closing it logs you out."));
-    }
-    if app.auth.can_change_password() {
-        col = col.push(password_change(app, busy));
-    }
-    container(col).padding(Padding::from([10, 14])).width(Length::Fill).style(move |_| theme::card(p)).into()
-}
-
-/// New PC account password, typed twice. Shown only while the engine allows it (the login was signed in MetaMask on
-/// the phone and that page is open); the engine checks the same thing again.
-fn password_change<'a>(app: &'a App, busy: bool) -> El<'a> {
-    let p = app.ink();
-    let (new, again) = app.auth.new_pass();
-    let pass = |placeholder: &str, v: &str, f: fn(String) -> crate::auth::Msg| {
-        text_input(placeholder, v).on_input(move |x| Message::Auth(f(x))).secure(true).size(SIZE_M)
-            .padding(theme::INPUT_PAD).width(Length::FillPortion(1)).style(theme::input(p))
-    };
-    let go = (!busy && !new.is_empty() && !again.is_empty()).then_some(Message::Auth(crate::auth::Msg::ChangePassword));
-    column![
-        overline(p, "Account password"),
-        row![
-            pass("new password", new, crate::auth::Msg::NewPass),
-            pass("repeat it", again, crate::auth::Msg::NewPassAgain).on_submit_maybe(go.clone()),
-            action("change password", go, theme::secondary(p)),
-        ].spacing(10).align_y(Alignment::Center),
-        note(p, "Old password not needed (phone MetaMask login)."),
-    ]
-    .spacing(8)
-    .into()
 }
 
 // ---------------------------------------------------------------- pieces
@@ -178,8 +115,8 @@ fn tile<'a>(p: Pal, i: Icon, c: iced::Color) -> El<'a> {
         .into()
 }
 
-/// Icon for each card, from the embedded Noir set (the W8 globe, layers, snowflake and eye-off icons are not in
-/// it, so Network, Contract, Freeze and Private payments use the closest ones).
+/// Icon for each card, from the embedded Noir set (the W8 globe, layers and snowflake icons are not in it, so Network,
+/// Contract and Freeze use the closest ones).
 fn card_icon(title: &str) -> Icon {
     match title {
         "Wallets" => Icon::Wallet,
@@ -188,9 +125,7 @@ fn card_icon(title: &str) -> Icon {
         "Contract" => Icon::Rules,
         "Session key and limits" => Icon::Key,
         "Freeze" => Icon::Ban,
-        "Funds" | "Balances & withdraw" | "Aave lending" => Icon::Coins,
-        "Private payments" => Icon::Lock,
-        "NFT collection" => Icon::Sparkles,
+        "Funds" | "Balances & withdraw" => Icon::Coins,
         _ => Icon::Shield,
     }
 }
@@ -257,33 +192,23 @@ fn local_msg(app: &App, msg: Msg, extra: bool) -> Option<Message> {
     (extra && !app.admin.busy && app.ready()).then(|| m(msg))
 }
 
-// ---------------------------------------------------------------- pending MetaMask action
+// ---------------------------------------------------------------- pending owner action
 
 fn pending<'a>(app: &'a App, act: &'a Value) -> El<'a> {
     let p = app.ink();
     let state = model::s(act, &["state"]).unwrap_or("waiting");
     let title = model::s(act, &["title"]).unwrap_or("owner action");
-    // Signed by the owner's wallet app on the admin's phone (the admin logged in from it), or in this computer's browser.
-    let phone = model::s(act, &["via"]) == Some("phone");
+    // Signed by the owner's wallet app in this computer's browser.
     let wallet = app.auth.chain().owner_wallet;
-    let line = match (state, phone) {
-        ("waiting", true) if app.auth.phone_offline() => "Phone page closed. Reopen it or this is discarded.".to_owned(),
-        ("waiting", true) => format!("Waiting for the phone: open the Iceberg page in {wallet}."),
-        ("opened", true) => format!("On the phone: check and confirm in {wallet}."),
-        ("waiting", false) => format!("Opened in your browser: check and confirm in {wallet}."),
-        ("opened", false) => format!("The page is open; waiting for {wallet}."),
-        ("sent", _) => "Sent. Waiting to be mined.".to_owned(),
-        (other, _) => other.to_owned(),
-    };
-    // On the phone and not sent yet: the same button moves it to MetaMask on this computer instead.
-    let open = match (phone, state) {
-        (true, "sent") => None,
-        (true, _) => Some("sign on this computer instead"),
-        (false, _) => Some("open again"),
+    let line = match state {
+        "waiting" => format!("Opened in your browser: check and confirm in {wallet}."),
+        "opened" => format!("The page is open; waiting for {wallet}."),
+        "sent" => "Sent. Waiting to be accepted on-chain.".to_owned(),
+        other => other.to_owned(),
     };
     let mut col = column![
         row![
-            tile(p, if phone { Icon::Phone } else { Icon::Link }, p.accent),
+            tile(p, Icon::Link, p.accent),
             column![
                 text(format!("Owner action · {}", title.to_lowercase())).size(SIZE_M).font(UI_SEMIBOLD).color(p.text),
                 text(line).size(SIZE_S).color(p.muted),
@@ -291,7 +216,7 @@ fn pending<'a>(app: &'a App, act: &'a Value) -> El<'a> {
             .spacing(2)
             .width(Length::Fill),
             pill(state, p.accent),
-            open.map(|label| action(label, Some(m(Msg::OpenAction)), theme::secondary(p))),
+            action("open again", Some(m(Msg::OpenAction)), theme::secondary(p)),
             action(if state == "sent" { "stop watching" } else { "cancel" }, Some(m(Msg::CancelAction)), theme::ghost(p)),
         ]
         .spacing(10)
@@ -326,7 +251,7 @@ fn origin_note(origin: &str, reset_to: &str, env_host: &str) -> String {
     const ENV_HOW: &str = "remove POLICY_WALLET_RPC_URL (Windows: reg delete HKCU\\Environment /v POLICY_WALLET_RPC_URL /f), then start the app from a newly opened terminal: one opened earlier, and editors such as VS Code, keep the old value";
     const SHARED: &str = "the older shared RPC file (signer_data/policy_wallet/rpc.json, which every account on this computer falls back to)";
     match (origin, reset_to) {
-        ("own", "default") => "Reset goes back to the default public provider.".into(),
+        ("own", "none") => "Reset leaves no RPC chosen: nothing is read until one is.".into(),
         ("own", "env") => format!("Reset goes back to POLICY_WALLET_RPC_URL ({env_host})."),
         ("own", _) => format!("Reset goes back to {SHARED}."),
         ("shared", _) => format!("It comes from {SHARED}."),
@@ -336,7 +261,7 @@ fn origin_note(origin: &str, reset_to: &str, env_host: &str) -> String {
 }
 
 /// The RPC this account's wallets are read and paid through (each account has its own choice). Only its host is ever shown: the path and query often
-/// carry an API key. A new choice is tested by the engine (it must answer as Sepolia or anvil) before it is saved.
+/// carry an API key. A new choice is tested by the engine (it must answer as this chain) before it is saved.
 fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
     let p = app.ink();
     let rpc = list.get("rpc").cloned().unwrap_or(Value::Null);
@@ -349,9 +274,8 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         "own" => ("chosen here", p.ok),
         "shared" => ("older shared file", p.muted),
         "env" => ("from POLICY_WALLET_RPC_URL", p.muted),
-        // Starknet has no default provider: nothing is read until one is chosen.
-        "none" => ("not chosen yet", p.warn),
-        _ => ("default: public provider", p.muted),
+        // There is no default provider: nothing is read until one is chosen.
+        _ => ("not chosen yet", p.warn),
     };
     // Presets as a dropdown (label -> id); picking the current one does nothing.
     let presets: Vec<(String, String)> = model::arr(&rpc, &["presets"])
@@ -386,84 +310,22 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         buttons,
     ]
     .spacing(10);
-    // Wallets are read and paid through the RPC chosen here. The default is a public provider; like any remote RPC it
-    // sees every wallet address and the IP. An RPC Handler run separately on this computer keeps the reads local.
+    // Wallets are read and paid through the RPC chosen here. Like any remote RPC it sees every wallet address and the
+    // IP; a node on this computer (a loopback URL) keeps the reads local.
     if rpc.get("external").and_then(Value::as_bool) == Some(true) {
         let env_host = model::s(&rpc, &["env_host"]).unwrap_or("?");
         let how = origin_note(origin, model::s(&rpc, &["reset_to"]).unwrap_or("default"), env_host);
-        // The RPC Handler (a local Ethereum light client) exists for Ethereum only.
-        let local = if app.auth.chain().family == "ethereum" { " To keep reads on this computer, run an RPC Handler on 127.0.0.1:8000 and choose its preset." } else { "" };
         col = col.push(warn_line(p, format!(
-            "A remote RPC: its operator sees your addresses, balances and IP.{local} {how}"
+            "A remote RPC: its operator sees your addresses, balances and IP. To keep reads on this computer, run a Starknet node here and enter its 127.0.0.1 URL. {how}"
         ).trim_end().to_owned()));
         col = col.push(note(p, "API keys in URLs stay on this computer; only the host is shown."));
-    }
-    if let Some(crawler) = rpc.get("crawler") {
-        let reachable = crawler.get("reachable").and_then(Value::as_bool) == Some(true);
-        if !reachable {
-            let why = crawler.get("note").and_then(Value::as_str).map(|n| format!(" {n}")).unwrap_or_default();
-            col = col.push(warn_line(p, format!("Local RPC Handler not answering: reads and payments fail.{why} Refresh to retry.")));
-        } else {
-            let serving = crawler.get("serving_local").and_then(Value::as_bool) == Some(true);
-            let verified = crawler.get("verified").and_then(Value::as_bool) == Some(true);
-            let fallback = crawler.get("fallback_provider").and_then(Value::as_str);
-            let stable = crawler.get("stable_peers").and_then(Value::as_u64);
-            let peers = match (stable, crawler.get("peers").and_then(Value::as_u64)) {
-                (Some(stable), Some(total)) => format!("{stable} stable / {total} connected"),
-                _ => "Peer status unavailable".to_owned(),
-            };
-            let state = match (serving, verified, crawler.get("block").and_then(Value::as_u64)) {
-                (true, true, Some(block)) => format!("Serving verified block {block}"),
-                (true, false, Some(block)) => format!("Serving provisional block {block}"),
-                _ => "Waiting for local state".to_owned(),
-            };
-            col = col.push(row![
-                chip(p, state, if serving && verified { p.ok } else { p.warn }),
-                chip(p, peers, if stable.unwrap_or(0) > 0 { p.ok } else { p.warn }),
-                match fallback {
-                    Some(host) => chip(p, format!("Other requests go to {host}"), p.accent),
-                    None => chip(p, "No fallback provider", p.muted),
-                },
-            ].spacing(8).wrap());
-            if let Some(egress) = crawler.get("egress") {
-                // Requests to the provider that should have used Tor but showed it this computer's IP.
-                let direct = egress.get("direct_provider_requests").and_then(Value::as_u64).unwrap_or(0);
-                col = match egress.get("mode").and_then(Value::as_str) {
-                    Some("direct") => col.push(warn_line(p, format!(
-                        "Tor unavailable: providers see your IP ({direct} direct requests)."
-                    ))),
-                    Some("blocked") => col.push(warn_line(p, "Tor unavailable. Outside requests fail until it returns.".to_owned())),
-                    Some("starting") => col.push(row![chip(p, "Waiting for Tor", p.warn)]),
-                    Some("tor") if direct > 0 => col.push(warn_line(p, format!(
-                        "Back on Tor ({direct} requests went direct)."
-                    ))),
-                    Some("tor") => col.push(row![chip(p, "Outside requests use Tor", p.ok)]),
-                    Some("off") => col.push(row![chip(p, "Tor is off", p.muted)]),
-                    _ => col,
-                };
-            }
-            if let Some(broadcast) = crawler.get("broadcast").filter(|value| value.is_object()) {
-                let ready = broadcast.get("ready").and_then(Value::as_u64).unwrap_or(0);
-                let direct = broadcast.get("direct_broadcasts").and_then(Value::as_u64).unwrap_or(0);
-                col = if direct > 0 {
-                    col.push(warn_line(p, format!(
-                        "{direct} payments went to peers directly, showing your IP address, because no Tor broadcast session was ready."
-                    )))
-                } else if ready > 0 {
-                    col.push(row![chip(p, format!("Payments go to peers over Tor ({ready} sessions ready)"), p.ok)])
-                } else {
-                    col.push(warn_line(p, "No Tor broadcast session ready yet: a payment now would go to peers directly.".to_owned()))
-                };
-            }
-            col = col.push(note(p, "Reads come from verified local state; peers never get your addresses. The provider above only answers what peers cannot (it sees your IP unless over Tor). Peers see your IP, except for payments sent over Tor."));
-        }
     }
     section(p, "Network", Some(chip(p, why, c)), col)
 }
 
 // ---------------------------------------------------------------- wallet list
 
-/// A wallet's network by its chain id (a number on Ethereum, a string on Starknet), as admin.list "chains" names it.
+/// A wallet's network by its chain id ("SN_SEPOLIA"), as admin.list "chains" names it.
 fn chain_name(list: &Value, id: Option<&Value>) -> String {
     let Some(id) = id.filter(|i| !i.is_null()) else { return "—".into() };
     model::arr(list, &["chains"]).iter().find(|c| c.get("id") == Some(id)).and_then(|c| model::s(c, &["label"])).map(str::to_owned).unwrap_or_else(|| model::show(id))
@@ -507,9 +369,6 @@ fn wallets<'a>(app: &'a App, list: &'a Value) -> El<'a> {
     } else {
         col = col.push(rows);
     }
-    if let Some(l) = list.get("legacy").filter(|l| l.is_object()) {
-        col = col.push(legacy(app, l));
-    }
     if a.creating {
         col = col.push(create_form(app));
     }
@@ -523,24 +382,6 @@ fn wallets<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         .spacing(6)
         .align_y(Alignment::Center);
     section(p, "Wallets", Some(aside.into()), col)
-}
-
-fn legacy<'a>(app: &'a App, l: &'a Value) -> El<'a> {
-    let p = app.ink();
-    let who = model::s(l, &["wallet"]).or_else(|| model::s(l, &["session_address"])).map(short).unwrap_or_default();
-    container(
-        column![
-            text(format!("A CLI wallet exists ({who}). Import it to manage it here."))
-                .size(SIZE_S)
-                .color(p.muted),
-            row![input(app, "name, e.g. Imported", Input::AdoptLabel, Length::Fill), action("import", local_msg(app, Msg::Adopt, true), theme::secondary(p))].spacing(8).align_y(Alignment::Center),
-        ]
-        .spacing(10),
-    )
-    .padding(Padding::from([10, 12]))
-    .width(Length::Fill)
-    .style(move |_| theme::well(p))
-    .into()
 }
 
 fn create_form<'a>(app: &'a App) -> El<'a> {
@@ -615,7 +456,7 @@ fn detail<'a>(app: &'a App, list: &'a Value, st: &'a Value) -> El<'a> {
         col = col.push(warn_line(
             p,
             format!("The RPC ({}) is on chain {}, but this wallet is set up for {}. {}", model::s(st, &["rpc_host"]).unwrap_or("?"), c.get("chain_id").map(model::show).unwrap_or_default(), chain_name(list, chain_id),
-                if app.auth.chain().family == "ethereum" { "Point POLICY_WALLET_RPC_URL at the right network." } else { "Choose an RPC on that network in Network." }),
+                "Choose an RPC on that network in Network."),
         ));
     }
     if model::s(st, &["profile", "wallet"]).is_none() || app.admin.setup_open {
@@ -641,209 +482,8 @@ fn detail<'a>(app: &'a App, list: &'a Value, st: &'a Value) -> El<'a> {
     if let Some(d) = app.admin.details_shown() {
         col = col.push(onchain(app, d));
     }
-    if app.admin.has("private") {
-        col = col.push(private(app, st, chain));
-    }
-    col = col.push(session_book(app, st)).push(tokens(app, st, chain)).push(lending(app, st));
-    if app.admin.has("nft") {
-        col = col.push(nft_collection(app, st));
-    }
+    col = col.push(session_book(app, st)).push(tokens(app, st, chain));
     col.into()
-}
-
-/// Per-transaction and daily boxes for one Aave token, in the setup form (`setup`) or the Lending section.
-fn lend_boxes<'a>(app: &'a App, setup: bool, sym: &str, map: &std::collections::BTreeMap<String, (String, String)>) -> El<'a> {
-    let p = app.ink();
-    let (per, day) = map.get(sym).cloned().unwrap_or_default();
-    let (s1, s2) = (sym.to_owned(), sym.to_owned());
-    row![
-        boxed(p, "per transaction", text_input("0", &per).on_input(move |v| m(Msg::LendLimit(setup, s1.clone(), false, v))).size(SIZE_M).padding(theme::INPUT_PAD).width(110).style(theme::input(p))),
-        boxed(p, "per day", text_input("0", &day).on_input(move |v| m(Msg::LendLimit(setup, s2.clone(), true, v))).size(SIZE_M).padding(theme::INPUT_PAD).width(110).style(theme::input(p))),
-    ]
-    .spacing(8)
-    .align_y(Alignment::End)
-    .into()
-}
-
-// ---------------------------------------------------------------- Aave lending
-
-/// The wallet's Aave settings (pool on/off, health-factor floor, each Aave token's limits) and its position.
-/// Shown only when this chain's token list has a lending pool. Addresses come from that list, never a field.
-fn lending<'a>(app: &'a App, st: &'a Value) -> El<'a> {
-    let p = app.ink();
-    let Some(l) = crate::admin::lending(app) else { return space().height(0).into() };
-    let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
-    match l.get("lending_support").and_then(Value::as_bool) {
-        Some(false) => {
-            let col = column![
-                warn_line(p, "This contract was deployed before lending, so it cannot use Aave.".into()),
-                note(p, "To lend: deploy a new contract, then move the ETH to it."),
-            ]
-            .spacing(10);
-            return section(p, "Aave lending", Some(chip(p, "not supported", p.warn)), col);
-        }
-        None => {
-            let e = model::s(l, &["error"]).map(model::safe).unwrap_or_else(|| "not read".into());
-            return section(p, "Aave lending", Some(chip(p, "unknown", p.faint)), column![warn_line(p, format!("Lending state not read: {e}"))]);
-        }
-        Some(true) => {}
-    }
-    let enabled = l.get("enabled").and_then(Value::as_bool) == Some(true);
-    let floor = model::s(l, &["min_health_factor"]);
-    let mut col = column![].spacing(10);
-    let pool = model::s(l, &["pool"]).unwrap_or("?");
-    col = col.push(field(
-        p,
-        "pool",
-        row![
-            address(p, pool, SIZE_S),
-            space::horizontal(),
-            if enabled {
-                action("turn lending off", owner_msg(app, Owner::LendingOff, has_wallet), theme::secondary(p))
-            } else {
-                action("turn lending on", owner_msg(app, Owner::LendingOn, has_wallet && floor.is_some()), theme::primary(p))
-            },
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ));
-    col = col.push(field(
-        p,
-        "health floor",
-        row![
-            text(floor.map_or("currently unset".to_owned(), |f| format!("currently {f}"))).size(SIZE_S).color(if floor.is_some() { p.muted } else { p.warn }),
-            input(app, "1.5", Input::LendFloor, 80),
-            space::horizontal(),
-            action("set floor", owner_msg(app, Owner::LendingFloor, has_wallet), theme::secondary(p)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ));
-    let faucet = model::s(l, &["faucet"]).is_some();
-    for t in model::arr(l, &["tokens"]) {
-        let Some(sym) = model::s(t, &["symbol"]) else { continue };
-        let name = model::safe(model::s(t, &["label"]).unwrap_or(sym));
-        let now = if t.get("allowed").and_then(Value::as_bool) == Some(true) {
-            format!("now {} / tx, {} / day", model::s(t, &["per_tx"]).unwrap_or("?"), model::s(t, &["daily"]).unwrap_or("?"))
-        } else {
-            "now off".to_owned()
-        };
-        col = col.push(space().height(4)).push(asset_row(
-            p,
-            &name,
-            row![
-                text(format!("{} in wallet · {now}", model::s(t, &["balance"]).unwrap_or("?"))).size(SIZE_S).color(p.muted),
-            ]
-            .into(),
-        ));
-        col = col.push(field(
-            p,
-            "session may borrow",
-            row![
-                lend_boxes(app, false, sym, &app.admin.lend_limits),
-                space::horizontal(),
-                action("set limits", owner_msg(app, Owner::LendingLimits(sym.to_owned()), has_wallet), theme::secondary(p)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::End),
-        ));
-        if faucet {
-            col = col.push(field(
-                p,
-                "test faucet",
-                row![
-                    input(app, "amount", Input::FaucetAmount, 100),
-                    space::horizontal(),
-                    action(&format!("get test {}", model::safe(sym)), owner_msg(app, Owner::Faucet(sym.to_owned()), has_wallet), theme::secondary(p)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            ));
-        }
-    }
-    if let Some(pos) = l.get("position").filter(|v| v.is_object()) {
-        let usd = |k: &str| model::s(pos, &[k]).map_or("—".to_owned(), |v| format!("${v}"));
-        col = col.push(space().height(4)).push(
-            row![
-                stat(p, "collateral", usd("collateral_usd")),
-                stat(p, "debt", usd("debt_usd")),
-                stat(p, "can borrow", usd("available_borrow_usd")),
-                stat(p, "health factor", model::s(pos, &["health_factor"]).unwrap_or("no debt").to_owned()),
-            ]
-            .spacing(36),
-        );
-    }
-    col = col.push(note(
-        p,
-        "The session key supplies ETH and borrows the tokens above; anything leaving the health factor below the floor reverts. Set the floor before turning lending on.",
-    ));
-    let tag = if enabled { chip(p, "on", p.ok) } else { chip(p, "off", p.faint) };
-    section(p, "Aave lending", Some(tag), col)
-}
-
-/// The IcebergNFT collection this wallet's session key mints into (deployed and signed in MetaMask).
-fn nft_collection<'a>(app: &'a App, st: &'a Value) -> El<'a> {
-    let p = app.ink();
-    let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
-    let current = model::s(st, &["profile", "nft_collection"]);
-    let session = model::s(st, &["profile", "session_address"]).unwrap_or("");
-    let stale = current.is_some()
-        && model::s(st, &["profile", "nft_minter"]).is_some_and(|m| !m.eq_ignore_ascii_case(session));
-    let mut col = column![
-        field(
-            p,
-            "collection",
-            row![
-                match current {
-                    Some(a) => address(p, a, SIZE_S),
-                    None => text("none yet: the agent cannot mint").size(SIZE_S).color(p.muted).into(),
-                },
-                space::horizontal(),
-                action(if current.is_some() { "deploy a new one" } else { "deploy collection" }, owner_msg(app, Owner::NftDeploy, has_wallet), theme::secondary(p)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        ),
-        field(
-            p,
-            "mints per day",
-            row![
-                text(match st.get("profile").and_then(|v| v.get("nft_max_per_day")).and_then(Value::as_u64) {
-                    Some(0) => "currently off".to_owned(),
-                    Some(n) => format!("currently {n}"),
-                    None => "currently unknown".to_owned(),
-                })
-                .size(SIZE_S)
-                .color(p.muted),
-                input(app, "new cap", Input::NftCap, 100),
-                space::horizontal(),
-                action("set cap", owner_msg(app, Owner::NftCap, has_wallet && current.is_some()), theme::secondary(p)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-        ),
-        note(p, "Tokens go to the owner's account. Mints are public and permanent on-chain. Daily cap 0 turns minting off."),
-    ]
-    .spacing(10);
-    if stale {
-        col = col.push(
-            row![
-                text("The minter is an older session key: the agent cannot mint.").size(SIZE_S).color(p.warn),
-                space::horizontal(),
-                action("use current session key", owner_msg(app, Owner::NftMinter, has_wallet), theme::secondary(p)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
-    let tag = if stale {
-        chip(p, "minter outdated", p.warn)
-    } else if current.is_some() {
-        chip(p, "ready", p.ok)
-    } else {
-        chip(p, "off", p.faint)
-    };
-    section(p, "NFT collection", Some(tag), col)
 }
 
 fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
@@ -893,15 +533,15 @@ fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a 
         col = col.push(row![space::horizontal(), small(p, "deploy a new one", local_msg(app, Msg::SetupOpen(true), true))]);
     }
     if !can_deploy {
-        let why = model::s(list, &["deploy_problem"]).unwrap_or("Deploying needs the compiled contract: contracts/artifacts/PolicyWallet.json is missing.");
+        let why = model::s(list, &["deploy_problem"]).unwrap_or("Deploying needs the compiled IcebergAccount (contracts-starknet/artifacts).");
         col = col.push(warn_line(p, model::safe(why)));
     }
     let tag = if wallet.is_some() { pill("recorded", p.ok) } else { pill("not deployed", p.warn) };
     section(p, "Contract", Some(tag), col)
 }
 
-/// Deploy + session key and limits + recipients + funds (+ gas on Ethereum, fee caps on Starknet): one transaction,
-/// one confirmation in the owner's wallet app.
+/// Deploy + session key and limits + recipients + funds + network fee caps: one transaction, one confirmation in the
+/// owner's wallet app.
 fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
     let p = app.ink();
     let net = app.auth.chain();
@@ -958,41 +598,6 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
     if assets.len() > 1 {
         col = col.push(field(p, "", tokens_notice(p, &missing)));
     }
-    let pairs: Vec<(String, String)> = app
-        .admin
-        .current()
-        .map(|st| {
-            model::arr(st, &["setup_pairs"])
-                .iter()
-                .filter_map(|pr| Some((pr.get(0)?.as_str()?.to_owned(), pr.get(1)?.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
-    if !pairs.is_empty() {
-        col = col.push(field(p, "swaps", swap_picks(app, true, app.admin.setup_swaps_on, &app.admin.setup_pairs, pairs.into_iter().map(|(a, b)| (a, b, None)).collect())));
-    }
-    if let Some(lend) = crate::admin::setup_lending(app) {
-        let on = app.admin.setup_lending_on;
-        let default_floor = model::s(lend, &["min_health_factor"]).unwrap_or("1.5");
-        col = col.push(field(
-            p,
-            "Aave lending",
-            row![
-                sized(text(if on { "✓ lending on" } else { "lending off" }).size(SIZE_S), theme::BTN_H_S, theme::BTN_PX_S)
-                    .on_press_maybe(local_msg(app, Msg::SetupLendingOn(!on), true))
-                    .style(theme::tab(p, on)),
-                text("health-factor floor").size(SIZE_S).color(p.muted),
-                input(app, default_floor, Input::LendFloor, 64),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        ));
-        for t in model::arr(lend, &["tokens"]) {
-            let Some(sym) = model::s(t, &["symbol"]) else { continue };
-            let name = model::s(t, &["label"]).unwrap_or(sym);
-            col = col.push(field(p, &format!("borrow {}", model::safe(name)), lend_boxes(app, true, sym, &app.admin.setup_lend)));
-        }
-    }
     col = col.push(field(
         p,
         "session",
@@ -1009,10 +614,7 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
         .spacing(8)
         .align_y(Alignment::Center),
     ));
-    let mut send = row![input(app, &unit, Input::Fund, 90), text(format!("{unit} to the wallet")).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center);
-    if app.admin.has("session_gas") {
-        send = send.push(text("·").size(SIZE_S).color(p.muted)).push(input(app, &unit, Input::Gas, 90)).push(text(format!("{unit} to the session key for gas")).size(SIZE_S).color(p.muted));
-    }
+    let send = row![input(app, &unit, Input::Fund, 90), text(format!("{unit} to the wallet")).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center);
     col = col.push(field(p, "send", send));
     if app.admin.has("fee_caps") {
         col = col.push(field(
@@ -1025,18 +627,6 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
             ]
             .spacing(8)
             .align_y(Alignment::End),
-        ));
-    }
-    if app.admin.selected_has_phone() {
-        col = col.push(field(
-            p,
-            "guardian",
-            row![
-                input(app, "ETH", Input::GuardianGas, 90),
-                text("ETH to the paired phone's guardian key, so it can pay for a freeze").size(SIZE_S).color(p.muted),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
         ));
     }
     let contacts = crate::admin::setup_recipients(app);
@@ -1144,8 +734,8 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         None => col = col.push(asset_row(p, "tokens", text("not read").size(SIZE_S).color(p.faint).into())),
     }
 
-    // One editor; the dropdown picks which asset's boxes are shown. Everything typed (ETH, every token, swaps) is
-    // sent together by one button, as one owner transaction.
+    // One editor; the dropdown picks which asset's boxes are shown. Everything typed (the native asset and every
+    // token) is sent together by one button, as one owner transaction.
     let mut assets = vec![unit.clone()];
     if token_support == Some(true) {
         assets.extend(rows.iter().filter_map(|t| model::s(t, &["symbol"])).map(str::to_owned));
@@ -1203,21 +793,6 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         col = col.push(tokens_notice(p, &missing));
     }
 
-    // Swaps are a session permission too: on/off and which pairs, sent with the limits in the same transaction.
-    if token_support == Some(true)
-        && let Some(info) = info
-    {
-        let sw = info.get("swaps").filter(|s| s.is_object());
-        let pairs: Vec<(String, String, Option<bool>)> = sw
-            .map(|s| model::arr(s, &["pairs"]))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|pr| Some((model::s(pr, &["a"])?.to_owned(), model::s(pr, &["b"])?.to_owned(), pr.get("allowed").and_then(Value::as_bool))))
-            .collect();
-        if sw.is_some() {
-            col = col.push(boxed(p, "swaps", swap_picks(app, false, app.admin.swaps_on, &app.admin.swap_pairs, pairs)));
-        }
-    }
     col = col.push(
         row![
             space::horizontal(),
@@ -1354,29 +929,6 @@ fn tokens_notice<'a>(p: Pal, missing: &[String]) -> El<'a> {
     }
 }
 
-/// Swaps on/off and pair toggles. `pairs` carries the on-chain state when known (session card), None in setup.
-fn swap_picks<'a>(app: &'a App, setup: bool, on: bool, chosen: &std::collections::BTreeSet<(String, String)>, pairs: Vec<(String, String, Option<bool>)>) -> El<'a> {
-    let p = app.ink();
-    let mut chips = row![sized(text(if on { "✓ swaps on" } else { "swaps off" }).size(SIZE_S), theme::BTN_H_S, theme::BTN_PX_S)
-        .on_press_maybe(local_msg(app, Msg::SwapsOn(setup, !on), true))
-        .style(theme::tab(p, on))]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    for (x, y, chain) in pairs {
-        let ticked = chosen.contains(&(x.clone(), y.clone()));
-        let mut label = format!("{}{} ↔ {}", if ticked { "✓ " } else { "" }, model::safe(&x), model::safe(&y));
-        if let Some(now) = chain
-            && now != ticked
-        {
-            label.push_str(if now { " (on now)" } else { " (off now)" });
-        }
-        chips = chips.push(
-            sized(text(label).size(SIZE_S), theme::BTN_H_S, theme::BTN_PX_S).on_press_maybe(local_msg(app, Msg::SwapPick(setup, x, y, !ticked), on)).style(theme::tab(p, ticked)),
-        );
-    }
-    chips.wrap().vertical_spacing(6).into()
-}
-
 fn recipients<'a>(app: &'a App, st: &'a Value) -> El<'a> {
     let p = app.ink();
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
@@ -1457,100 +1009,6 @@ fn session_book<'a>(app: &'a App, st: &'a Value) -> El<'a> {
     section(p, "Session address book", Some(chip(p, count, p.muted)), col)
 }
 
-fn private<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
-    let p = app.ink();
-    let unit = app.auth.chain().native;
-    let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
-    let vault = chain.and_then(|c| model::s(c, &["vault"]));
-    let mut col = column![].spacing(10);
-    let current: El = match vault {
-        Some(v) => {
-            let note = chain.and_then(|c| model::s(c, &["vault_note_eth"])).map(|n| format!("· {n} ETH per note ")).unwrap_or_default();
-            row![address(p, v, SIZE_S), text(format!("{note}· {} per day", eth(chain.and_then(|c| model::s(c, &["vault_daily_eth"])), &unit))).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center).into()
-        }
-        None => text(if chain.is_some() { "off" } else { "—" }).size(SIZE_S).color(p.muted).into(),
-    };
-    col = col.push(field(p, "vault", current));
-    col = col.push(
-        row![
-            input(app, "PrivateVault 0x…", Input::Vault, Length::Fill).font(MONO),
-            input(app, "per day", Input::VaultDaily, 100),
-            action("set vault", owner_msg(app, Owner::Vault, has_wallet), theme::secondary(p)),
-            action("turn off", owner_msg(app, Owner::VaultOff, vault.is_some()), theme::ghost(p)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    );
-    if let Some(shared) = st.get("shared_vault").filter(|v| v.is_object()) {
-        // the wallet still uses another vault (e.g. one with a different note size): say so, with both sizes
-        let shared_addr = model::s(shared, &["address"]).unwrap_or("");
-        if vault.is_none_or(|v| !v.eq_ignore_ascii_case(shared_addr)) {
-            let daily = crate::admin::shared_vault(&app.admin).map(|(_, d)| d).unwrap_or_default();
-            col = col.push(
-                row![
-                    action("connect to the shared vault", owner_msg(app, Owner::SharedVault, has_wallet), theme::primary(p)),
-                    text(format!("{} ETH notes · {daily} ETH a day · one MetaMask confirmation", model::s(shared, &["note_eth"]).unwrap_or("?"))).size(SIZE_XS).color(p.faint),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            );
-        }
-        if vault.is_some_and(|v| !v.eq_ignore_ascii_case(shared_addr)) {
-            let old = chain.and_then(|c| model::s(c, &["vault_note_eth"])).unwrap_or("?");
-            let new = model::s(shared, &["note_eth"]).unwrap_or("?");
-            col = col.push(text(format!("This wallet uses its own vault ({old} ETH notes), not the shared one ({new} ETH). Old notes stay receivable.")).size(SIZE_XS).color(p.warn).wrapping(text::Wrapping::WordOrGlyph));
-        }
-        col = col.push(
-            row![
-                action("use the shared vault", local_msg(app, Msg::SharedVault, true), theme::ghost(p)),
-                text(format!("{} ETH per note · then press “set vault”", model::s(shared, &["note_eth"]).unwrap_or("?"))).size(SIZE_XS).color(p.faint),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
-    }
-    col = col.push(note(p, "Privacy comes from sharing one vault. Each note is one transaction; the daily limit caps them."));
-
-    let contacts = model::arr(st, &["private_contacts"]);
-    let mut list = column![].spacing(6);
-    for c in contacts {
-        let name = model::s(c, &["name"]).unwrap_or("?").to_owned();
-        let pv1 = model::s(c, &["pv1"]).unwrap_or("");
-        let shown = if pv1.len() > PV1_SHOWN { format!("{}…", &pv1[..PV1_SHOWN]) } else { pv1.to_owned() };
-        list = list.push(
-            row![
-                text(model::safe(&name)).size(SIZE_M).font(UI_SEMIBOLD).width(NAME_W),
-                text(shown).size(SIZE_S).font(MONO).color(p.muted).width(Length::Fill),
-                copy_button(p, Message::Copy(pv1.to_owned())),
-                small(p, "forget", local_msg(app, Msg::ForgetPrivate(name), true)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
-    }
-    if contacts.is_empty() {
-        list = list.push(text("no private contacts").size(SIZE_S).color(p.muted));
-    }
-    let a = &app.admin;
-    let can_add = !a.v(Input::PvName).trim().is_empty() && !a.v(Input::Pv1).trim().is_empty();
-    list = list.push(
-        row![
-            input(app, "name", Input::PvName, NAME_W),
-            input(app, "pv1… (not a 0x address)", Input::Pv1, Length::Fill).font(MONO).on_submit_maybe(local_msg(app, Msg::AddPrivate, can_add)),
-            action("add", local_msg(app, Msg::AddPrivate, can_add), theme::secondary(p)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    );
-    list = list.push(note(p, "Paste the receiver's private address (pv1…, from their Private tab)."));
-    col = col.push(space().height(6)).push(overline(p, "private contacts")).push(list);
-    let tag = match vault {
-        Some(_) => chip(p, "on", p.ok),
-        None => chip(p, "off", p.muted),
-    };
-    section(p, "Private payments", Some(tag), col)
-}
-
 fn freeze<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
@@ -1607,26 +1065,20 @@ fn funds<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let head = |label: &str, v: Option<&str>| -> El<'a> {
         row![text(label.to_owned()).size(SIZE_S).color(p.faint), space::horizontal(), text(eth(v, &unit)).size(SIZE_S).font(MONO).color(p.text)].align_y(Alignment::Center).into()
     };
-    let mut col = column![
+    // The account pays its own network fees, within its fee caps.
+    let col = column![
         head("Wallet", chain.and_then(|c| model::s(c, &["balance_eth"]))),
         row![input(app, &unit, Input::Fund, Length::Fill), action("fund wallet", owner_msg(app, Owner::Fund, has_wallet), theme::secondary(p))].spacing(8).align_y(Alignment::Center),
     ]
     .spacing(8);
-    // Ethereum: the session key pays its own gas. An IcebergAccount pays its fees itself, within its fee caps.
-    if app.admin.has("session_gas") {
-        col = col
-            .push(space().height(2))
-            .push(head("Session key gas", chain.and_then(|c| model::s(c, &["session_gas_eth"]))))
-            .push(row![input(app, &unit, Input::Gas, Length::Fill), action("send gas", owner_msg(app, Owner::Gas, true), theme::secondary(p))].spacing(8).align_y(Alignment::Center));
-    }
-    col = col.push(note(p, &format!("Sent from your {} account.", net.owner_wallet)));
+    let col = col.push(note(p, &format!("Sent from your {} account.", net.owner_wallet)));
     section(p, "Funds", Some(text(format!("from {}", net.owner_wallet)).size(SIZE_S).color(p.faint).into()), col)
 }
 
-// ---------------------------------------------------------------- tokens & swaps
+// ---------------------------------------------------------------- tokens
 
-/// Token balances and session token limits, swaps on/off and allowed pairs, owner token transfers and ETH
-/// withdrawal. Token addresses, the router and the pool fee come from the engine's token list, never from a field.
+/// Token balances, owner token transfers and withdrawal of the native asset. Token addresses come from the engine's
+/// token list, never from a field.
 fn tokens<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
@@ -1654,7 +1106,7 @@ fn tokens<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     match info.get("token_support").and_then(Value::as_bool) {
         Some(false) => {
             let col = column![
-                warn_line(p, "This contract predates tokens and swaps.".into()),
+                warn_line(p, "This contract predates token support.".into()),
                 note(p, &format!("Deploy a new contract and move the {unit} to use tokens.")),
                 withdraw,
             ]
@@ -1880,64 +1332,6 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
         if (queued.len() as u64) < count {
             col = col.push(note(p, &format!("showing the newest {} of {count} queued changes", queued.len())));
         }
-    }
-
-    // private vault (PolicyWallet)
-    if let Some(vault) = v.get("vault") {
-        col = col.push(space().height(4)).push(overline(p, "private vault"));
-        match vault.as_object().map(|_| vault) {
-            None => col = col.push(line(p, "off".into())),
-            Some(x) => {
-                col = col.push(field(p, "vault", mono_copy(p, model::s(x, &["address"]).unwrap_or("?"))));
-                col = col.push(field(
-                    p,
-                    "per day",
-                    line(p, format!("{} · {} spent today · {} left", eth(model::s(x, &["daily_eth"]), &unit), eth(model::s(x, &["spent_today_eth"]), &unit), eth(model::s(x, &["remaining_today_eth"]), &unit))),
-                ));
-            }
-        }
-    }
-
-    // subscriptions (mandates, PolicyWallet)
-    let ms = v.get("mandates").cloned().unwrap_or(Value::Null);
-    let count = u(&ms, "count").unwrap_or(0);
-    if v.get("mandates").is_some() {
-        col = col.push(space().height(4)).push(overline(p, "subscriptions"));
-        col = col.push(line(p, format!("{count} created · {} active", u(&ms, "active").unwrap_or(0))));
-    }
-    let items = model::arr(&ms, &["items"]);
-    for it in items.iter().rev().take(MANDATES_SHOWN) {
-        let state = if it.get("cancelled").and_then(Value::as_bool) == Some(true) {
-            chip(p, "cancelled", p.faint)
-        } else if it.get("finished").and_then(Value::as_bool) == Some(true) {
-            chip(p, "finished", p.muted)
-        } else if it.get("due_now").and_then(Value::as_bool) == Some(true) {
-            chip(p, "due now", p.warn)
-        } else {
-            chip(p, "active", p.ok)
-        };
-        let terms = format!(
-            "{} every {} · {}/{} paid · next {}",
-            eth(model::s(it, &["amount_eth"]), &unit),
-            period(u(it, "period_s").unwrap_or(0)),
-            u(it, "paid").unwrap_or(0),
-            u(it, "total").unwrap_or(0),
-            model::s(it, &["next_due_at"]).unwrap_or("—")
-        );
-        col = col.push(
-            row![
-                text(format!("#{}", u(it, "id").unwrap_or(0))).size(SIZE_S).font(MONO).color(p.muted).width(48),
-                container(address(p, model::s(it, &["to"]).unwrap_or(""), SIZE_S)).width(Length::Fill),
-                line(p, terms),
-                state,
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        );
-    }
-    let shown = items.len().min(MANDATES_SHOWN);
-    if (shown as u64) < count {
-        col = col.push(note(p, &format!("showing the newest {shown} of {count}")));
     }
 
     // allowlist

@@ -6,9 +6,9 @@ pub const SIZE_TITLE_CARD: f32 = 21.0;
 pub const TILE: f32 = 40.0;
 /// Heading of the red confirmation box for a suspected prompt injection.
 const INJECTION_TITLE: &str = "High · prompt-injection warning";
-/// Summary lines kept behind the card's "details" toggle (or debug mode): addresses, chain and nonce, and the mint's
-/// technical lines. What the user decides on stays: the first line (the action), conditions, and warnings.
-const DETAIL_LINES: [&str; 9] = ["From PolicyWallet ", "From IcebergAccount ", "Chain ", "It goes to ", "Image ", "Description: ", "PUBLIC AND PERMANENT", "No ETH or token leaves", "Aave V3 pool "];
+/// Summary lines kept behind the card's "details" toggle (or debug mode): the account and the chain. What the user
+/// decides on stays: the first line (the action), conditions, and warnings.
+const DETAIL_LINES: [&str; 3] = ["From IcebergAccount ", "Account ", "Chain "];
 /// Lines folded into the one faint facts line under the action: the limit left today and the fee.
 const LIMIT_MARK: &str = "limit left today: ";
 const FEE_PREFIX: &str = "Max fee ";
@@ -33,7 +33,7 @@ pub const REQUESTS_AFTER: &str = "Requests this payment made";
 /// Width of the recipient column of those lists.
 pub const EGRESS_WHO_W: f32 = 170.0;
 
-// PolicyWallet approval card on Home, for a payment the engine is holding (src/iceberg_engine/payments.py).
+// The wallet's approval card on Home, for a payment the engine is holding (src/iceberg_engine/payments.py).
 // Login is on the Login page (view/login.rs); wallet state and the freeze button are on the Wallet tab (view/wallet.rs).
 // Normal mode shows what the user decides on: the action in one line, the limit left and the fee in one faint line,
 // one box per warning and per confirmation, and the password. Everything else is behind "details".
@@ -109,17 +109,7 @@ pub fn card(app: &App) -> Option<El<'_>> {
     let debug = app.debug;
     let preview = flow.get("preview").cloned().unwrap_or(Value::Null);
     let title = match model::s(&preview, &["action"]) {
-        Some("policy_wallet_swap") => "Approve swap",
-        Some("policy_wallet_wrap") => "Approve wrap",
-        Some("policy_wallet_unwrap") => "Approve unwrap",
-        Some("policy_wallet_send_token") => "Approve token payment",
-        Some("policy_wallet_mint_nft") => "Approve NFT mint",
-        Some("policy_wallet_supply") => "Approve Aave supply",
-        Some("policy_wallet_withdraw") => "Approve Aave withdrawal",
-        Some("policy_wallet_borrow") => "Approve Aave borrow",
-        Some("policy_wallet_repay") => "Approve Aave repayment",
-        Some("policy_wallet_save_contact") => "Approve new contact",
-        Some("policy_wallet_remove_contact") => "Approve contact removal",
+        Some("starknet_pause") => "Approve on-chain freeze",
         _ => "Approve payment",
     };
     let show_all = debug || app.pay.details;
@@ -138,7 +128,7 @@ pub fn card(app: &App) -> Option<El<'_>> {
         }
     }
     let state = if stage == "sign" { "ready to sign" } else { "awaiting approval" };
-    let mut head = row![
+    let head = row![
         column![
             row![pill(state, p.accent), text(wallet_facts.join(" · ")).size(SIZE_S).color(p.faint)].spacing(10).align_y(Alignment::Center),
             text(title).size(SIZE_TITLE_CARD).font(theme::SANS).color(p.text),
@@ -147,10 +137,6 @@ pub fn card(app: &App) -> Option<El<'_>> {
         .width(Length::Fill),
     ]
     .align_y(Alignment::Start);
-    if model::s(&preview, &["payload", "call", "function"]) == Some("mint") {
-        // the exact image that will be published, decoded from the transaction
-        head = head.push(action("view image", Some(Message::Pay(Msg::NftPreview)), theme::secondary(p)));
-    }
     let toggle = sized(text(if show_all { "hide details" } else { "details" }).size(SIZE_XS), theme::BTN_H_XS, theme::BTN_PX_XS).on_press_maybe((!debug).then(|| m(Msg::Details))).style(theme::ghost(p));
     let mut col = column![head.push(toggle).spacing(8)].spacing(10);
     let mut facts: Vec<String> = Vec::new();
@@ -318,40 +304,21 @@ pub fn card(app: &App) -> Option<El<'_>> {
 
 fn result<'a>(app: &'a App, p: Pal, res: &Value, after: &[Value], requests: &[Value]) -> El<'a> {
     let status = model::s(res, &["status"]);
-    let sent = status == Some("sent");
     let (c, title) = match status {
         // "sent" = mined and successful (the signer read the receipt)
-        Some("sent") => (p.ok, "Sent from the PolicyWallet".to_owned()),
+        Some("sent") => (p.ok, format!("Sent from the {}", app.auth.chain().contract)),
         // broadcast, no receipt within the signer's wait: not a success yet
         Some("pending") => (p.warn, "Broadcast, not confirmed yet: do not pay again".to_owned()),
         // mined and reverted (receipt status 0): the reason line below says why
         Some("failed") => (p.danger, "Failed on-chain: nothing was paid".to_owned()),
         // an unconfirmed broadcast the chain never got
         Some("dropped") => (p.warn, "Not sent: it never reached the network".to_owned()),
-        // a private batch that stopped part way: the listed notes went out, the rest did not
-        Some("partial") => (p.warn, format!("Partly sent: {} of {} notes", res.get("notes_sent").and_then(Value::as_u64).unwrap_or(0), res.get("notes").and_then(Value::as_u64).unwrap_or(0))),
         Some("unknown") => (p.warn, "Signed, maybe sent: check the transaction".to_owned()),
-        Some("saved") => (p.ok, format!("Saved {} to the address book", model::safe(model::s(res, &["name"]).unwrap_or("the contact")))),
-        Some("removed") => (p.ok, format!("Removed {} from the address book", model::safe(model::s(res, &["name"]).unwrap_or("the contact")))),
         _ => (p.muted, "Nothing was signed".to_owned()),
     };
     let mut col = column![text(title).size(SIZE_M + 3.0).font(SANS_BOLD).color(c)].spacing(6);
-    // a private batch lists every note's transaction; anything else has one
-    let hashes = model::strs(res, &["tx_hashes"]);
-    let hashes = if hashes.is_empty() { model::s(res, &["tx_hash"]).map(|h| vec![h.to_owned()]).unwrap_or_default() } else { hashes };
-    let many = hashes.len() > 1;
-    for (i, h) in hashes.into_iter().enumerate() {
-        let label = if many { format!("note {}", i + 1) } else { "transaction".to_owned() };
-        col = col.push(row![text(label).size(SIZE_S).color(p.faint), text(h.clone()).size(SIZE_S).font(MONO).color(p.text).width(Length::Fill).wrapping(Wrapping::WordOrGlyph), crate::widget::copy_button(p, Message::Copy(h))].spacing(8).align_y(Alignment::Center));
-    }
-    if sent {
-        // NFT mint: the collection (token address) and token id, so the owner can find the token.
-        let id = model::get(res, &["nft", "tokenId"]).and_then(Value::as_u64).map(|n| n.to_string());
-        for (label, val) in [("token address", model::s(res, &["nft", "collection"]).map(str::to_owned)), ("token id", id)] {
-            if let Some(v) = val {
-                col = col.push(row![text(label).size(SIZE_S).color(p.faint), text(v.clone()).size(SIZE_S).font(MONO).color(p.text).width(Length::Fill).wrapping(Wrapping::WordOrGlyph), crate::widget::copy_button(p, Message::Copy(v))].spacing(8).align_y(Alignment::Center));
-            }
-        }
+    if let Some(h) = model::s(res, &["tx_hash"]).map(str::to_owned) {
+        col = col.push(row![text("transaction").size(SIZE_S).color(p.faint), text(h.clone()).size(SIZE_S).font(MONO).color(p.text).width(Length::Fill).wrapping(Wrapping::WordOrGlyph), crate::widget::copy_button(p, Message::Copy(h))].spacing(8).align_y(Alignment::Center));
     }
     if let Some(r) = model::s(res, &["reason"]) {
         col = col.push(text(model::safe(r)).size(SIZE_S).color(p.muted).wrapping(Wrapping::WordOrGlyph));
@@ -374,7 +341,7 @@ pub fn ready(app: &App) -> bool {
 /// Why it is not ready, or a placeholder while the first status read is in flight.
 pub fn reason(app: &App) -> String {
     app.pay.status.as_ref().and_then(|s| model::s(s, &["reason"]))
-        .map(|r| model::safe(r.trim_start_matches("PolicyWallet not ready: ")))
+        .map(model::safe)
         .unwrap_or_else(|| "checking…".into())
 }
 

@@ -1,21 +1,17 @@
 // TUNABLE PARAMETERS
 /// Longest text an admin form field keeps (the engine validates every field again).
 pub const FIELD_CHARS: usize = 200;
-/// Form defaults: session length in days, top-up amounts in ETH.
+/// Form defaults: session length in days, the top-up in the native asset (STRK).
 pub const DEFAULT_SESSION_DAYS: &str = "30";
 pub const DEFAULT_FUND_ETH: &str = "0.05";
-pub const DEFAULT_GAS_ETH: &str = "0.01";
-/// Gas sent to a phone wallet's guardian key by the setup, so the phone can pay for a freeze (a freeze costs well under 0.001 ETH).
-pub const DEFAULT_GUARDIAN_GAS_ETH: &str = "0.005";
-/// Connecting a wallet to the shared private vault: its private daily limit, in notes of that vault.
-pub const SHARED_VAULT_DAILY_NOTES: f64 = 3.0;
 
-// Admin page state and update: several PolicyWallets, one active (src/iceberg_engine/admin.py).
+// Admin page state and update: several IcebergAccounts, one active (src/iceberg_engine/admin.py, admin_starknet.py).
 //
-// Local edits (signer limits, private contacts, the off-chain freeze switch, which wallet is active) are engine
-// calls that change files under signer_data/. On-chain owner actions are built by the engine and opened
-// in the browser, where MetaMask signs them with the owner account; this module then waits on the action
-// (`admin.chain.wait`, one call at a time) until the page or the engine's own RPC reports a final state.
+// Local edits (signer limits, the session's address book, the off-chain freeze switch, which wallet is active) are
+// engine calls that change files under signer_data/. On-chain owner actions are built by the engine and opened in
+// this computer's browser, where the owner's Starknet wallet (Argent X, Braavos) signs them; this module then waits
+// on the action (`admin.chain.wait`, one call at a time) until the page or the engine's own RPC reports a final
+// state.
 
 use std::collections::HashMap;
 
@@ -35,20 +31,14 @@ pub enum Input {
     PerTx,
     Daily,
     Days,
-    PvName,
-    Pv1,
-    Vault,
-    VaultDaily,
     Guardian,
     Fund,
-    Gas,
-    GuardianGas,
     Existing,
-    AdoptLabel,
-    /// Tokens & swaps: amount and recipient of an owner token transfer (empty recipient = the admin's account).
+    /// Tokens: amount and recipient of an owner token transfer (empty recipient = the admin's account).
     TokenAmount,
     TokenTo,
-    /// Owner ETH withdrawal (e.g. moving funds to a newly deployed wallet); empty recipient = the admin's account.
+    /// Owner withdrawal of the native asset (e.g. moving funds to a newly deployed wallet); empty recipient = the
+    /// admin's account.
     WithdrawAmount,
     WithdrawTo,
     /// A typed RPC URL: often carries an API key, so it is hidden in the trace like a password.
@@ -56,16 +46,10 @@ pub enum Input {
     /// A contact the admin adds to the selected session's own address book.
     SbName,
     SbAddress,
-    /// Daily mint cap typed for the NFT collection (a whole number; 0 turns minting off).
-    NftCap,
-    /// IcebergAccount (admin.list features "fee_caps", "timelock"): the network fee caps, in the native asset, and the
-    /// owner delay, a whole number of `Admin::delay_unit`.
+    /// The network fee caps, in the native asset, and the owner delay, a whole number of `Admin::delay_unit`.
     FeePerTx,
     FeeDaily,
     Delay,
-    /// Lending: the health-factor floor (setup form and the Lending section) and the test-token faucet amount.
-    LendFloor,
-    FaucetAmount,
 }
 
 impl Input {
@@ -74,16 +58,12 @@ impl Input {
     }
 }
 
-/// A network a new wallet can be created on (admin.list "chains"). Its id is the engine's, as JSON: a number on
-/// Ethereum (11155111), a string on Starknet ("SN_SEPOLIA").
+/// A network a new wallet can be created on (admin.list "chains"). Its id is the engine's, as JSON ("SN_SEPOLIA").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainOpt {
     pub id: Value,
     pub label: String,
 }
-
-/// What the admin page offers when the engine does not say (admin.list "features"): an Ethereum PolicyWallet's.
-pub const ETHEREUM_FEATURES: &[&str] = &["session_gas", "private", "withdraw", "send_token", "nft"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurationUnit {
@@ -125,45 +105,28 @@ impl std::fmt::Display for ChainOpt {
     }
 }
 
-/// On-chain owner actions (signed in MetaMask).
+/// On-chain owner actions (signed in the owner's Starknet wallet).
 #[derive(Debug, Clone)]
 pub enum Owner {
     Deploy,
-    /// ETH session, every token's limits and the swap settings, in one owner transaction (engine action `apply`).
+    /// The native session and every token's limits, in one owner transaction (engine action `apply`).
     Apply,
     Revoke,
     Allow(String, String),
     Disallow(String, String),
-    Vault,
-    /// set_vault to the shared vault of the wallet's chain (wallet/vault/deployment.json), SHARED_VAULT_DAILY_NOTES a day.
-    SharedVault,
-    VaultOff,
     Guardian,
     Pause,
     Unpause,
     Fund,
-    Gas,
-    /// Owner transferToken of the selected token (to the admin's own MetaMask account unless an address is typed).
+    /// Owner transfer of the selected token (to the admin's own account unless an address is typed).
     SendToken,
-    /// Owner execute(): ETH out of the wallet, e.g. to migrate to a new contract.
+    /// Owner transfer of the native asset out of the account, e.g. to migrate to a new one.
     Withdraw,
     /// IcebergAccount: the network fee caps, the owner delay, and running or cancelling a queued change (its id).
     FeeCaps,
     Delay,
     RunQueued(u64),
     CancelQueued(u64),
-    /// Deploy the IcebergNFT collection the session key mints into (always to the owner's account).
-    NftDeploy,
-    /// Point the recorded collection's minter at the current session key (after the key changed).
-    NftMinter,
-    /// Set the collection's on-chain daily mint cap to the typed number.
-    NftCap,
-    /// Aave lending: pool on/off, the health-factor floor, one lending token's limits, a testnet faucet mint.
-    LendingOn,
-    LendingOff,
-    LendingFloor,
-    LendingLimits(String),
-    Faucet(String),
 }
 
 #[derive(Clone)]
@@ -182,11 +145,6 @@ pub enum Msg {
     Archive(bool),
     /// `false` asks for confirmation, `true` permanently deletes the wallet.
     Delete(bool),
-    Adopt,
-    AddPrivate,
-    ForgetPrivate(String),
-    /// Fill the private-vault fields with the shared vault of this chain (and three notes a day).
-    SharedVault,
     /// Add the typed contact to the selected session's address book, or remove one by name.
     AddSessionContact,
     RemoveSessionContact(String),
@@ -201,29 +159,23 @@ pub enum Msg {
     CancelAction,
     /// Read the selected wallet's exact on-chain state (`true`, also "refresh"), or hide it.
     Details(bool),
-    /// Check the open details with a storage proof linked to Ethereum (admin.chain.verify; Starknet).
+    /// Check the open details with a storage proof anchored in the Starknet state root Ethereum L1 holds
+    /// (admin.chain.verify).
     Verify,
     /// Show (`true`) or hide the one-transaction setup form of a wallet that already has a contract.
     SetupOpen(bool),
     /// Tick or untick an address-book contact (by address) for the setup's allowlist.
     SetupRecipient(String),
-    /// The token the Tokens & swaps forms act on (a symbol from the engine's token list).
+    /// The token the Tokens forms act on (a symbol from the engine's token list).
     Token(String),
     /// Session limit typed in the setup form for a token: (symbol, `true` for the daily field, text).
     SetupToken(String, bool, String),
-    /// The asset whose limits the setup form shows: "ETH" or a token symbol.
+    /// The asset whose limits the setup form shows: "" (the native asset) or a token symbol.
     SetupAsset(String),
-    /// The asset whose limits the session card edits on a deployed contract: "ETH" or a token symbol.
+    /// The asset whose limits the session card edits on a deployed contract: "" (the native asset) or a token symbol.
     LimitsAsset(String),
     /// Token limit typed in the session card: (symbol, `true` for the daily field, text).
     LimitsToken(String, bool, String),
-    /// Swaps on/off and one pair ticked or not, in the setup form (`true`) or the session card (`false`).
-    SwapsOn(bool, bool),
-    SwapPick(bool, String, String, bool),
-    /// Lending on/off in the setup form.
-    SetupLendingOn(bool),
-    /// Lending token limit typed in the setup form (`true`) or the Lending section: (symbol, daily field, text).
-    LendLimit(bool, String, bool, String),
 }
 
 /// Passwords never reach the debug trace (ICEBERG_UI_TRACE prints every message).
@@ -244,23 +196,15 @@ impl std::fmt::Debug for Msg {
             Msg::SetupAsset(t) => write!(f, "SetupAsset({t})"),
             Msg::LimitsAsset(t) => write!(f, "LimitsAsset({t})"),
             Msg::LimitsToken(t, daily, v) => write!(f, "LimitsToken({t}, {daily}, {v:?})"),
-            Msg::SwapsOn(setup, on) => write!(f, "SwapsOn({setup}, {on})"),
-            Msg::SwapPick(setup, a, b, on) => write!(f, "SwapPick({setup}, {a}, {b}, {on})"),
             Msg::SetupToken(t, daily, v) => write!(f, "SetupToken({t}, {daily}, {v:?})"),
-            Msg::SetupLendingOn(on) => write!(f, "SetupLendingOn({on})"),
-            Msg::LendLimit(setup, t, daily, v) => write!(f, "LendLimit({setup}, {t}, {daily}, {v:?})"),
             Msg::Archive(b) => write!(f, "Archive({b})"),
             Msg::Delete(b) => write!(f, "Delete({b})"),
             Msg::Freeze(b) => write!(f, "Freeze({b})"),
-            Msg::ForgetPrivate(n) => write!(f, "Forget({n})"),
-            Msg::SharedVault => f.write_str("SharedVault"),
             Msg::AddSessionContact => f.write_str("AddSessionContact"),
             Msg::RemoveSessionContact(n) => write!(f, "RemoveSessionContact({n})"),
             Msg::ToggleCreate => f.write_str("ToggleCreate"),
             Msg::Create => f.write_str("Create"),
             Msg::Activate => f.write_str("Activate"),
-            Msg::Adopt => f.write_str("Adopt"),
-            Msg::AddPrivate => f.write_str("AddPrivate"),
             Msg::UseWallet => f.write_str("UseWallet"),
             Msg::RpcUse(Some(id)) => write!(f, "RpcUse({id})"),
             Msg::RpcUse(None) => f.write_str("RpcUse(<typed url>)"),
@@ -330,7 +274,7 @@ pub struct Admin {
     pub delay_unit: DurationUnit,
     fields: HashMap<Input, String>,
     filled_for: Option<String>,
-    /// The owner action waiting for MetaMask, as the engine last reported it.
+    /// The owner action waiting for the owner's signature, as the engine last reported it.
     pub action: Option<Value>,
     /// Engine generation a `admin.chain.wait` is in flight on (at most one at a time).
     wait_gen: Option<u64>,
@@ -341,28 +285,17 @@ pub struct Admin {
     pub setup_open: bool,
     /// Address-book contacts (lowercase addresses) left out of the setup's allowlist; all others are in.
     pub setup_skip: std::collections::BTreeSet<String>,
-    /// Symbol picked in Tokens & swaps (None: the first token the engine lists).
+    /// Symbol picked in Tokens (None: the first token the engine lists).
     pub token: Option<String>,
     /// Token limits typed in the setup form: symbol -> (per payment, per day), in token units.
     pub setup_tokens: std::collections::BTreeMap<String, (String, String)>,
     /// Asset shown in the setup form's limits row: a token symbol, or the native asset's ("" also means the native
-    /// one: on Starknet "ETH" is a token, not the native asset).
+    /// one: "ETH" is a token here, not the native asset).
     pub setup_asset: String,
     /// Asset the session card's limits editor shows (as `setup_asset`).
     pub limits_asset: String,
     /// Token limits drafted in the session card: symbol -> (per payment, per day); starts from the contract.
     pub limits_tokens: std::collections::BTreeMap<String, (String, String)>,
-    /// Swaps drafted in the session card (starts from the contract) and in the setup form: on, allowed pairs.
-    pub swaps_on: bool,
-    pub swap_pairs: std::collections::BTreeSet<(String, String)>,
-    pub setup_swaps_on: bool,
-    pub setup_pairs: std::collections::BTreeSet<(String, String)>,
-    /// Lending in the setup form: on, and each Aave token's (per tx, per day). Kept apart from `setup_tokens`:
-    /// the pool's tokens are other contracts than the payment tokens of the same symbol.
-    pub setup_lending_on: bool,
-    pub setup_lend: std::collections::BTreeMap<String, (String, String)>,
-    /// Aave token limits drafted in the Lending section; starts from the contract.
-    pub lend_limits: std::collections::BTreeMap<String, (String, String)>,
 }
 
 impl Admin {
@@ -370,8 +303,6 @@ impl Admin {
         let mut fields = HashMap::new();
         fields.insert(Input::Days, DEFAULT_SESSION_DAYS.to_owned());
         fields.insert(Input::Fund, DEFAULT_FUND_ETH.to_owned());
-        fields.insert(Input::Gas, DEFAULT_GAS_ETH.to_owned());
-        fields.insert(Input::GuardianGas, DEFAULT_GUARDIAN_GAS_ETH.to_owned());
         Admin {
             list: None,
             list_error: None,
@@ -398,27 +329,12 @@ impl Admin {
             setup_asset: String::new(),
             limits_asset: String::new(),
             limits_tokens: std::collections::BTreeMap::new(),
-            swaps_on: false,
-            swap_pairs: std::collections::BTreeSet::new(),
-            setup_swaps_on: false,
-            setup_pairs: std::collections::BTreeSet::new(),
-            setup_lending_on: false,
-            setup_lend: std::collections::BTreeMap::new(),
-            lend_limits: std::collections::BTreeMap::new(),
         }
     }
 
-    /// The admin page offers `feature` for this chain's wallet (admin.list "features").
+    /// The admin page offers `feature` (admin.list "features"); nothing before the engine has listed them.
     pub fn has(&self, feature: &str) -> bool {
-        match self.list.as_ref().and_then(|l| l.get("features")).and_then(Value::as_array) {
-            Some(f) => f.iter().any(|x| x.as_str() == Some(feature)),
-            None => ETHEREUM_FEATURES.contains(&feature),
-        }
-    }
-
-    /// The selected wallet is a phone wallet (its setup also sets and funds the phone's guardian key).
-    pub fn selected_has_phone(&self) -> bool {
-        self.current().is_some_and(|st| st.get("profile").and_then(|p| p.get("phone")).is_some_and(Value::is_object))
+        self.list.as_ref().and_then(|l| l.get("features")).and_then(Value::as_array).is_some_and(|f| f.iter().any(|x| x.as_str() == Some(feature)))
     }
 
     pub fn v(&self, i: Input) -> &str {
@@ -577,10 +493,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if a.chain.is_none() {
                 a.chain = a.chains().into_iter().next();
             }
-            if a.creating {
-                return Task::none();
-            }
-            crate::phone::cancel(app)
+            Task::none()
         }
         Msg::Create => {
             if !app.ready() || !app.admin.can_create() {
@@ -630,20 +543,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 None => Task::none(),
             }
         }
-        Msg::Adopt => {
-            let label = a.take(Input::AdoptLabel);
-            let label = if label.is_empty() { "Imported".to_owned() } else { label };
-            edit(app, "admin.adopt", json!({"label": label}), "Imported the existing setup as a wallet")
-        }
-        Msg::AddPrivate => match a.selected.clone() {
-            Some(id) => {
-                let params = json!({"id": id, "name": a.take(Input::PvName), "pv1": a.take(Input::Pv1)});
-                a.set(Input::PvName, "");
-                a.set(Input::Pv1, "");
-                edit(app, "admin.private.add", params, "Private contact saved")
-            }
-            None => Task::none(),
-        },
         Msg::AddSessionContact => match a.selected.clone() {
             Some(id) => {
                 let params = json!({"id": id, "name": a.take(Input::SbName), "address": a.take(Input::SbAddress)});
@@ -655,17 +554,6 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
         },
         Msg::RemoveSessionContact(name) => match a.selected.clone() {
             Some(id) => edit(app, "admin.session_book.remove", json!({"id": id, "name": name}), "Contact removed from the session's address book"),
-            None => Task::none(),
-        },
-        Msg::SharedVault => {
-            if let Some((addr, daily)) = shared_vault(a) {
-                a.set(Input::Vault, addr);
-                a.set(Input::VaultDaily, daily);
-            }
-            Task::none()
-        }
-        Msg::ForgetPrivate(name) => match a.selected.clone() {
-            Some(id) => edit(app, "admin.private.remove", json!({"id": id, "name": name}), "Private contact removed"),
             None => Task::none(),
         },
         Msg::Freeze(on) => match a.selected.clone() {
@@ -707,30 +595,8 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if daily { row.1 = v } else { row.0 = v }
             Task::none()
         }
-        Msg::SwapsOn(setup, on) => {
-            if setup { a.setup_swaps_on = on } else { a.swaps_on = on }
-            Task::none()
-        }
-        Msg::SwapPick(setup, x, y, on) => {
-            let set = if setup { &mut a.setup_pairs } else { &mut a.swap_pairs };
-            if on {
-                set.insert((x, y));
-            } else {
-                set.remove(&(x, y));
-            }
-            Task::none()
-        }
         Msg::SetupToken(sym, daily, v) => {
             let row = a.setup_tokens.entry(sym).or_default();
-            if daily { row.1 = v } else { row.0 = v }
-            Task::none()
-        }
-        Msg::SetupLendingOn(on) => {
-            a.setup_lending_on = on;
-            Task::none()
-        }
-        Msg::LendLimit(setup, sym, daily, v) => {
-            let row = if setup { &mut a.setup_lend } else { &mut a.lend_limits }.entry(sym).or_default();
             if daily { row.1 = v } else { row.0 = v }
             Task::none()
         }
@@ -803,21 +669,6 @@ pub fn setup_token_symbols(app: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The chain's Aave pool as the setup form offers it (admin.status setup_lending), None without one.
-pub fn setup_lending(app: &App) -> Option<&Value> {
-    app.admin.current().and_then(|st| st.get("setup_lending")).filter(|l| l.is_object())
-}
-
-/// Symbols of the Aave tokens the setup form asks limits for.
-pub fn setup_lend_symbols(app: &App) -> Vec<String> {
-    setup_lending(app).map(|l| model::arr(l, &["tokens"]).iter().filter_map(|t| model::s(t, &["symbol"])).map(str::to_owned).collect()).unwrap_or_default()
-}
-
-/// The selected wallet's lending state (admin.status chain.lending), None when the chain has no pool.
-pub fn lending(app: &App) -> Option<&Value> {
-    app.admin.current().and_then(|st| st.get("chain")).and_then(|c| c.get("lending")).filter(|l| l.is_object())
-}
-
 /// The symbols among `syms` whose two boxes are not both filled in.
 pub fn unset(map: &std::collections::BTreeMap<String, (String, String)>, syms: &[String]) -> Vec<String> {
     syms.iter().filter(|s| map.get(*s).is_none_or(|(p, d)| p.trim().is_empty() || d.trim().is_empty())).cloned().collect()
@@ -834,7 +685,7 @@ fn token_args(map: &std::collections::BTreeMap<String, (String, String)>, syms: 
     )
 }
 
-/// The token the Tokens & swaps forms act on: the picked one if the engine still lists it, else the first.
+/// The token the Tokens forms act on: the picked one if the engine still lists it, else the first.
 pub fn token_symbol(app: &App) -> String {
     let rows = token_rows(app);
     let listed = |t: &str| rows.iter().any(|r| model::s(r, &["symbol"]) == Some(t));
@@ -856,23 +707,16 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
                 app.toast(Tone::Warn, "Session duration: a whole number.");
                 return Task::none();
             };
-            // Every address-book contact the admin did not untick; the engine checks and lists them for MetaMask.
+            // Every address-book contact the admin did not untick; the engine checks and lists them on the owner page.
             let recipients: Vec<String> = setup_recipients(app).into_iter().filter(|(_, _, on)| *on).map(|(_, addr, _)| addr).collect();
             let mut args = json!({
                 "per_tx": a.take(Input::PerTx), "daily": a.take(Input::Daily),
                 "duration": duration, "unit": a.duration_unit.as_str(),
                 "recipients": recipients, "fund": a.take(Input::Fund),
             });
-            // Only what this chain's wallet has: gas for the session key (Ethereum), network fee caps (Starknet).
-            if a.has("session_gas") {
-                args["gas"] = json!(a.take(Input::Gas));
-            }
             if a.has("fee_caps") {
                 args["fee_per_tx"] = json!(a.take(Input::FeePerTx));
                 args["fee_daily"] = json!(a.take(Input::FeeDaily));
-            }
-            if a.selected_has_phone() {
-                args["guardian_gas"] = json!(a.take(Input::GuardianGas));
             }
             // Every token of the chain's list must be filled in (0 and 0 keeps it off): nothing is left by accident.
             let syms = setup_token_symbols(app);
@@ -882,16 +726,6 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
                 return Task::none();
             }
             args["tokens"] = token_args(&a.setup_tokens, &syms);
-            args["swaps"] = json!({"on": a.setup_swaps_on, "pairs": a.setup_pairs.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>()});
-            if setup_lending(app).is_some() {
-                // Empty boxes leave a token off; an empty floor takes the engine's default when lending is on.
-                let mut lend = json!({"on": a.setup_lending_on, "tokens": token_args(&a.setup_lend, &setup_lend_symbols(app))});
-                let floor = a.take(Input::LendFloor);
-                if !floor.is_empty() {
-                    lend["min_health_factor"] = json!(floor);
-                }
-                args["lending"] = lend;
-            }
             ("deploy", args)
         }
         Owner::Apply => {
@@ -905,30 +739,17 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
                 app.toast(Tone::Warn, format!("Set limits for every token (0 and 0 keeps it off): {}.", missing.join(", ")));
                 return Task::none();
             }
-            let mut args = json!({"per_tx": a.take(Input::PerTx), "daily": a.take(Input::Daily), "duration": duration,
-                                  "unit": a.duration_unit.as_str(), "tokens": token_args(&a.limits_tokens, &syms)});
-            if session_token_support(app) {
-                args["swaps"] = json!({"on": a.swaps_on, "pairs": a.swap_pairs.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>()});
-            }
+            let args = json!({"per_tx": a.take(Input::PerTx), "daily": a.take(Input::Daily), "duration": duration,
+                              "unit": a.duration_unit.as_str(), "tokens": token_args(&a.limits_tokens, &syms)});
             ("apply", args)
         }
         Owner::Revoke => ("revoke_session", json!({})),
         Owner::Allow(name, addr) => ("allow", json!({"name": name, "address": addr})),
         Owner::Disallow(name, addr) => ("disallow", json!({"name": name, "address": addr})),
-        Owner::Vault => ("set_vault", json!({"address": a.take(Input::Vault), "daily": a.take(Input::VaultDaily)})),
-        Owner::SharedVault => match shared_vault(a) {
-            Some((addr, daily)) => ("set_vault", json!({"address": addr, "daily": daily})),
-            None => {
-                app.toast(Tone::Warn, "This chain has no shared vault (wallet/vault/deployment.json). Pull the latest version.");
-                return Task::none();
-            }
-        },
-        Owner::VaultOff => ("set_vault", json!({"address": "", "daily": "0"})),
         Owner::Guardian => ("set_guardian", json!({"address": a.take(Input::Guardian)})),
         Owner::Pause => ("pause", json!({})),
         Owner::Unpause => ("unpause", json!({})),
         Owner::Fund => ("fund", json!({"amount": a.take(Input::Fund)})),
-        Owner::Gas => ("gas", json!({"amount": a.take(Input::Gas)})),
         Owner::SendToken => ("send_token", json!({"symbol": token_symbol(app), "amount": a.take(Input::TokenAmount), "to": a.take(Input::TokenTo)})),
         Owner::Withdraw => ("withdraw", json!({"amount": a.take(Input::WithdrawAmount), "to": a.take(Input::WithdrawTo)})),
         Owner::FeeCaps => ("fee_limits", json!({"per_tx": a.take(Input::FeePerTx), "daily": a.take(Input::FeeDaily)})),
@@ -941,29 +762,6 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
         }
         Owner::RunQueued(id) => ("run_queued", json!({"queued_id": id})),
         Owner::CancelQueued(id) => ("cancel_queued", json!({"queued_id": id})),
-        Owner::NftDeploy => ("nft_deploy", json!({})),
-        Owner::NftMinter => ("nft_minter", json!({})),
-        Owner::NftCap => {
-            let typed = a.take(Input::NftCap);
-            // a non-number goes through as text so the engine refuses it with its own message
-            let max = typed.trim().parse::<u32>().map_or(json!(typed), |n| json!(n));
-            ("nft_cap", json!({"max": max}))
-        }
-        Owner::LendingOn => ("lending_on", json!({})),
-        Owner::LendingOff => ("lending_off", json!({})),
-        Owner::LendingFloor => {
-            let floor = a.take(Input::LendFloor);
-            if floor.is_empty() {
-                app.toast(Tone::Warn, "Type the health-factor floor, e.g. 1.5.");
-                return Task::none();
-            }
-            ("lending_floor", json!({"min_health_factor": floor}))
-        }
-        Owner::LendingLimits(sym) => {
-            let (per, day) = a.lend_limits.get(&sym).cloned().unwrap_or_default();
-            ("lending_limits", json!({"symbol": sym, "per_tx": per.trim(), "daily": day.trim()}))
-        }
-        Owner::Faucet(sym) => ("faucet_mint", json!({"symbol": sym, "amount": a.take(Input::FaucetAmount)})),
     };
     app.admin.busy = true;
     app.call(Op::Admin(AOp::Begin), "admin.chain.begin", json!({"id": id, "action": action, "args": args}))
@@ -982,15 +780,6 @@ fn watch(app: &mut App) -> Task<Message> {
 
 const FINAL: [&str; 5] = ["confirmed", "failed", "rejected", "canceled", "expired"];
 
-/// The selected wallet's shared vault: (address, daily limit in ETH = SHARED_VAULT_DAILY_NOTES notes).
-pub fn shared_vault(a: &Admin) -> Option<(String, String)> {
-    let v = a.current()?.get("shared_vault").filter(|v| v.is_object())?;
-    let addr = model::s(v, &["address"]).filter(|s| !s.is_empty())?.to_owned();
-    let note: f64 = model::s(v, &["note_eth"]).and_then(|n| n.parse().ok()).unwrap_or(0.0);
-    let daily = format!("{:.6}", note * SHARED_VAULT_DAILY_NOTES).trim_end_matches('0').trim_end_matches('.').to_owned();
-    Some((addr, daily))
-}
-
 fn finish(app: &mut App, v: &Value) -> Task<Message> {
     let title = model::s(v, &["title"]).unwrap_or("Owner action").to_owned();
     let state = model::s(v, &["state"]).unwrap_or("");
@@ -1002,12 +791,8 @@ fn finish(app: &mut App, v: &Value) -> Task<Message> {
         }
     }
     if v.get("recorded").is_some_and(Value::is_object) {
-        if matches!(model::s(v, &["action"]), Some("nft_deploy") | Some("nft_minter") | Some("nft_cap")) {
-            app.toast(Tone::Ok, "NFT collection recorded after reading its owner and minter on-chain");
-        } else {
-            app.toast(Tone::Ok, format!("New {} recorded after reading its owner on-chain", app.auth.chain().contract));
-            app.admin.setup_open = false;
-        }
+        app.toast(Tone::Ok, format!("New {} recorded after reading its owner on-chain", app.auth.chain().contract));
+        app.admin.setup_open = false;
     }
     // Changes the account holds behind its owner delay (IcebergAccount): when each can run.
     for q in model::arr(v, &["queued"]) {
@@ -1019,16 +804,9 @@ fn finish(app: &mut App, v: &Value) -> Task<Message> {
         app.toast(Tone::Danger, format!("Not recorded: {e}"));
     }
     app.admin.action = None;
-    // A new wallet joins the shared private vault right away: the owner confirms that next in MetaMask.
-    let deployed = state == "confirmed" && model::s(v, &["action"]) == Some("deploy") && v.get("recorded").is_some_and(Value::is_object);
     // Any owner action can change what the details show; a deploy records a new address (see the Status reply).
     // The Wallet tab shows the same wallet's session and limits: re-read them too.
-    let mut tasks = vec![refresh(app), reload_details(app), crate::payment::refresh(app)];
-    if deployed && shared_vault(&app.admin).is_some() {
-        app.toast(Tone::Info, "Next: connect it to the shared private vault (confirm in MetaMask).");
-        tasks.push(begin(app, Owner::SharedVault));
-    }
-    Task::batch(tasks)
+    Task::batch([refresh(app), reload_details(app), crate::payment::refresh(app)])
 }
 
 pub fn on_reply(app: &mut App, op: AOp, r: Result<Value, Failure>) -> Task<Message> {
@@ -1101,7 +879,7 @@ pub fn on_reply(app: &mut App, op: AOp, r: Result<Value, Failure>) -> Task<Messa
                 }
                 Err(e) => app.toast(Tone::Warn, e.message),
             }
-            // Activating, archiving or editing a wallet changes what Home's PolicyWallet signs with.
+            // Activating, archiving or editing a wallet changes which IcebergAccount Home signs with.
             Task::batch([refresh(app), crate::payment::refresh(app)])
         }
         (AOp::Create, r) => {
@@ -1209,7 +987,7 @@ pub fn on_reply(app: &mut App, op: AOp, r: Result<Value, Failure>) -> Task<Messa
     }
 }
 
-/// Fill the forms from a wallet the first time it is shown: its current limits, vault and guardian.
+/// Fill the forms from a wallet the first time it is shown: its current limits and guardian.
 fn prefill(a: &mut Admin, st: &Value) {
     let pol = |k: &str| model::s(st, &["policy", k]).unwrap_or("").to_owned();
     a.set(Input::PerTx, pol("per_tx"));
@@ -1232,7 +1010,7 @@ fn prefill(a: &mut Admin, st: &Value) {
             None => a.set(Input::Delay, ""),
         }
     }
-    // The session card starts from the contract: each token's limits (0 and 0 when it is off) and the swap settings.
+    // The session card starts from the contract: each token's limits (0 and 0 when it is off).
     let info = st.get("chain").and_then(|c| c.get("tokens")).filter(|t| t.get("token_support").and_then(Value::as_bool) == Some(true));
     a.limits_tokens = info
         .map(|t| {
@@ -1247,35 +1025,7 @@ fn prefill(a: &mut Admin, st: &Value) {
                 .collect()
         })
         .unwrap_or_default();
-    let swaps = info.and_then(|t| t.get("swaps")).filter(|s| s.is_object());
-    a.swaps_on = swaps.and_then(|s| s.get("enabled")).and_then(Value::as_bool) == Some(true);
-    a.swap_pairs = swaps
-        .map(|s| {
-            model::arr(s, &["pairs"])
-                .iter()
-                .filter(|pr| pr.get("allowed").and_then(Value::as_bool) == Some(true))
-                .filter_map(|pr| Some((model::s(pr, &["a"])?.to_owned(), model::s(pr, &["b"])?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
-    // Lending starts from the contract too: each Aave token's limits (0 and 0 when off) and the floor.
-    let lend = st.get("chain").and_then(|c| c.get("lending")).filter(|l| l.get("lending_support").and_then(Value::as_bool) == Some(true));
-    a.lend_limits = lend
-        .map(|l| {
-            model::arr(l, &["tokens"])
-                .iter()
-                .filter_map(|r| {
-                    let on = r.get("allowed").and_then(Value::as_bool) == Some(true);
-                    let g = |k: &str| if on { model::s(r, &[k]).unwrap_or("").to_owned() } else { "0".to_owned() };
-                    Some((model::s(r, &["symbol"])?.to_owned(), (g("per_tx"), g("daily"))))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    a.set(Input::LendFloor, lend.and_then(|l| model::s(l, &["min_health_factor"])).unwrap_or(""));
     let chain = st.get("chain").cloned().unwrap_or(Value::Null);
-    a.set(Input::Vault, model::s(&chain, &["vault"]).unwrap_or(""));
-    a.set(Input::VaultDaily, model::s(&chain, &["vault_daily_eth"]).filter(|d| *d != "0").unwrap_or(""));
     let g = model::s(&chain, &["guardian"]).filter(|g| g.trim_start_matches("0x").chars().any(|c| c != '0')).unwrap_or("");
     a.set(Input::Guardian, g);
 }
@@ -1285,19 +1035,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn features_default_to_a_policywallets_and_follow_the_engine() {
+    fn features_follow_the_engine() {
         let mut a = Admin::new();
-        assert!(a.has("session_gas") && a.has("nft") && !a.has("fee_caps"));
-        a.list = Some(json!({"features": ["withdraw", "send_token", "fee_caps", "timelock"]}));
-        assert!(a.has("fee_caps") && a.has("timelock") && !a.has("session_gas") && !a.has("private") && !a.has("nft"));
+        assert!(!a.has("fee_caps"));
+        a.list = Some(json!({"features": ["withdraw", "send_token", "fee_caps", "timelock", "verified_reads"]}));
+        assert!(a.has("fee_caps") && a.has("timelock") && a.has("verified_reads") && !a.has("other"));
     }
 
     #[test]
-    fn chain_ids_of_both_chains_are_kept_as_the_engine_wrote_them() {
+    fn chain_ids_are_kept_as_the_engine_wrote_them() {
         let mut a = Admin::new();
-        a.list = Some(json!({"chains": [{"id": 11155111, "label": "Sepolia"}, {"id": "SN_SEPOLIA", "label": "Starknet Sepolia"}, {"label": "no id"}]}));
+        a.list = Some(json!({"chains": [{"id": "SN_SEPOLIA", "label": "Starknet Sepolia"}, {"label": "no id"}]}));
         let ids: Vec<Value> = a.chains().into_iter().map(|c| c.id).collect();
-        assert_eq!(ids, vec![json!(11155111), json!("SN_SEPOLIA")]);
+        assert_eq!(ids, vec![json!("SN_SEPOLIA")]);
     }
 
     #[test]

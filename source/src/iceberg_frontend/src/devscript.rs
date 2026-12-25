@@ -9,10 +9,9 @@ pub const STEP_MS: u64 = 350;
 // visible display and without synthetic OS input. Release builds never read the variable.
 //
 // Commands:  wait <ms> | idle | example <i> | type <text> | context | run
-//            new | page home|history|rules|wallet|private|admin|log | tab run|history <tab> | open_first | theme | debug
+//            new | page home|history|rules|wallet|admin|log | tab run|history <tab> | open_first | theme | debug
 //            reply <text> | send | option <choice> | submit   (multi-turn conversation)
-//            logout      (auth.logout: back to the Login page) | cancelcreate (leave create account: the dive back up)
-//            divefreeze <t> | divefreeze off   (hold the dive at progress t, for screenshots)
+//            logout      (auth.logout: back to the Login page)
 //            rule <field> <value> | propose | accept | reject | scroll page|detail <y> | select <wallet id> | shot <png> | quit
 //            approval <flow.json>   (approval card layout only, a pw.status-shaped flow; approving it fails as stale)
 
@@ -64,8 +63,7 @@ pub fn load() -> VecDeque<Cmd> {
             "fold" => Some(Cmd::Msg(Message::ToggleSidebar)),
             "run" => Some(Cmd::Msg(Message::Run)),
             "fakesession" => Some(Cmd::Msg(Message::DevSession("session"))),
-            "fakecreate" => Some(Cmd::Msg(Message::DevSession("create"))),
-            "fakeaccount" => Some(Cmd::Msg(Message::DevSession("account"))),
+            "fakehome" => Some(Cmd::Msg(Message::DevSession("home"))),
             "fakeadminpage" => Some(Cmd::Msg(Message::DevSession("adminpage"))),
             "fakeloading" => Some(Cmd::Msg(Message::DevSession("loading"))),
             "fakemany" => Some(Cmd::Msg(Message::DevSession("many"))),
@@ -77,22 +75,11 @@ pub fn load() -> VecDeque<Cmd> {
             "fakehistory" => Some(Cmd::Msg(Message::DevSession("history"))),
             "fakerules" => Some(Cmd::Msg(Message::DevSession("rules"))),
             "fakewallet" => Some(Cmd::Msg(Message::DevSession("wallet"))),
-            "fakeprivate" => Some(Cmd::Msg(Message::DevSession("private"))),
-            "fakeprivatefound" => Some(Cmd::Msg(Message::DevSession("privatefound"))),
-            "fakeprivatenovault" => Some(Cmd::Msg(Message::DevSession("privatenovault"))),
-            "fakeapprovemint" => Some(Cmd::Msg(Message::DevSession("approvemint"))),
             "fakesentclose" => Some(Cmd::Msg(Message::DevSession("sentclose"))),
             "fakedeclineclose" => Some(Cmd::Msg(Message::DevSession("declineclose"))),
             "fakecancelclose" => Some(Cmd::Msg(Message::DevSession("cancelclose"))),
             "fakerunning" => Some(Cmd::Msg(Message::DevSession("running"))),
-            "fakeback" => Some(Cmd::Msg(Message::DevSession("back"))),
-            "fakegatemenu" => Some(Cmd::Msg(Message::DevSession("gatemenu"))),
-            "fakegatelogin" => Some(Cmd::Msg(Message::DevSession("gatelogin"))),
-            "fakegateok" => Some(Cmd::Msg(Message::DevSession("gateok"))),
-            "fakeadminphone" => Some(Cmd::Msg(Message::DevSession("adminphone"))),
             "fakeadmin" => Some(Cmd::Msg(Message::DevSession("admin"))),
-            "divefreeze" => Some(Cmd::Msg(Message::DevDiveFreeze(rest.parse().ok()))),
-            "cancelcreate" => Some(Cmd::Msg(Message::Auth(crate::auth::Msg::AccountCreateCancel))),
             "logout" => Some(Cmd::Msg(Message::Pay(crate::payment::Msg::Logout))),
             "select" => Some(Cmd::Msg(Message::Admin(crate::admin::Msg::Select(rest.to_owned())))),
             "choose" => Some(Cmd::Msg(Message::Pay(crate::payment::Msg::LoginName(rest.to_owned())))),
@@ -155,7 +142,6 @@ fn page(name: &str) -> Option<Page> {
         "history" => Page::History,
         "rules" => Page::Rules,
         "wallet" => Page::Wallet,
-        "private" => Page::Private,
         "admin" => Page::Admin,
         "log" => Page::Log,
         _ => return None,

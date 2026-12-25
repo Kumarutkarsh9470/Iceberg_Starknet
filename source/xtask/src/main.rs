@@ -17,7 +17,7 @@ const MODELPACK_DIR: &str = "target/modelpack";
 const FETCH_MARKER: &str = ".iceberg-fetched";
 /// Repository paths the installed app reads (tracked files only, via `git ls-files`: an untracked or ignored file,
 /// such as a local key or token, is never shipped).
-const APP_PATHS: &[&str] = &["src", "fixtures", "wallet", "contracts/artifacts", "packaging/tor/torrc", "LICENSE"];
+const APP_PATHS: &[&str] = &["src", "fixtures", "contracts-starknet/artifacts", "LICENSE"];
 /// Tracked paths under APP_PATHS that the app does not need (Rust sources of the UI and engine host, built separately).
 const APP_EXCLUDE: &[&str] = &["src/iceberg_frontend/", "src/iceberg_engine_host/"];
 /// The wheel index for CPU-only torch; must match [[tool.uv.index]] in pyproject.toml.
@@ -720,27 +720,10 @@ fn bundle(m: &Manifest, target: &str, flavour: &str) -> R<PathBuf> {
 
     // 3. Programs the app starts.
     let rt = root.join("runtime");
-    for name in ["ollama", "node", "tor", "cvc5"] {
+    for name in ["ollama", "cvc5"] {
         copy_tree(&fetch(m, target, name)?, &rt.join(name))?;
         let _ = fs::remove_file(rt.join(name).join(FETCH_MARKER));
     }
-    // The wallet scripts' packages, exactly as wallet/package-lock.json pins them; no install scripts run. npm runs on
-    // the build machine's Node (the target's may not run here: Windows ARM is built on x64) and picks optional
-    // platform packages for the target.
-    let host = host_target();
-    // Absolute: npm runs with app/wallet as its working directory.
-    let host_node = std::path::absolute(fetch(m, &host, "node")?).map_err(|e| e.to_string())?;
-    let (node, npm) = if is_windows(&host) {
-        (host_node.join("node.exe"), host_node.join("node_modules").join("npm").join("bin").join("npm-cli.js"))
-    } else {
-        (host_node.join("bin").join("node"), host_node.join("lib").join("node_modules").join("npm").join("bin").join("npm-cli.js"))
-    };
-    let npm_os = if is_windows(target) { "win32" } else if target.starts_with("macos") { "darwin" } else { "linux" };
-    let npm_cpu = if target.ends_with("aarch64") { "arm64" } else { "x64" };
-    sh(Command::new(&node)
-        .arg(&npm)
-        .args(["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund", &format!("--os={npm_os}"), &format!("--cpu={npm_cpu}")])
-        .current_dir(app.join("wallet")))?;
     for (name, c) in &m.crates {
         let built = Path::new("target").join("crates").join(&t.rust);
         let mut cmd = Command::new("cargo");

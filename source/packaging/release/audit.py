@@ -1,7 +1,7 @@
 # TUNABLE PARAMETERS
 PY_LOCKS = ["requirements.lock", "requirements-unicode.lock"]
 CARGO_LOCKS = ["Cargo.lock"]
-NPM_DIRS = ["wallet"]
+NPM_DIRS: list[str] = []           # the app ships no Node package (the owner page is served by the engine)
 TIMEOUT_S = 900
 
 """Dependency vulnerability scan (roadmap 6.5) over every lock file of the shipped parts.

@@ -1,7 +1,7 @@
 // TUNABLE PARAMETERS
 /// Engine log lines rendered (newest last); the full buffer is still copied.
 pub const LOG_VISIBLE: usize = 600;
-/// Payments card column shares: recipient, amount (a swap reads "0.01 ETH → 24.95 USDC"), time.
+/// Payments card column shares: recipient, amount ("5 STRK"), time.
 pub const PAY_WHO_PART: u16 = 2;
 pub const PAY_AMOUNT_PART: u16 = 3;
 pub const PAY_TIME_PART: u16 = 2;
@@ -156,7 +156,7 @@ pub fn log(app: &App) -> El<'_> {
     pane(app.pal, body, true)
 }
 
-// ---------------------------------------------------------------- PolicyWallet login
+// ---------------------------------------------------------------- wallet login
 
 const INTRO: &str = "The wallet the agent pays from. Approve payments on Home.";
 const ADMIN_INTRO: &str = "The admin's names for addresses. Sessions keep their own books.";
@@ -209,9 +209,10 @@ fn logged_in(app: &App) -> El<'_> {
     let label = model::s(st, &["login", "label"]).map(model::safe);
     let local = st.get("frozen_local").and_then(Value::as_bool) == Some(true);
     let free = !pay.busy && app.ready();
+    let contract = app.auth.chain().contract;
     let name = match &label {
-        Some(l) if l != "PolicyWallet" => format!("PolicyWallet · {l}"),
-        _ => "PolicyWallet".to_owned(),
+        Some(l) if *l != contract => format!("{contract} · {l}"),
+        _ => contract,
     };
 
     let w = st.get("wallet").filter(|w| w.is_object());
@@ -245,20 +246,14 @@ fn logged_in(app: &App) -> El<'_> {
             let daily = g("daily_eth");
             let left = g("remaining_today_eth");
             let spent = num(&daily).zip(num(&left)).map(|(d, l)| (d - l).max(0.0));
-            let mut meters = row![
+            let meters = row![
                 meter(p, "Per payment", format!("{per_tx} {unit}"), None, "Max for a single send".to_owned()),
                 meter(p, "Today", match spent { Some(s) => format!("{} / {daily} {unit}", same_places(s, &daily)), None => format!("{daily} {unit}") }, spent.zip(num(&daily)).filter(|(_, d)| *d > 0.0).map(|(s, d)| s / d), format!("{left} {unit} left today")),
             ]
             .spacing(20);
-            if w.get("private_enabled").and_then(Value::as_bool) == Some(true) {
-                meters = meters.push(meter(p, "Private notes", format!("{} ETH each", g("private_note_eth")), None, format!("{} ETH left today", g("private_remaining_today_eth"))));
-            }
             col = col.push(meters);
             if let Some(a) = st.get("assets").filter(|a| a.is_object()) {
                 col = col.push(tokens(p, a));
-            }
-            if let Some(l) = st.get("lending").filter(|l| l.is_object()) {
-                col = col.push(aave(p, l));
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
             let expires = w.get("session_expires").and_then(Value::as_u64);
@@ -313,18 +308,18 @@ fn logged_in(app: &App) -> El<'_> {
     card(p, "", None, col.push(actions))
 }
 
-/// `x` with as many decimals as `like` ("0.25" -> 2), so "0.10 / 0.25 ETH" lines up.
+/// `x` with as many decimals as `like` ("0.25" -> 2), so "0.10 / 0.25 STRK" lines up.
 fn same_places(x: f64, like: &str) -> String {
     let places = like.split_once('.').map_or(0, |(_, f)| f.len()).min(18);
     format!("{x:.places$}")
 }
 
-/// Token balances, the session's token limits and whether swaps are on (pw.status `assets`, signer.token_status).
+/// Token balances and the session's token limits (pw.status `assets`, signer.token_status).
 fn tokens<'a>(p: theme::Pal, a: &Value) -> El<'a> {
     let mut col = column![].spacing(4);
     match a.get("token_support").and_then(Value::as_bool) {
         Some(false) => {
-            return text("tokens and swaps: contract too old (admin can redeploy)").size(SIZE_XS).color(p.faint).into();
+            return text("tokens: contract too old (admin can redeploy)").size(SIZE_XS).color(p.faint).into();
         }
         None => {
             if let Some(e) = model::s(a, &["error"]) {
@@ -344,68 +339,13 @@ fn tokens<'a>(p: theme::Pal, a: &Value) -> El<'a> {
         };
         col = col.push(text(line).size(SIZE_S).color(p.muted));
     }
-    let swaps = a.get("swaps").filter(|s| s.is_object());
-    let pairs: Vec<String> = swaps.map(|s| model::arr(s, &["pairs"]).iter().filter_map(|pr| Some(format!("{}/{}", pr.get(0)?.as_str()?, pr.get(1)?.as_str()?))).collect()).unwrap_or_default();
-    let line = match swaps.and_then(|s| s.get("enabled")).and_then(Value::as_bool) {
-        Some(true) if !pairs.is_empty() => format!("swaps on: {} (Uniswap v3)", pairs.join(", ")),
-        Some(true) => "swaps on, but no pair is allowed yet".to_owned(),
-        _ => "swaps off".to_owned(),
-    };
-    col.push(text(line).size(SIZE_XS).color(p.faint)).into()
-}
-
-/// The wallet's Aave position (pw.status `lending`, signer.lending_position): collateral, debt and health factor
-/// against the wallet's floor, then one line per asset. Absent when the chain has no Aave pool registered.
-fn aave<'a>(p: theme::Pal, l: &Value) -> El<'a> {
-    if let Some(e) = model::s(l, &["error"]) {
-        return text(format!("Aave: not read ({})", model::safe(e))).size(SIZE_XS).color(p.faint).into();
-    }
-    if l.get("lending_support").and_then(Value::as_bool) != Some(true) {
-        return text("Aave: contract too old (admin can redeploy)").size(SIZE_XS).color(p.faint).into();
-    }
-    let floor = model::s(l, &["min_health_factor"]).unwrap_or("?");
-    if l.get("enabled").and_then(Value::as_bool) != Some(true) {
-        return text("Aave lending off (the admin turns it on in Admin -> Lending)").size(SIZE_XS).color(p.faint).into();
-    }
-    let pos = |k: &str| model::s(l, &["position", k]).unwrap_or("?").to_owned();
-    let hf = model::s(l, &["position", "health_factor"]);
-    // Below the floor plus a margin the next borrow or withdraw is refused; below 1.0 Aave liquidates.
-    let hf_colour = match hf.and_then(|h| h.parse::<f64>().ok()).zip(floor.parse::<f64>().ok()) {
-        Some((h, _)) if h < 1.1 => p.danger,
-        Some((h, f)) if h < f => p.warn,
-        _ => p.muted,
-    };
-    let mut col = column![
-        row![
-            text(format!("Aave: ${} collateral · ${} debt · health factor", pos("collateral_usd"), pos("debt_usd"))).size(SIZE_S).color(p.muted),
-            text(model::safe(hf.unwrap_or("none (no debt)"))).size(SIZE_S).color(hf_colour),
-            text(format!("(floor {floor})")).size(SIZE_XS).color(p.faint),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-    ]
-    .spacing(4);
-    for a in model::arr(l, &["assets"]) {
-        let label = model::safe(model::s(a, &["label"]).unwrap_or("?"));
-        let g = |k: &str| model::s(a, &[k]).unwrap_or("?").to_owned();
-        let line = if model::s(a, &["symbol"]) == Some("ETH") {
-            format!("{} {label} supplied · {}% a year", g("supplied"), g("supply_apr_pct"))
-        } else {
-            let room = match model::s(a, &["borrow_problem"]) {
-                Some(why) => format!("cannot borrow now: {}", model::safe(why)),
-                None => format!("about {} more borrowable above the floor", g("max_borrow_now")),
-            };
-            format!("{} {label} borrowed · {}% a year · {room} · {} in the wallet", g("debt"), g("borrow_apr_pct"), g("wallet_balance"))
-        };
-        col = col.push(text(line).size(SIZE_XS).color(p.faint));
-    }
     col.into()
 }
 
 // ---------------------------------------------------------------- payments (pw.status / pw.payments.chain)
 
 /// The session wallet's payments, newest first. Until "check on chain" is pressed: the signer's local log from
-/// `pw.status` (no RPC). After: the contract's events merged with that log (payments_chain.py).
+/// `pw.status` (no RPC). After: the log checked against the chain (pw.payments.chain).
 fn payments(app: &App) -> El<'_> {
     use crate::payment::Msg;
     let p = app.ink();
@@ -424,14 +364,13 @@ fn payments(app: &App) -> El<'_> {
     }
     for r in &rows {
         let to = model::s(r, &["to"]).unwrap_or("");
-        let who: El<'_> = match (model::s(r, &["name"]), model::s(r, &["kind"])) {
-            (Some(n), _) => text(model::safe(n)).size(SIZE_M).font(UI_SEMIBOLD).into(),
-            (None, Some(k @ ("swap" | "aave" | "wrap"))) => text(match k { "aave" => "Aave", "wrap" => "wrap", _ => "swap" }).size(SIZE_M).font(UI_SEMIBOLD).color(p.muted).into(),
-            (None, _) => text(short(to)).size(SIZE_S).font(MONO).color(p.muted).into(),
+        let who: El<'_> = match model::s(r, &["name"]) {
+            Some(n) => text(model::safe(n)).size(SIZE_M).font(UI_SEMIBOLD).into(),
+            None => text(short(to)).size(SIZE_S).font(MONO).color(p.muted).into(),
         };
-        // `amount` names the asset ("5 USDC", "0.01 ETH -> 24.9 USDC"); older rows only have amount_eth.
+        // `amount` names the asset ("5 STRK", "2 ETH"); older rows only have amount_eth.
         let amount = match model::s(r, &["amount"]) {
-            Some(a) => model::safe(a).replace("->", "→"),
+            Some(a) => model::safe(a),
             None => format!("{} {}", model::s(r, &["amount_eth"]).unwrap_or("?"), app.auth.chain().native),
         };
         let status = model::s(r, &["status"]).unwrap_or("");

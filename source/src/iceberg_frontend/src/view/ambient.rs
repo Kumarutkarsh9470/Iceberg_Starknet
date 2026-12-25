@@ -190,7 +190,7 @@ impl shader::Program<Message> for Glows {
                 s.inside = false;
                 Some(shader::Action::request_redraw())
             }
-            // Another window took focus (e.g. the browser opened for MetaMask). Some compositors send no
+            // Another window took focus (e.g. the browser opened for the owner's wallet). Some compositors send no
             // CursorLeft then, and a background window gets few or no frames to fade in, so the light is
             // dropped at once instead of fading.
             Event::Window(window::Event::Unfocused) => {

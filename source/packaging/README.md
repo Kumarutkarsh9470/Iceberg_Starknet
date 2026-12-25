@@ -11,7 +11,7 @@ Run it on the platform you are building for. Linux x86_64/aarch64 and macOS arm6
 `iceberg` (the iced UI) embeds a gzip payload with:
 - the `iceberg-engine` host, linked to `../python/lib/libpython` through a relative rpath;
 - a relocatable CPython (python-build-standalone) with CPU-only torch and the other `requirements.txt` packages (minus pytest);
-- `src/`, `fixtures/`, `wallet/` and `contracts/artifacts/` from the working tree, including uncommitted changes;
+- `src/`, `fixtures/` and `contracts-starknet/artifacts/` from the working tree, including uncommitted changes;
 - `models/`, if it exists at build time.
 
 Ollama is not bundled. Install it and pull the models as described in SETUP.md.

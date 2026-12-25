@@ -35,14 +35,9 @@ mod engine;
 mod model;
 mod paths;
 mod payment;
-mod private;
-mod secrets;
-mod phone;
 mod gmail;
 mod icons;
-mod proc;
 mod theme;
-mod tor;
 mod view;
 mod widget;
 
@@ -104,8 +99,8 @@ fn main() -> iced::Result {
             size: Size::new(WINDOW_SIZE.0, WINDOW_SIZE.1),
             min_size: Some(Size::new(WINDOW_MIN_SIZE.0, WINDOW_MIN_SIZE.1)),
             icon: app_icon(),
-            // The close button sends Message::Quit instead: the app stops the engine and Tor, then
-            // closes the window and ends the process (App::quit).
+            // The close button sends Message::Quit instead: the app stops the engine, then closes the
+            // window and ends the process (App::quit).
             exit_on_close_request: false,
             ..window::Settings::default()
         })

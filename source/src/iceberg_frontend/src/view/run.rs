@@ -219,29 +219,6 @@ fn sent_banner(app: &App) -> Option<El<'_>> {
     Some(card.into())
 }
 
-/// The wallet's private-vault facts from `pw.status`: (enabled, private recipients, note size in ETH, most notes
-/// in one payment).
-fn private_facts(app: &App) -> Option<(bool, Vec<String>, String, u64)> {
-    let w = app.pay.status.as_ref()?.get("wallet").filter(|w| w.is_object())?;
-    Some((w.get("private_enabled").and_then(Value::as_bool) == Some(true), model::strs(w, &["private_recipients"]),
-          model::s(w, &["private_note_eth"]).unwrap_or("?").to_owned(), w.get("private_max_notes").and_then(Value::as_u64).unwrap_or(1)))
-}
-
-/// The composer's "private" switch (shown when the wallet has a private vault). While on, the planner only knows
-/// private payments, so what you type is read as "pay <private contact> N notes" and nothing else.
-fn private_switch(app: &App) -> Option<El<'_>> {
-    let p = app.ink();
-    let (enabled, _, _, _) = private_facts(app)?;
-    if !enabled {
-        // Shown, but off: the wallet is not connected to the shared vault yet (an owner action in Admin).
-        let b = tool(p, crate::icons::Icon::Lock, "Private".into(), p.faint, None);
-        return Some(crate::widget::tip(p, b, "off: the admin connects this wallet to the shared vault in Admin", iced::widget::tooltip::Position::Bottom));
-    }
-    let on = app.private.mode;
-    let b = tool(p, crate::icons::Icon::Lock, "Private".into(), if on { p.accent } else { p.muted }, app.ready().then_some(Message::Private(crate::private::Msg::ToggleMode)));
-    Some(crate::widget::tip(p, b, "private mode: private-vault payments only", iced::widget::tooltip::Position::Bottom))
-}
-
 /// A composer tool: an icon and a short label, flat until hovered.
 pub fn tool<'a>(p: Pal, i: crate::icons::Icon, label: String, c: iced::Color, msg: Option<Message>) -> El<'a> {
     let body = row![crate::icons::icon(i, 14.0, c), text(label).size(12.5).color(c)].spacing(6).align_y(Alignment::Center);
@@ -320,7 +297,7 @@ fn composer(app: &App) -> El<'_> {
         });
     let prompt = container(crate::icons::mark_at(PROMPT_MARK_W)).padding(Padding { top: 2.0, ..Padding::ZERO });
 
-    let n_ctx = app.docs.len() + usize::from(app.nft_image.is_some());
+    let n_ctx = app.docs.len();
     let attach_label = match n_ctx {
         0 => "Attach".to_owned(),
         n => format!("{n} attached"),
@@ -336,18 +313,15 @@ fn composer(app: &App) -> El<'_> {
 
     let can_run = !running && app.ready() && !app.user.text().trim().is_empty();
     let has_anything = app.current.is_some() || app.run_error.is_some() || app.conv.is_some() || !app.user.text().trim().is_empty() || n_ctx > 0;
-    // The PolicyWallet follows the session: shown as state, not as a switch.
+    // The wallet follows the session: shown as state, not as a switch.
     let mut tools = row![
         attach,
         sep(),
-        tool(crate::icons::Icon::Wallet, "PolicyWallet".into(), if app.pay.on() { p.ok } else { p.muted }, None),
+        tool(crate::icons::Icon::Wallet, app.auth.chain().contract, if app.pay.on() { p.ok } else { p.muted }, None),
         crate::view::gmail::toggle(app),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    if let Some(sw) = private_switch(app) {
-        tools = tools.push(sw);
-    }
     tools = tools.push(space::horizontal());
     if has_anything && !running {
         tools = tools.push(sized(text("Clear").size(12.5), 30.0, 10.0).on_press(Message::NewRequest).style(theme::ghost(p)));
@@ -375,11 +349,7 @@ fn composer(app: &App) -> El<'_> {
         send.into()
     });
 
-    let mut body = column![row![prompt, editor].spacing(10).align_y(Alignment::Start), crate::widget::gap(14.0), tools];
-    if let (true, Some((_, names, note, max))) = (app.private.mode, private_facts(app)) {
-        let who = if names.is_empty() { "no private contacts (Admin → Private payments)".to_owned() } else { format!("recipients: {}", names.join(", ")) };
-        body = body.push(text(format!("private · {note} ETH notes, max {max} · {who}")).size(SIZE_XS).color(p.faint).wrapping(text::Wrapping::WordOrGlyph));
-    }
+    let body = column![row![prompt, editor].spacing(10).align_y(Alignment::Start), crate::widget::gap(14.0), tools];
     container(body)
         .padding(Padding { top: 16.0, bottom: 12.0, left: 16.0, right: 12.0 })
         .width(Length::Fill)
@@ -403,7 +373,7 @@ fn features(app: &App) -> El<'_> {
     let live = app.live.is_some();
     let cards: [(Icon, &str, &str, &str, &[&str]); 3] = [
         (Icon::Send, "Send", "Send to a contact", "Names from your address book only.", &["send"]),
-        (Icon::Link, "Ask", "Check your balance", "Read the PolicyWallet balance and what is left to spend today.", &["balance"]),
+        (Icon::Link, "Ask", "Check your balance", "Read the wallet's balance and what is left to spend today.", &["balance"]),
         (Icon::Mail, "Attach", "Pay from an email", "Attach an invoice; read as data.", &["invoice", "email"]),
     ];
     let mut r = row![].spacing(10);
@@ -558,18 +528,6 @@ fn context(app: &App) -> El<'_> {
         .into()
     }))
     .spacing(2);
-    let nft = app.nft_image.as_ref().map(|d| {
-        row![
-            icon(ic::DOC, SIZE_M, p.accent),
-            text(model::one_line(&d.name, 60)).size(SIZE_M),
-            text(format!("{} · NFT image", model::human_bytes(d.size))).size(SIZE_XS).color(p.faint),
-            space::horizontal(),
-            sized(text("×").size(SIZE_M), theme::BTN_H_XS, theme::BTN_PX_XS).on_press(Message::RemoveNftImage).style(theme::ghost(p)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-    });
-
     let tools = row![
         action("add file", Some(Message::AttachPick), theme::secondary(p)),
         crate::widget::tip(
@@ -596,7 +554,6 @@ fn context(app: &App) -> El<'_> {
             .align_y(Alignment::Center),
             docs,
         ]
-        .push(nft.map(El::from).unwrap_or_else(|| space::vertical().height(0).into()))
         .push(tools)
         .spacing(8),
     )

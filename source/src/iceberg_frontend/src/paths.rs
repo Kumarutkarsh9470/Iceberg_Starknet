@@ -12,8 +12,6 @@ pub const DATA_FOLDER: &str = if cfg!(target_os = "linux") { "iceberg" } else { 
 pub const ENV_OLLAMA_BIN: &str = "ICEBERG_OLLAMA_BIN";
 pub const ENV_PLANNER_HOST: &str = "ICEBERG_PLANNER_HOST";
 pub const ENV_QLLM_HOST: &str = "ICEBERG_QLLM_HOST";
-/// Read by src/app_paths.py.
-pub const ENV_NODE_BIN: &str = "ICEBERG_NODE_BIN";
 /// `iceberg --doctor`: hash every shipped file against BUILD_INFO.json, print the result, exit.
 pub const DOCTOR_FLAG: &str = "--doctor";
 /// `iceberg --smoke [op params-json]...`: set up as the app does, start the engine, send each op, print the replies as
@@ -27,8 +25,8 @@ pub const SMOKE_TIMEOUT_S: u64 = 900;
 //   <root>/BUILD_INFO.json      version, commit, manifest hash, sha256 of every file below
 //   <root>/bin/                 iceberg, iceberg-engine
 //   <root>/python/              python-build-standalone + the locked wheels
-//   <root>/app/                 src/, fixtures/, wallet/, contracts/artifacts/, torrc, models/
-//   <root>/runtime/<name>/      ollama, node, tor, cvc5, cedar
+//   <root>/app/                 src/, fixtures/, contracts-starknet/artifacts/, models/
+//   <root>/runtime/<name>/      ollama, cvc5, cedar
 //
 // <root> is the folder above bin/ (Windows, Linux) or Iceberg.app/Contents/Resources (macOS, where the UI itself sits
 // in Contents/MacOS). In a checkout none of this runs: every launcher keeps finding the repository as before.
@@ -49,7 +47,7 @@ pub fn install_root() -> Option<PathBuf> {
         .find(|r| r.join(BUILD_INFO).is_file())
 }
 
-/// Installed app: create the data dir, point every launcher (engine, Python, Tor, Ollama, Node,
+/// Installed app: create the data dir, point every launcher (engine, Python, Ollama, Node,
 /// Cedar, cvc5) at the shipped copies and the data dir, and make the data dir the working directory. A variable the
 /// user already set wins. Must run first in main, before any thread exists (it sets environment variables).
 pub fn setup() -> Result<(), String> {
@@ -75,10 +73,6 @@ pub fn setup() -> Result<(), String> {
         (crate::engine::ENV_PYTHON_HOME, python.clone()),
         ("PYTHONHOME", python.clone()),
         ("ICEBERG_PYTHONPATH", PathBuf::from(format!("{}{sep}{}", app.join("src").display(), app.display()))),
-        (crate::tor::ENV_BIN, first_file(&[x(rt.join("tor").join("tor")), x(rt.join("tor").join("tor").join("tor"))])),
-        (crate::tor::ENV_ROOT, app.clone()),
-        (crate::tor::ENV_STATE_DIR, data.join("network")),
-        (ENV_NODE_BIN, first_file(&[x(rt.join("node").join("node")), rt.join("node").join("bin").join("node")])),
         (ENV_OLLAMA_BIN, first_file(&[x(rt.join("ollama").join("ollama")), rt.join("ollama").join("bin").join("ollama")])),
         ("CVC5", first_file(&[x(rt.join("cvc5").join("bin").join("cvc5")), x(rt.join("cvc5").join("cvc5"))])),
         ("GMAIL_CREDENTIALS_PATH", data.join("credentials.json")),
@@ -154,9 +148,8 @@ fn private_dir(dir: &Path) -> Result<(), String> {
 }
 
 /// Windows: put this process in a job that kills every process in it when the last handle closes, so the engine,
-/// the model servers and Tor end with the app even when it crashes or is killed. Children join the
-/// job when they are created. (Linux and macOS: the engine stops its model servers on exit, and Tor watches this
-/// process's pid.)
+/// the model servers end with the app even when it crashes or is killed. Children join the job when they are
+/// created. (Linux and macOS: the engine stops its model servers on exit.)
 fn kill_children_with_me() {
     #[cfg(windows)]
     unsafe {

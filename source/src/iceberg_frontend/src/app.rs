@@ -17,8 +17,6 @@ pub const ENV_TRACE: &str = "ICEBERG_UI_TRACE";
 pub const TRACE_SLOW_MS: u64 = 16;
 /// Longest conversation reply the UI sends (the engine enforces the same cap).
 pub const CONV_REPLY_CHARS: usize = 1000;
-/// Largest image attached for an NFT mint (the engine's MAX_NFT_IMAGE_BYTES; it shrinks the image itself).
-pub const MAX_NFT_IMAGE_BYTES: u64 = 5_000_000;
 
 // Application state and the update loop. Views live in `view/`; they read `App` and emit `Message`.
 
@@ -40,7 +38,7 @@ use crate::theme::{Pal, Tone};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// Logged out: log in as the admin (MetaMask) or to a session (wallet name + password).
+    /// Logged out: log in as the admin (Argent X or Braavos) or to a session (wallet name + password).
     Login,
     Run,
     /// The query being processed or its result: live pipeline, conversation, payment card.
@@ -48,8 +46,6 @@ pub enum Page {
     History,
     Rules,
     Wallet,
-    /// Private-vault address and receiving private payments (a session).
-    Private,
     Admin,
     Log,
 }
@@ -274,7 +270,7 @@ impl RuleForm {
         RuleForm {
             template: "max_tx".into(),
             amount: String::new(),
-            unit: "ETH".into(),
+            unit: "STRK".into(),
             scope: String::new(),
             contact: None,
             address: String::new(),
@@ -312,10 +308,6 @@ pub struct App {
     pub now: Instant,
 
     pub engine: Option<Arc<Engine>>,
-    /// The launch screen is up: the app waits for its Tor client (connected or given up on) before it starts the engine.
-    pub tor_wait: bool,
-    /// The Tor client the app starts at launch (tor.rs); stopped when the app exits.
-    pub tor: crate::tor::Tor,
     pub generation: u64,
     pub conn: Conn,
     pub logs: VecDeque<String>,
@@ -329,8 +321,6 @@ pub struct App {
     pub user: text_editor::Content,
     pub show_context: bool,
     pub docs: Vec<Doc>,
-    /// An image attached for an NFT mint: sent beside the segments, never read by the planner or the extractor.
-    pub nft_image: Option<Doc>,
     pub label: String,
     pub live: Option<Live>,
     pub current: Option<Loaded>,
@@ -356,7 +346,7 @@ pub struct App {
     pub history: Vec<Value>,
     pub history_dir: String,
     pub history_filter: String,
-    /// history.traces: whether this PC account keeps full diagnostic traces, and until when (None: not asked yet).
+    /// history.traces: whether full diagnostic traces are kept, and until when (None: not asked yet).
     pub traces: Option<Value>,
     pub selected: Option<String>,
     pub detail: Option<Loaded>,
@@ -371,15 +361,11 @@ pub struct App {
 
     /// Who is logged in (auth.rs): decides the tabs and which engine ops the UI calls.
     pub auth: crate::auth::Auth,
-    pub phone: crate::phone::Phone,
-    /// Admin page: PolicyWallets, the active one, and the owner action waiting for MetaMask (admin.rs).
+    /// Admin page: IcebergAccounts, the active one, and the owner action waiting for the owner's signature (admin.rs).
     pub admin: crate::admin::Admin,
-    /// PolicyWallet on Home: the "use" switch, the active wallet's status and the payment waiting for approval.
+    /// The wallet on Home: the "use" switch, the active wallet's status and the payment waiting for approval.
     pub pay: crate::payment::Pay,
-    pub private: crate::private::Private,
     pub gmail: crate::gmail::Gmail,
-    /// The account page's secret box (vault.*).
-    pub secrets: crate::secrets::Secrets,
 
     pub toasts: Vec<Toast>,
     next_toast: u64,
@@ -395,16 +381,8 @@ pub struct App {
     pub born: Instant,
     pub entered: Instant,
     pub focused: bool,
-    /// The dive between W9 (log in) and W10 (create account), while it plays (`view::dive`), and which of the two the
-    /// last frame showed, so a change of screen starts it.
-    pub dive: Option<crate::view::dive::Dive>,
-    was_below: bool,
-    /// Debug script `divefreeze`: the dive drawn at a fixed progress.
-    pub dive_freeze: Option<f32>,
     /// W11.1, the loading screen: since when a password has been checked (`view::account::loader`).
     pub loading_since: Option<Instant>,
-    /// The loading screen started on the log-in screen (an account password), so it opens with the photo's surge.
-    pub loading_gate: bool,
     /// The hand-off after the loading screen: when it started, and the rings' angles and halo at that moment.
     pub loading_out: Option<(Instant, f32, f32, f32)>,
     /// The loading screen is closing a sent payment (its transaction, shortened, for the status chip): when it ends,
@@ -415,8 +393,6 @@ pub struct App {
     /// Shown on the session home until it is dismissed or the next request is sent, so a payment that went out is
     /// never mistaken for one that did not.
     pub last_sent: Option<(bool, String, String)>,
-    /// Logged out of the account: W9 comes back with the photo covering the panel, then narrowing to its place.
-    pub back_since: Option<Instant>,
 
     script: VecDeque<Cmd>,
     script_at: Instant,
@@ -426,7 +402,6 @@ pub struct App {
 pub enum Op {
     Status,
     Samples,
-    Run,
     /// run.stop: the reply only matters if it failed (the stopped request answers for itself).
     Stop,
     History,
@@ -446,10 +421,7 @@ pub enum Op {
     Admin(crate::admin::AOp),
     Auth(crate::auth::AuOp),
     Pay(crate::payment::POp),
-    Private(crate::private::POp),
-    Phone(crate::phone::PhOp),
     Gmail(crate::gmail::GOp),
-    Secrets(crate::secrets::SOp),
 }
 
 #[derive(Debug, Clone)]
@@ -473,8 +445,6 @@ pub enum Field {
 pub enum Message {
     /// Debug builds only (devscript `fakesession`): pretend a session is logged in, to render the logged-in pages.
     DevSession(&'static str),
-    /// Debug script: hold the dive at this progress (0..=1 camera, past 1 = the bubbles' tail), or let it run.
-    DevDiveFreeze(Option<f32>),
     Life(u64, Lifecycle),
     Reply(u64, Op, Reply),
     Nav(Page),
@@ -483,9 +453,7 @@ pub enum Message {
     ToggleDebug,
     RestartEngine,
     StartModels,
-    /// The launch screen's "continue without Tor": go on with Tor off now.
-    TorSkip,
-    /// The window's close button: stop the engine and Tor, then end the process (App::quit).
+    /// The window's close button: stop the engine, then end the process (App::quit).
     Quit,
 
     User(text_editor::Action),
@@ -496,7 +464,6 @@ pub enum Message {
     PasteQuoted,
     Pasted(Option<String>),
     RemoveDoc(usize),
-    RemoveNftImage,
     Example(usize),
     Label(String),
     Run,
@@ -539,10 +506,7 @@ pub enum Message {
     Admin(crate::admin::Msg),
     Auth(crate::auth::Msg),
     Pay(crate::payment::Msg),
-    Private(crate::private::Msg),
-    Phone(crate::phone::Msg),
     Gmail(crate::gmail::Msg),
-    Secrets(crate::secrets::Msg),
 
     Tick(Instant),
     Measured(&'static str, f32),
@@ -589,16 +553,11 @@ pub enum Shortcut {
 
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
-        // Tor first: while it connects, the launch screen is up and the engine waits.
-        let tor = crate::tor::Tor::start();
-        let tor_wait = tor.connecting();
         let mut app = App {
             pal: Pal::DARK,
             page: Page::Login,
             now: Instant::now(),
             engine: None,
-            tor_wait,
-            tor,
             generation: 0,
             conn: Conn::Starting,
             logs: VecDeque::new(),
@@ -610,7 +569,6 @@ impl App {
             user: text_editor::Content::new(),
             show_context: false,
             docs: Vec::new(),
-            nft_image: None,
             label: String::new(),
             live: None,
             current: None,
@@ -638,10 +596,7 @@ impl App {
             auth: crate::auth::Auth::new(),
             admin: crate::admin::Admin::new(),
             pay: crate::payment::Pay::new(),
-            private: crate::private::Private::new(),
-            phone: crate::phone::Phone::new(),
             gmail: crate::gmail::Gmail::new(),
-            secrets: crate::secrets::Secrets::default(),
             toasts: Vec::new(),
             next_toast: 0,
             heights: std::collections::HashMap::new(),
@@ -650,65 +605,27 @@ impl App {
             dev_fake: false,
             entered: Instant::now(),
             focused: true,
-            dive: None,
-            was_below: false,
-            dive_freeze: None,
             loading_since: None,
-            loading_gate: false,
             loading_out: None,
             sent_loader: None,
             last_sent: None,
-            back_since: None,
             script: devscript::load(),
             script_at: Instant::now() + Duration::from_millis(1500),
         };
-        let line = app.tor.describe();
-        app.log(line);
-        let task = if app.tor_gate() { Task::none() } else { app.start_engine() };
+        let task = app.start_engine();
         (app, task)
     }
 
-    /// The launch screen is up: the app waits for its Tor client before starting the engine.
-    pub fn tor_gate(&self) -> bool {
-        self.tor_wait
-    }
-
-    /// The window was closed. The engine and Tor are stopped here, on their own thread, and that thread then ends the
-    /// process: observed 2026-12-02, after the window closed the process sometimes stayed alive without ever dropping
-    /// the app, so its child processes were never asked to stop. The window closes at once; the process ends when Tor
-    /// has stopped (tor::STOP_GRACE_MS at most), or earlier if the normal exit gets there first, in which case Tor
-    /// still stops by itself (`__OwningControllerProcess`).
+    /// The window was closed. The engine is stopped here and a thread then ends the process: observed 2026-12-02,
+    /// after the window closed the process sometimes stayed alive without ever dropping the app, so its child
+    /// processes were never asked to stop. The window closes at once.
     fn quit(&mut self) -> Task<Message> {
+        // `process::exit` runs no destructors, so everything that owns a child process is stopped here by hand.
         if let Some(engine) = self.engine.take() {
             engine.kill();
         }
-        // `process::exit` runs no destructors, so everything that owns a child process is stopped here by hand.
-        let tor = std::mem::replace(&mut self.tor, crate::tor::Tor::none());
-        std::thread::spawn(move || {
-            drop(tor);
-            std::process::exit(0);
-        });
+        std::thread::spawn(|| std::process::exit(0));
         window::latest().and_then(window::close)
-    }
-
-    /// While the launch screen is up: read Tor's progress, and once it is connected or given up on, start the engine.
-    /// `skip` is the user's "continue without Tor".
-    fn follow_tor(&mut self, skip: bool) -> Task<Message> {
-        if !self.tor_gate() {
-            return Task::none();
-        }
-        if skip {
-            self.tor.skip();
-        }
-        if let crate::tor::Phase::Connecting { .. } = self.tor.poll() {
-            return Task::none();
-        }
-        self.tor_wait = false;
-        let line = self.tor.describe();
-        self.log(line);
-        self.now = Instant::now();
-        self.entered = self.now;
-        self.start_engine()
     }
 
     pub fn title(&self) -> String {
@@ -820,7 +737,6 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
-        self.follow_dive();
         self.follow_loading();
         task
     }
@@ -831,7 +747,6 @@ impl App {
         self.pay.flow = None;
         self.user = text_editor::Content::new();
         self.docs.clear();
-        self.nft_image = None;
         self.label.clear();
         self.current = None;
         self.run_error = None;
@@ -845,20 +760,16 @@ impl App {
     /// Show the loading screen while a password is checked, and for at least `LOADER_MIN_MS`; the next screen then fades in.
     fn follow_loading(&mut self) {
         use crate::view::account;
-        // An account password plays the photo's surge and the loading screen only once it is accepted (a wrong one
-        // stays on the form with its error); the button reads "Checking…" meanwhile. A session password shows the
-        // loading screen while it is checked.
-        let gate_ok = std::mem::take(&mut self.auth.acct_login_ok);
+        // A session password shows the loading screen while it is checked.
         let pending = self.pay.login_pending;
         let now = Instant::now();
         match self.loading_since {
-            None if pending || gate_ok => {
+            None if pending => {
                 self.now = now;
                 self.loading_since = Some(now);
-                self.loading_gate = gate_ok;
                 self.loading_out = None;
             }
-            Some(t) if !pending && now.saturating_duration_since(t) >= Duration::from_millis(account::min_ms(self.loading_gate)) => {
+            Some(t) if !pending && now.saturating_duration_since(t) >= Duration::from_millis(account::min_ms()) => {
                 let (outer, inner, halo) = account::spin(self, now);
                 self.loading_since = None;
                 self.loading_out = Some((now, outer, inner, halo));
@@ -873,19 +784,6 @@ impl App {
         }
         if self.loading_out.is_some_and(|(t, ..)| now.saturating_duration_since(t) >= Duration::from_millis(account::OUTRO_MS)) {
             self.loading_out = None;
-        }
-        if self.dive_freeze.is_none() && self.back_since.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(account::BACK_MS)) {
-            self.back_since = None;
-        }
-    }
-
-    /// Start the dive (or turn it around) when the logged-out screens switch between log in and create account.
-    fn follow_dive(&mut self) {
-        let below = self.auth.below();
-        if below != self.was_below {
-            self.was_below = below;
-            self.now = Instant::now();
-            self.dive = Some(crate::view::dive::Dive::steer(self.dive, below, self.now));
         }
     }
 
@@ -906,10 +804,6 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
-        // The launch screen covers the app and the engine has not started: keyboard shortcuts and dropped files wait.
-        if self.tor_gate() && matches!(message, Message::Shortcut(_) | Message::FileDropped(_)) {
-            return Task::none();
-        }
         match message {
             Message::Life(generation, life) if generation == self.generation => self.on_life(life),
             Message::Life(..) => Task::none(),
@@ -919,107 +813,50 @@ impl App {
                 }
                 self.on_reply(op, reply)
             }
-            Message::DevDiveFreeze(t) => {
-                self.dive_freeze = t;
-                Task::none()
-            }
             Message::DevSession(mode) => {
                 self.dev_fake = true;
-                let acct = json!({"address": "0x9F2c41aa00000000000000000000000000003C1a", "label": "sanika"});
-                let qr = iced::widget::qr_code::Data::new("http://192.168.1.20:8765/p?k=demo-ticket-0123456789").ok();
                 match mode {
-                    "create" => {
-                        self.auth.status = Some(json!({"accounts": [acct]}));
-                        self.auth.acct_create_token = Some("demo".into());
-                        self.auth.acct_create_qr = qr;
-                        self.auth.acct_create_opened = false;
-                    }
-                    "gatemenu" | "gatelogin" => {
-                        let other = json!({"address": "0x41fC0900000000000000000000000000000Be2B7", "label": "lab funds"});
-                        self.auth.status = Some(json!({"accounts": [acct, other]}));
-                        self.auth.acct_addr = "0x9F2c41aa00000000000000000000000000003C1a".into();
-                        self.auth.acct_menu = mode == "gatemenu";
-                        // "gatelogin": the account password was sent and is being checked.
-                        self.auth.acct_login_pending = mode == "gatelogin";
-                        self.auth.busy = mode == "gatelogin";
-                    }
-                    "gateok" => {
-                        self.auth.acct_login_pending = false;
-                        self.auth.busy = false;
-                        self.auth.acct_login_ok = true;
-                        self.auth.status = Some(json!({"account": acct, "accounts": [acct]}));
-                        self.pay.status = Some(json!({"wallets": [
-                            {"id": "a", "label": "team payments", "has_contract": true, "wallet": "0x5aD1e4000000000000000000000000000000b9C2", "phone_seconds": 11520},
-                            {"id": "b", "label": "research grants", "has_contract": true, "wallet": "0x8E03aa0000000000000000000000000000004aD1", "phone_seconds": 0}
-                        ]}));
-                        self.pay.overview = Some(json!({"wallets": [
-                            {"id": "a", "balance_eth": "1.2046", "paused": false, "daily_eth": "0.5", "spent_today_eth": "0.12", "last": null},
-                            {"id": "b", "balance_eth": "3.5", "paused": false, "daily_eth": "1", "spent_today_eth": "0.6", "last": null}
-                        ]}));
-                    }
                     "many" => {
-                        self.auth.status = Some(json!({"account": acct, "accounts": [acct]}));
-                        let names = ["nap", "receiver", "sender", "swap_test", "xyz", "payroll", "grants", "petty cash", "ops"];
+                        // The logged-out home with more wallets than fit (the list scrolls).
+                        let names = ["nap", "receiver", "sender", "xyz", "payroll", "grants", "petty cash", "ops"];
                         let ws: Vec<Value> = names.iter().enumerate().map(|(i, n)| json!({"id": n, "label": n, "has_contract": true,
-                            "wallet": format!("0x{:02}d24cb300000000000000000000000000002BF6", i), "phone_seconds": if i == 0 { json!(0) } else { Value::Null }})).collect();
-                        let figs: Vec<Value> = names.iter().map(|n| json!({"id": n, "balance_eth": "0.05", "paused": false, "daily_eth": "0.1", "spent_today_eth": "0.02", "last": null})).collect();
+                            "wallet": format!("0x0{:02}d24cb3{}2bf6", i, "0".repeat(51))})).collect();
                         self.pay.status = Some(json!({"wallets": ws}));
-                        self.pay.overview = Some(json!({"wallets": figs}));
                     }
-                    "back" => {
-                        self.auth.status = Some(json!({"accounts": [acct]}));
-                        self.auth.acct_addr = "0x9F2c41aa00000000000000000000000000003C1a".into();
-                        self.now = Instant::now();
-                        self.back_since = Some(self.now);
-                    }
-                    "account" | "loading" => {
-                        self.auth.status = Some(json!({"account": acct, "accounts": [acct]}));
+                    "home" | "loading" => {
+                        // The logged-out home with two wallets, the first chosen (its password field open).
                         self.pay.status = Some(json!({"wallets": [
-                            {"id": "a", "label": "team payments", "has_contract": true, "wallet": "0x5aD1e4000000000000000000000000000000b9C2", "phone_seconds": 11520},
-                            {"id": "b", "label": "research grants", "has_contract": true, "wallet": "0x8E03aa0000000000000000000000000000004aD1", "phone_seconds": 0}
-                        ]}));
-                        self.pay.overview = Some(json!({"wallets": [
-                            {"id": "a", "balance_eth": "1.2046", "paused": false, "daily_eth": "0.5", "spent_today_eth": "0.12", "remaining_today_eth": "0.38",
-                             "last": {"to": "0x41fC0900000000000000000000000000000Be2B7", "amount": "0.05 ETH", "time": "2026-12-01 09:42 UTC"}},
-                            {"id": "b", "balance_eth": "3.5", "paused": false, "daily_eth": "1", "spent_today_eth": "0.6", "remaining_today_eth": "0.4", "last": null}
+                            {"id": "a", "label": "team payments", "has_contract": true, "wallet": format!("0x05ad1e4{}b9c2", "0".repeat(53))},
+                            {"id": "b", "label": "research grants", "has_contract": true, "wallet": format!("0x08e03aa{}4ad1", "0".repeat(53))}
                         ]}));
                         self.pay.login_name = "team payments".into();
                         // "loading": hold W11.1 up (a session login that never answers).
                         self.pay.login_pending = mode == "loading";
                     }
-                    "adminphone" => {
-                        self.auth.status = Some(json!({"account": acct, "accounts": [acct]}));
-                        self.auth.token = Some("demo".into());
-                        self.auth.by_phone = true;
-                        self.auth.phone_opened = true;
-                        self.auth.qr = qr;
-                    }
                     "adminpage" => {
                         // Admin page layout (Figma W8) with pretend data: two wallets, one selected, an owner action waiting.
-                        self.auth.status = Some(json!({"account": acct, "accounts": [acct]}));
-                        self.auth.token = Some("demo".into());
+                        self.auth.status = Some(json!({"role": "admin", "admin": "0xA11cE0000000000000000000000000000009f3E"}));
                         self.admin.list = Some(json!({
                             "profiles": [
-                                {"id": "a", "label": "team payments", "active": true, "chain_id": 11155111, "wallet": "0x5aD1e4000000000000000000000000000000b9C2"},
-                                {"id": "b", "label": "research grants", "chain_id": 11155111, "wallet": "0x8E03aa0000000000000000000000000000004aD1"},
-                                {"id": "c", "label": "Imported", "chain_id": 11155111}
+                                {"id": "a", "label": "team payments", "active": true, "chain_id": "SN_SEPOLIA", "wallet": "0x0000000000000000000000005ad1e4000000000000000000000000000000b9c2"},
+                                {"id": "b", "label": "research grants", "chain_id": "SN_SEPOLIA", "wallet": "0x0000000000000000000000008e03aa0000000000000000000000000000004ad1"},
+                                {"id": "c", "label": "new wallet", "chain_id": "SN_SEPOLIA"}
                             ],
-                            "chains": [{"id": 11155111, "label": "Sepolia"}], "can_deploy": true,
-                            "rpc": {"host": "eth-sepolia.g.alchemy.com", "source": "saved", "origin": "own", "preset": "alchemy", "external": false,
-                                    "presets": [{"id": "local", "label": "Local RPC Handler"}, {"id": "alchemy", "label": "Alchemy Sepolia"}]}
+                            "chains": [{"id": "SN_SEPOLIA", "label": "Starknet Sepolia"}], "can_deploy": true,
+                            "features": ["withdraw", "send_token", "fee_caps", "timelock", "verified_reads"],
+                            "rpc": {"host": "127.0.0.1", "source": "saved", "origin": "own", "preset": "devnet", "external": false,
+                                    "presets": [{"id": "devnet", "label": "Local starknet-devnet (127.0.0.1:5050)"}, {"id": "publicnode-sepolia", "label": "Public provider: PublicNode"}]}
                         }));
                         self.admin.selected = Some("a".into());
                         self.admin.status_for = Some("a".into());
                         self.admin.status = Some(json!({
-                            "profile": {"label": "team payments", "active": true, "chain_id": 11155111, "wallet": "0x5aD1e4000000000000000000000000000000b9C2",
-                                        "session_address": "0x7d2c00000000000000000000000000000000e41a", "owner": "0xA11cE0000000000000000000000000000009F3E"},
-                            "policy": {"per_tx": "0.10", "daily": "0.25", "session_expires_at": "4 Dec 18:00"},
-                            "chain": {"owner": "0xA11cE0000000000000000000000000000009F3E", "balance_eth": "0.842", "session_gas_eth": "0.012", "paused": false,
-                                      "session_key": "0x7d2c00000000000000000000000000000000e41a", "session_is_ours": true, "per_tx_eth": "0.10", "daily_eth": "0.25",
-                                      "remaining_today_eth": "0.15", "session_expires_at": "4 Dec 18:00",
-                                      "vault": "0x4ad9b8c300000000000000000000000000000ca63", "vault_note_eth": "0.01", "vault_daily_eth": "0.05"},
-                            "recipients": [{"name": "alice", "address": "0x5290840000000000000000000000000000069EE7"}, {"name": "bob", "address": "0x41fC0900000000000000000000000000000Be2B7"}],
-                            "shared_vault": {"address": "0x4ad9b8c300000000000000000000000000000ca63", "note_eth": "0.01"}
+                            "profile": {"label": "team payments", "active": true, "chain_id": "SN_SEPOLIA", "wallet": "0x0000000000000000000000005ad1e4000000000000000000000000000000b9c2",
+                                        "session_address": "0x0000000000000000000000007d2c00000000000000000000000000000000e41a", "owner": "0xA11cE0000000000000000000000000000009F3E"},
+                            "policy": {"per_tx": "10", "daily": "25", "session_expires_at": "4 Dec 18:00"},
+                            "chain": {"owner": "0xA11cE0000000000000000000000000000009F3E", "balance_eth": "84.2", "paused": false,
+                                      "session_key": "0x0000000000000000000000007d2c00000000000000000000000000000000e41a", "session_is_ours": true, "per_tx_eth": "10", "daily_eth": "25",
+                                      "remaining_today_eth": "15", "session_expires_at": "4 Dec 18:00", "fee_per_tx": "1", "fee_daily": "10", "delay": 0},
+                            "recipients": [{"name": "alice", "address": "0x0000000000000000000000005290840000000000000000000000000000069ee7"}, {"name": "bob", "address": "0x00000000000000000000000041fc0900000000000000000000000000000be2b7"}]
                         }));
                         self.admin.action = Some(json!({"state": "waiting", "title": "set session key and limits"}));
                         self.page = Page::Admin;
@@ -1029,13 +866,13 @@ impl App {
                         self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
                         let ok = mode == "draftok";
                         self.conv = Some(json!({"id": "c1", "revision": 1, "open": true,
-                            "draft": {"action": "transfer", "label": "Transfer", "network": "Sepolia", "paused": false, "fields": [
+                            "draft": {"action": "transfer", "label": "Transfer", "network": "Starknet Sepolia", "paused": false, "fields": [
                                 {"name": "amount", "label": "Amount", "value": "0.001", "unresolved": null},
-                                {"name": "asset", "label": "Asset", "value": if ok { json!("ETH") } else { Value::Null }, "unresolved": null},
+                                {"name": "asset", "label": "Asset", "value": if ok { json!("STRK") } else { Value::Null }, "unresolved": null},
                                 {"name": "recipient", "label": "Recipient", "value": "acc1", "unresolved": null}]},
-                            "question": if ok { Value::Null } else { json!({"text": "Which asset would you like to send?", "options": ["ETH", "USDC", "WETH"], "confirmation": null}) },
+                            "question": if ok { Value::Null } else { json!({"text": "Which asset would you like to send?", "options": ["STRK", "ETH", "USDC"], "confirmation": null}) },
                             "notice": null, "turns": [{"user": "pay 0.001 to acc1", "result": "Transfer draft updated"}],
-                            "command": if ok { json!("send 0.001 ETH to acc1") } else { Value::Null }, "can_submit": ok,
+                            "command": if ok { json!("send 0.001 STRK to acc1") } else { Value::Null }, "can_submit": ok,
                             "submit_label": "run reviewed draft", "prepared": false, "reads": false}));
                         self.page = Page::Query;
                     }
@@ -1043,8 +880,8 @@ impl App {
                         // A payment card with a sent result on Query; the loader then closes it (`payment::finish_sent`).
                         self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
                         self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
-                        self.user = text_editor::Content::with_text("can u plz pay 0.001 eth to acc1");
-                        self.pay.flow = Some(json!({"id": "f1", "preview": {"summary": ["Send 0.001 ETH to acc1 (0x4076…a460)."]}, "result": {"status": "sent", "tx_hash": "0x2a56000a666fdf33cd9b72c3cf3d426d90a9e63567103dd5974489b3d81c590d"}}));
+                        self.user = text_editor::Content::with_text("can u plz pay 0.001 strk to acc1");
+                        self.pay.flow = Some(json!({"id": "f1", "preview": {"summary": ["Send 0.001 STRK to acc1 (0x4076…a460)."]}, "result": {"status": "sent", "tx_hash": "0x2a56000a666fdf33cd9b72c3cf3d426d90a9e63567103dd5974489b3d81c590d"}}));
                         self.page = Page::Query;
                     }
                     "sentclose" => return crate::payment::finish_payment(self, true),
@@ -1058,20 +895,20 @@ impl App {
                         let id = model::s(&rec, &["run_id"]).unwrap_or("dev").to_owned();
                         let l = Loaded::new(json!({"record": rec}), Vec::new());
                         if mode == "result" {
-                            self.user = text_editor::Content::with_text("can u plz pay 0.001 eth to acc1");
+                            self.user = text_editor::Content::with_text("can u plz pay 0.001 strk to acc1");
                             self.current = Some(l);
                             self.page = Page::Query;
                         } else {
                             // One row per History status (Figma W5): the selected run is the ICEBERG_DEV_RECORD one.
-                            let title = model::arr(&rec, &["input"]).first().and_then(|x| model::s(x, &["content"])).unwrap_or("can u plz pay 0.001 eth to acc1").to_owned();
+                            let title = model::arr(&rec, &["input"]).first().and_then(|x| model::s(x, &["content"])).unwrap_or("can u plz pay 0.001 strk to acc1").to_owned();
                             let injection = rec.pointer("/injection/suspected").and_then(Value::as_bool).unwrap_or(false);
                             self.history = vec![
                                 json!({"run_id": id, "title": title, "created_at": model::s(&rec, &["created_at"]).unwrap_or("2026-12-01T11:07:33Z"), "planner": model::s(&rec, &["pllm", "kind"]).unwrap_or("plan"), "verify": model::s(&rec, &["verify", "status"]), "exec": model::s(&rec, &["exec", "status"]), "injection": injection, "untrusted": 1}),
-                                json!({"run_id": "r2", "title": "send 0.05 ETH to landlord", "created_at": "2026-12-01T10:50:00Z", "planner": "plan", "verify": "ok", "exec": "ok", "sends": 1}),
+                                json!({"run_id": "r2", "title": "send 0.05 STRK to landlord", "created_at": "2026-12-01T10:50:00Z", "planner": "plan", "verify": "ok", "exec": "ok", "sends": 1}),
                                 json!({"run_id": "r3", "title": "what's my balance?", "created_at": "2026-12-01T09:10:00Z", "planner": "plan", "verify": "ok", "exec": "ok", "sends": 0}),
                                 json!({"run_id": "r4", "title": "send half my balance to alice", "created_at": "2026-12-01T08:02:00Z", "planner": "clarify"}),
-                                json!({"run_id": "r5", "title": "send 0.05 ETH to 0xE05acf00000000000000000000000000000B321a", "created_at": "2026-11-30T09:42:00Z", "untrusted": 1, "label": "invoice", "planner": "plan", "verify": "ok", "exec": "denied"}),
-                                json!({"run_id": "r6", "title": "send 2 ETH to bob", "created_at": "2026-11-30T08:00:00Z", "planner": "refuse"}),
+                                json!({"run_id": "r5", "title": "send 0.05 STRK to 0x000000000000000000000000e05acf00000000000000000000000000000b321a", "created_at": "2026-11-30T09:42:00Z", "untrusted": 1, "label": "invoice", "planner": "plan", "verify": "ok", "exec": "denied"}),
+                                json!({"run_id": "r6", "title": "send 2 STRK to bob", "created_at": "2026-11-30T08:00:00Z", "planner": "refuse"}),
                                 json!({"run_id": "r7", "title": "what did I send last week?", "created_at": "2026-11-28T08:00:00Z", "planner": "plan", "verify": "ok", "exec": "ok", "sends": 0}),
                             ];
                             self.selected = Some(id);
@@ -1084,76 +921,47 @@ impl App {
                         self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
                         self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
                         self.rules = Some(json!({"scope": "default", "contacts": ["alice", "bob", "landlord"],
-                            "units": ["ETH", "gwei", "wei", "USDC"], "scopes": ["anyone", "a contact", "an address", "anyone not in my contacts"], "recipient_kinds": ["a contact", "an address"],
+                            "units": ["STRK", "fri"], "scopes": ["anyone", "a contact", "an address", "anyone not in my contacts"], "recipient_kinds": ["a contact", "an address"],
                             "templates": [{"key": "max_tx", "title": "Max per transaction", "help": "Block any single send above an amount."},
                                 {"key": "daily", "title": "Daily limit (24h total)", "help": "Block a send if the total sent in the last 24 hours, including this send, would exceed an amount."},
                                 {"key": "block_to", "title": "Block a recipient", "help": "Block every send to one contact or address."},
                                 {"key": "only_to", "title": "Only allow these recipients", "help": "Block every send to anyone not on your list."},
                                 {"key": "quiet", "title": "Quiet hours (UTC)", "help": "Block every send during a span of hours (signer clock, UTC)."},
                                 {"key": "advanced", "title": "Advanced (exact JSON)", "help": "Write the condition list yourself; for anything else."}],
-                            "rules": [{"id": "r_aae0630df06d", "description": "BLOCK a send when amount > 0.1 ETH"},
-                                {"id": "r_28ce9a40a543", "description": "BLOCK a send when total sent in 24h incl. this send > 0.25 ETH"},
+                            "rules": [{"id": "r_aae0630df06d", "description": "BLOCK a send when amount > 0.1 STRK"},
+                                {"id": "r_28ce9a40a543", "description": "BLOCK a send when total sent in 24h incl. this send > 0.25 STRK"},
                                 {"id": "r_d175d0a34af8", "description": "BLOCK a send when recipient not in contacts"},
-                                {"id": "r_34798d088a8b", "description": "BLOCK a send when recipient = 0x9B4e0000000000000000000000000000000A1F07"}]}));
+                                {"id": "r_34798d088a8b", "description": "BLOCK a send when recipient = 0x0000000000000000000000009b4e0000000000000000000000000000000a1f07"}]}));
                         self.proposal = Some(json!({"id": "p_7c1e", "loosens": true, "ttl_s": 60, "warnings": [],
-                            "readback": ["REMOVE (r_aae0630df06d): BLOCK a send when amount > 0.1 ETH  [loosens your policy]", "ADD (r_19f46024a3a8): BLOCK a send when amount > 0.45 ETH"]}));
+                            "readback": ["REMOVE (r_aae0630df06d): BLOCK a send when amount > 0.1 STRK  [loosens your policy]", "ADD (r_19f46024a3a8): BLOCK a send when amount > 0.45 STRK"]}));
                         self.form.template = "daily".into();
                         self.form.amount = "0.5".into();
-                        self.preview = Some((true, "ADD: BLOCK a send when total sent in 24h incl. this send > 0.5 ETH".into()));
+                        self.preview = Some((true, "ADD: BLOCK a send when total sent in 24h incl. this send > 0.5 STRK".into()));
                         self.page = Page::Rules;
                     }
                     "wallet" => {
-                        // The Wallet page as Figma W7: a logged-in PolicyWallet, two payments and a session's own book.
+                        // The Wallet page as Figma W7: a logged-in IcebergAccount, two payments and a session's own book.
                         self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
                         self.pay.status = Some(json!({"use": true, "profile": "w1", "wallets": [{"id": "w1", "label": "team payments"}], "login": {"label": "team payments"},
-                            "wallet": {"wallet": "0x5aD1000000000000000000000000000000c0b9C2", "session_address": "0x1111111111111111111111111111111111111111", "chain_id": 11155111,
+                            "wallet": {"wallet": "0x0000000000000000000000005ad1000000000000000000000000000000c0b9c2", "session_address": "0x0000000000000000000000001111111111111111111111111111111111111111", "chain_id": "SN_SEPOLIA",
                                 "balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10", "session_active": true, "session_expires": 1796320800u64,
-                                "private_enabled": true, "private_note_eth": "0.01", "private_remaining_today_eth": "0.03"},
-                            "payments": [{"name": "landlord", "amount": "0.05 ETH", "time": "1 Dec, 10:50", "status": "sent", "tx": "0x2a56000a666fdf33cd9b72c3cf3d426d90a9e63567103dd5974489b3d81c590d"},
-                                {"name": "bob", "amount": "0.02 ETH", "time": "29 Nov, 18:04", "status": "failed"}],
+},
+                            "payments": [{"name": "landlord", "amount": "0.05 STRK", "time": "1 Dec, 10:50", "status": "sent", "tx": "0x2a56000a666fdf33cd9b72c3cf3d426d90a9e63567103dd5974489b3d81c590d"},
+                                {"name": "bob", "amount": "0.02 STRK", "time": "29 Nov, 18:04", "status": "failed"}],
                             "book": {"editable": true, "own": true, "max": 64, "contacts": [
-                                {"name": "alice", "address": "0x3f2A9c00000000000000000000000000007E1dc41b"[..42].to_string()},
+                                {"name": "alice", "address": "0x0000000000000000000000003f2a9c00000000000000000000000000007e1dc4"},
                                 {"name": "bob", "address": "0xB0b51e000000000000000000000000000a83F0d22"},
                                 {"name": "carol", "address": "0xC4r0Ld0000000000000000000000000091aa6E07"},
                                 {"name": "landlord", "address": "0x71C2b80000000000000000000000000093d1e9A2f"}]}}));
                         self.page = Page::Wallet;
-                    }
-                    "private" | "privatefound" | "privatenovault" => {
-                        // The Private page (session) with a pretend vault, pv1 and, for "privatefound", a check result.
-                        self.auth.status = Some(json!({"role": "session", "session": {"label": "receiver"}}));
-                        self.pay.status = Some(json!({"use": true, "profile": "w1", "wallets": [{"id": "w1", "label": "receiver"}], "login": {"label": "receiver"}}));
-                        let vault = if mode == "privatenovault" { Value::Null } else { json!({"address": "0x4AD9b8c3e0Baf22F4a8e27b521b59aCa5d0BcA63", "note_eth": "0.01"}) };
-                        self.private.status = Some(json!({"vault": vault,
-                            "pv1": "pv12097d3bc4b747d434b70d94605fc7c40bb785afe9a56ac8937941338b3111e0367a10f9d98d0311fd7785907cc3bd67e3419e66c09b70984451bb4ddbb4ba073"}));
-                        self.private.result = (mode == "privatefound").then(|| json!({"status": "found", "unspent": 2, "unspent_wei": "20000000000000000"}));
-                        self.page = Page::Private;
-                    }
-                    "approvemint" => {
-                        // The NFT mint approval as the signer words it (policy_wallet/signer.py).
-                        self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
-                        self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
-                        self.user = text_editor::Content::with_text("can u mint an NFT for this image i attached. name of NFT - mount. description - mountain");
-                        self.pay.flow = Some(json!({"id": "f2", "stage": "preview", "preview": {"action": "policy_wallet_mint_nft",
-                            "payload": {"call": {"function": "mint"}},
-                            "summary": ["Mint NFT “mount” as token #1 of collection 0xb31383847a72e12127aaF0aEfFF95913F5de046C",
-                                "It goes to 0x06ccc14A29A15BE0915D91ff3D8Ba31EBF1Af242, the wallet owner's account: the collection cannot mint to anyone else",
-                                "Image 316x391 JPEG, 13,245 bytes, SHA-256 bab228f55afb2acd2f4cd9c01d679e43d1c625e31b31f92e1e12fc6f6d05c7cd",
-                                "Description: (none)",
-                                "PUBLIC AND PERMANENT: the image, name and description are stored on-chain. Anyone can read them and they cannot be deleted",
-                                "No ETH or token leaves the PolicyWallet; only the gas below is spent",
-                                "Max fee 0.000000000676286244 ETH (paid by the session key 0x1111111111111111111111111111111111111111)",
-                                "Chain 11155111 · nonce 4 · tx hash 0xabc"],
-                            "required_acks": ["nft_public"],
-                            "risk_flags": [{"code": "nft_public", "detail": "The image, name and description will be stored on a public blockchain: anyone can see them and they can never be deleted."}]}}));
-                        self.page = Page::Query;
                     }
                     "approve" => {
                         // A payment waiting for approval, with one confirmation and one plain warning (as Figma W4).
                         self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
                         self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
                         self.user = text_editor::Content::with_text("pay the invoice in this email");
-                        self.pay.flow = Some(json!({"id": "f1", "stage": "preview", "preview": {"action": "policy_wallet_send",
-                            "summary": ["Pay 0.08 ETH to acme-billing (0x9B4e…1F07) for invoice #0423.", "Within your per-payment limit; leaves 0.07 ETH for today."],
+                        self.pay.flow = Some(json!({"id": "f1", "stage": "preview", "preview": {"action": "starknet_transfer",
+                            "summary": ["Pay 0.08 STRK to acme-billing (0x9B4e…1F07) for invoice #0423.", "Within your per-payment limit; leaves 0.07 STRK for today."],
                             "required_acks": ["injection_suspected"],
                             "risk_flags": [
                                 {"code": "injection_suspected", "detail": "I reviewed the prompt-injection warning for this request."},
@@ -1163,15 +971,15 @@ impl App {
                     "running" => {
                         self.auth.status = Some(json!({"role": "session", "session": {"label": "sender"}}));
                         self.pay.status = Some(json!({"use": true, "wallet": {"balance_eth": "0.842", "remaining_today_eth": "0.15", "daily_eth": "0.25", "per_tx_eth": "0.10"}}));
-                        self.live = Some(Live { started: Instant::now(), events: vec![("sanitize".into(), 0.2)], title: "send 0.01 eth to alice".into(), note: None });
+                        self.live = Some(Live { started: Instant::now(), events: vec![("sanitize".into(), 0.2)], title: "send 0.01 strk to alice".into(), note: None });
                     }
                     "admin" => {
-                        self.auth.status = Some(json!({"role": "admin", "admin": "0xA11cE0000000000000000000000000000009f3E", "account": acct, "accounts": [acct]}));
+                        self.auth.status = Some(json!({"role": "admin", "admin": "0xA11cE0000000000000000000000000000009f3E"}));
                         self.admin.list = Some(json!({"profiles": [
-                            {"id": "a", "label": "team payments", "wallet": "0x5aD1e4000000000000000000000000000000b9C2", "active": true},
-                            {"id": "b", "label": "research grants", "wallet": "0x8E03aa0000000000000000000000000000004aD1"},
-                            {"id": "c", "label": "petty cash", "wallet": "0x41fC09000000000000000000000000000000e2B7", "frozen_offchain": true},
-                            {"id": "d", "label": "Imported"}
+                            {"id": "a", "label": "team payments", "wallet": "0x0000000000000000000000005ad1e4000000000000000000000000000000b9c2", "active": true},
+                            {"id": "b", "label": "research grants", "wallet": "0x0000000000000000000000008e03aa0000000000000000000000000000004ad1"},
+                            {"id": "c", "label": "petty cash", "wallet": "0x00000000000000000000000041fc09000000000000000000000000000000e2b7", "frozen_offchain": true},
+                            {"id": "d", "label": "new wallet"}
                         ]}));
                         // W13's figures (pw.overview) and a rule change waiting.
                         self.pay.overview = Some(json!({"wallets": [
@@ -1258,18 +1066,13 @@ impl App {
                 }
                 Task::none()
             }
-            Message::RemoveNftImage => {
-                self.nft_image = None;
-                Task::none()
-            }
             Message::Example(i) => {
                 let Some(ex) = self.samples.as_ref().and_then(|s| model::arr(s, &["examples"]).get(i).cloned()) else {
                     return Task::none();
                 };
                 self.user = text_editor::Content::with_text(model::s(&ex, &["request"]).unwrap_or(""));
                 self.docs.clear();
-                self.nft_image = None;
-                if let (Some(name), Some(content)) = (model::s(&ex, &["attachment"]), model::s(&ex, &["content"])) {
+                        if let (Some(name), Some(content)) = (model::s(&ex, &["attachment"]), model::s(&ex, &["content"])) {
                     self.add_doc(Doc { name: format!("email · {name}"), size: content.len(), body: DocBody::Text(content.to_owned()) });
                     self.show_context = false;
                 }
@@ -1334,8 +1137,7 @@ impl App {
                 if !self.busy() {
                     self.user = text_editor::Content::new();
                     self.docs.clear();
-                    self.nft_image = None;
-                    self.label.clear();
+                                self.label.clear();
                     self.current = None;
                     self.run_error = None;
                     self.show_context = false;
@@ -1444,21 +1246,13 @@ impl App {
             }
             Message::Auth(m) => crate::auth::update(self, m),
             Message::Pay(m) => crate::payment::update(self, m),
-            Message::Private(m) => crate::private::update(self, m),
-            Message::Phone(m) => crate::phone::update(self, m),
             Message::Gmail(m) => crate::gmail::update(self, m),
-            Message::Secrets(m) => crate::secrets::update(self, m),
 
             Message::Tick(now) => {
                 self.now = now;
-                if self.dive_freeze.is_none() && self.dive.is_some_and(|d| !d.running(now)) {
-                    self.dive = None;
-                }
                 self.toasts.retain(|t| t.until > now);
-                let tor = self.follow_tor(false);
-                Task::batch([tor, self.script_step(now)])
+                self.script_step(now)
             }
-            Message::TorSkip => self.follow_tor(true),
             Message::Quit => self.quit(),
             Message::Shot(path, shot) => {
                 match devscript::save_png(&path, shot.size.width, shot.size.height, &shot.rgba) {
@@ -1584,21 +1378,17 @@ impl App {
         self.rules_busy = false;
         self.user = text_editor::Content::new();
         self.docs.clear();
-        self.nft_image = None;
         self.label.clear();
         self.pay.reset_view();
-        self.private.reset();
         self.auth.book = None;
         // Another admin account must not see the previous one's wallets, selection, status or owner action.
         self.admin = crate::admin::Admin::new();
-        // A pairing or a finished enrolment belongs to the role that started it.
-        let unpair = crate::phone::cancel(self);
         let first = match self.auth.role() {
             Some(crate::auth::Role::Admin) => Page::Login,   // the admin home (W13); wallets open from there
             _ => crate::auth::pages(&self.auth)[0],
         };
         let open = self.nav(first);
-        Task::batch([open, self.load_role(), unpair])
+        Task::batch([open, self.load_role()])
     }
 
     /// Counts on the tabs and the request examples, read once after a login.
@@ -1651,7 +1441,6 @@ impl App {
                 Task::batch(tasks)
             }
             Page::Wallet => crate::payment::refresh(self),
-            Page::Private if self.ready() => Task::batch([crate::payment::refresh(self), crate::private::refresh(self)]),
             _ => Task::none(),
         }
     }
@@ -1694,9 +1483,6 @@ impl App {
 
     fn attach(&mut self, path: PathBuf) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
-        if model::is_image_name(&name) {
-            return self.attach_nft_image(path, name);
-        }
         match std::fs::metadata(&path) {
             Ok(m) if !m.is_file() => return self.toast(Tone::Warn, format!("{name} is not a file")),
             Ok(m) if m.len() > MAX_DOC_BYTES => {
@@ -1725,26 +1511,6 @@ impl App {
         }
     }
 
-    /// An image file goes to the NFT slot (one per request), not to the untrusted documents.
-    fn attach_nft_image(&mut self, path: PathBuf, name: String) {
-        match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() as u64 > MAX_NFT_IMAGE_BYTES => {
-                self.toast(Tone::Warn, format!("{name} is {} — the limit for an NFT image is {}", model::human_bytes(bytes.len()), model::human_bytes(MAX_NFT_IMAGE_BYTES as usize)));
-            }
-            Ok(bytes) if !model::is_image_bytes(&bytes) => {
-                self.toast(Tone::Warn, format!("{name} is not a PNG, JPEG, GIF or WebP image"));
-            }
-            Ok(bytes) => {
-                if self.nft_image.is_some() {
-                    self.toast(Tone::Info, "Replaced the NFT image (one per request)");
-                }
-                self.nft_image = Some(Doc { name, size: bytes.len(), body: DocBody::Bytes(model::base64(&bytes)) });
-                self.show_context = true;
-            }
-            Err(e) => self.toast(Tone::Danger, format!("{name}: {e}")),
-        }
-    }
-
     fn run(&mut self) -> Task<Message> {
         if self.busy() {
             return Task::none();
@@ -1767,30 +1533,16 @@ impl App {
         if !self.label.trim().is_empty() {
             params["label"] = json!(self.label.trim());
         }
-        // An NFT image only works with a single request, so a mint skips the conversation. Private mode is a
-        // conversation like any other: the engine keeps the flag for every turn (private planner and vault).
-        if self.private.mode {
-            params["private"] = json!(true);
-        }
-        let nft = self.nft_image.is_some();
-        if let Some(Doc { name, body: DocBody::Bytes(b), .. }) = &self.nft_image {
-            params["nft_image"] = json!({"name": name, "content_b64": b});
-        }
         self.page = Page::Query;
         self.run_error = None;
         self.current = None;
-        if !nft {
-            // The engine decides whether this becomes a draft (no run) or runs now; the live pipeline
-            // view appears only if stage events arrive.
-            self.conv = None;
-            self.conv_error = None;
-            self.conv_reply.clear();
-            self.conv_busy = Some((Instant::now(), request));
-            return self.call(Op::Conv(true), "conv.start", params);
-        }
-        self.conv = None;   // an NFT mint replaces any open conversation
-        self.live = Some(Live { started: Instant::now(), events: Vec::new(), title: request, note: None });
-        self.call(Op::Run, "run", params)
+        // The engine decides whether this becomes a draft (no run) or runs now; the live pipeline view appears only
+        // if stage events arrive.
+        self.conv = None;
+        self.conv_error = None;
+        self.conv_reply.clear();
+        self.conv_busy = Some((Instant::now(), request));
+        self.call(Op::Conv(true), "conv.start", params)
     }
 
     /// A request the user stopped: back to Home with the request still in the box, to edit or send again.
@@ -1874,7 +1626,7 @@ impl App {
                 if let (Op::Conv(_), None, Some((started, title))) = (&op, &self.live, &self.conv_busy) {
                     self.live = Some(Live { started: *started, events: Vec::new(), title: title.clone(), note: None });
                 }
-                if let (Op::Run | Op::Conv(_), Some(live)) = (&op, self.live.as_mut()) {
+                if let (Op::Conv(_), Some(live)) = (&op, self.live.as_mut()) {
                     if let Some(note) = model::s(&ev, &["note"]) {
                         live.note = Some(model::safe(note));
                         return Task::none();
@@ -1899,15 +1651,6 @@ impl App {
                 }
             }
             (Op::Samples, Ok(v)) => self.samples = Some(v),
-            (Op::Run, r) => {
-                self.stopping = false;
-                let events = self.live.take().map(|l| l.events).unwrap_or_default();
-                match r {
-                    Ok(v) => return self.show_run(v, events),
-                    Err(e) if e.code == "stopped" => return self.stopped(e.message),
-                    Err(e) => self.run_error = Some(e),
-                }
-            }
             (Op::Conv(start), r) => {
                 self.conv_busy = None;
                 self.stopping = false;
@@ -1957,10 +1700,7 @@ impl App {
             (Op::Admin(a), r) => return crate::admin::on_reply(self, a, r),
             (Op::Auth(a), r) => return crate::auth::on_reply(self, a, r),
             (Op::Pay(a), r) => return crate::payment::on_reply(self, a, r),
-            (Op::Private(a), r) => return crate::private::on_reply(self, a, r),
-            (Op::Phone(a), r) => return crate::phone::on_reply(self, a, r),
             (Op::Gmail(a), r) => return crate::gmail::on_reply(self, a, r),
-            (Op::Secrets(a), r) => return crate::secrets::on_reply(self, a, r),
             (Op::History, Ok(v)) => {
                 self.history = model::arr(&v, &["runs"]).to_vec();
                 self.history_dir = model::s(&v, &["dir"]).unwrap_or("").to_owned();
@@ -1999,8 +1739,7 @@ impl App {
                         None => self.toast(Tone::Info, "This run's request text was not kept: records hold metadata only unless full traces are on."),
                     }
                     self.docs.clear();
-                    self.nft_image = None;
-                    self.label.clear();
+                                self.label.clear();
                     self.show_context = false;
                     self.run_error = None;
                     self.current = Some(l);
@@ -2157,15 +1896,11 @@ impl App {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut events = event::listen_with(on_event);
-        if self.auth.role() == Some(crate::auth::Role::Admin) && self.auth.admin_by_phone() {
-            // A closed phone page ends the admin login in the engine; this notices it without a click.
-            events = Subscription::batch([events, Subscription::run(crate::auth::phone_ticks)]);
-        }
+        let events = event::listen_with(on_event);
         let revealing = self.revealed.is_some_and(|t| t.elapsed() < Duration::from_millis(crate::widget::REVEAL_MS));
         let entering = self.entered.elapsed() < Duration::from_millis(crate::widget::ENTER_MS);
         let hint = crate::view::run::HINT_ANIMATE && matches!(self.page, Page::Run | Page::Query) && self.hinting();
-        let diving = self.dive.is_some_and(|d| d.running(Instant::now())) || self.loading_since.is_some() || self.loading_out.is_some() || self.back_since.is_some() || self.tor_gate();
+        let diving = self.loading_since.is_some() || self.loading_out.is_some();
         if self.busy() || !self.toasts.is_empty() || !self.script.is_empty() || revealing || entering || diving {
             // Short-lived motion: redraw at the monitor rate.
             Subscription::batch([events, window::frames().map(Message::Tick)])

@@ -15,7 +15,7 @@ pub const TILE: f32 = 30.0;
 //
 // Whose rules (src/iceberg_engine/__init__.py, _security_scope): the admin edits the default rules; a session
 // edits its own copy, which starts equal to the defaults at its first login. A session also sees its contract's
-// on-chain rules here, read only: only the admin changes them (owner transactions signed in MetaMask).
+// on-chain rules here, read only: only the admin changes them (owner transactions signed in Argent X or Braavos).
 
 use iced::widget::text::Wrapping;
 use iced::widget::{checkbox, column, container, pick_list, row, space, text, text_editor, text_input, tooltip};
@@ -166,7 +166,6 @@ fn current<'a>(app: &'a App, rules: &'a Value) -> El<'a> {
             let (kind, title, detail) = model::rule_line(model::s(r, &["description"]).unwrap_or(""));
             let (glyph, label, c) = match kind {
                 RuleKind::Cap if title == "Per day" => (Icon::Clock, "cap", p.muted),
-                RuleKind::Cap if title == "NFT mints" => (Icon::Sparkles, "cap", p.muted),
                 RuleKind::Cap => (Icon::Coins, "cap", p.muted),
                 RuleKind::Allow => (Icon::Users, "allow", p.ok),
                 RuleKind::Block if title == "Quiet hours" => (Icon::Clock, "block", p.danger),
@@ -208,7 +207,7 @@ fn button_of<'a>(label: &str, msg: Option<Message>, style: impl Fn(&iced::Theme,
     sized(text(label.to_owned()).size(SIZE_M), theme::BTN_H + 2.0, theme::BTN_PX + 2.0).on_press_maybe(msg).style(style).into()
 }
 
-/// Full 0x addresses (Ethereum or Starknet) in a rule line, shortened to `0x9B4e…1F07` (the rule's own description keeps them whole).
+/// Full 0x addresses in a rule line, shortened to `0x9B4e…1F07` (the rule's own description keeps them whole).
 fn short_addresses(line: &str) -> String {
     line.split(' ')
         .map(|w| {
@@ -240,7 +239,6 @@ fn short(key: &str) -> &str {
         "block_to" => "Block",
         "only_to" => "Only to",
         "quiet" => "Hours",
-        "nft_mints" => "NFT mints",
         "advanced" => "JSON",
         other => other,
     }
@@ -292,18 +290,6 @@ fn builder<'a>(app: &'a App, rules: &'a Value) -> El<'a> {
             }
         }
         "daily" => form = form.push(field(p, "Total above", amount())),
-        "nft_mints" => {
-            form = form.push(field(
-                p,
-                "At most",
-                row![
-                    text_input("e.g. 3", &f.amount).on_input(|v| Message::Rule(Field::Amount(v))).size(SIZE_M).padding(theme::INPUT_PAD).width(120).style(theme::input(p)),
-                    text("mints in any 24 hours · 0 blocks minting").size(SIZE_XS).color(p.faint),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            ))
-        }
         "block_to" => {
             form = form.push(field(p, "Recipient", picker(p, kinds.clone(), Some(f.kind.clone()), |v| Message::Rule(Field::Kind(v))).width(Length::Fill)));
             form = if f.kind == KIND_ADDRESS { form.push(field(p, "Address", address_input())) } else { form.push(field(p, "Contact", contact_pick())) };
@@ -407,7 +393,7 @@ fn onchain(app: &App) -> El<'_> {
             if w.get("frozen_onchain").and_then(Value::as_bool) == Some(true) {
                 col = col.push(chip(p, "paused on-chain: every payment refused", p.danger));
             }
-            // Token limits and swaps (pw.status `assets`, read from the contract by the signer).
+            // Token limits (pw.status `assets`, read from the contract by the signer).
             if let Some(a) = pay.status.as_ref().and_then(|s| s.get("assets")).filter(|a| a.is_object()) {
                 match a.get("token_support").and_then(Value::as_bool) {
                     Some(true) => {
@@ -419,19 +405,6 @@ fn onchain(app: &App) -> El<'_> {
                                 text(format!("{sym}: not allowed (the admin has set no limits)")).size(SIZE_S).color(p.muted)
                             });
                         }
-                        let swaps = a.get("swaps").filter(|s| s.is_object());
-                        let pairs: Vec<String> = swaps
-                            .map(|s| model::arr(s, &["pairs"]).iter().filter_map(|pr| Some(format!("{}/{}", pr.get(0)?.as_str()?, pr.get(1)?.as_str()?))).collect())
-                            .unwrap_or_default();
-                        col = col.push(
-                            text(match swaps.and_then(|s| s.get("enabled")).and_then(Value::as_bool) {
-                                Some(true) if !pairs.is_empty() => format!("swaps on: {}", pairs.join(", ")),
-                                Some(true) => "swaps on, but no pair is allowed".to_owned(),
-                                _ => "swaps off".to_owned(),
-                            })
-                            .size(SIZE_S)
-                            .color(p.muted),
-                        );
                     }
                     Some(false) => col = col.push(text("tokens: this contract predates token support").size(SIZE_S).color(p.muted)),
                     None => {

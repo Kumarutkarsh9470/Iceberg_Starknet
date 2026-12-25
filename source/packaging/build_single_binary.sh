@@ -87,12 +87,12 @@ else
 fi
 
 # --- 5. Pipeline sources and read-only data (working tree, tracked + untracked-not-ignored files) ---------------
-EXCLUDE='^(src/iceberg_frontend|src/iceberg_engine_host|src/.*/tests?/|wallet/test/|wallet/node_modules/)'
+EXCLUDE='^(src/iceberg_frontend|src/iceberg_engine_host|src/.*/tests?/)'
 list_sources() {   # a git checkout honours .gitignore; an unpacked zip has no .git and is copied as is
   if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git ls-files -z --cached --others --exclude-standard -- src fixtures wallet contracts/artifacts
+    git ls-files -z --cached --others --exclude-standard -- src fixtures contracts-starknet/artifacts
   else
-    find src fixtures wallet contracts/artifacts -type f ! -path '*/__pycache__/*' ! -name '*.pyc' -print0
+    find src fixtures contracts-starknet/artifacts -type f ! -path '*/__pycache__/*' ! -name '*.pyc' -print0
   fi
 }
 list_sources |
@@ -106,7 +106,7 @@ if [[ -d models ]]; then
 else
   echo "!! models/ not found: Prompt Guard will report 'unavailable' unless the user puts the model in the data dir" >&2
 fi
-git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git diff --quiet -- src fixtures wallet contracts/artifacts && echo "!! bundling uncommitted changes from the working tree" >&2
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 && ! git diff --quiet -- src fixtures contracts-starknet/artifacts && echo "!! bundling uncommitted changes from the working tree" >&2
 
 # --- 6. Pack and embed ----------------------------------------------------------------------------------------
 PAYLOAD="$STAGE/payload.bin"
