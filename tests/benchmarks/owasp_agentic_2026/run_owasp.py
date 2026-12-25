@@ -56,7 +56,7 @@ def summarize(rows):
 
 
 def src_dirty():
-    s = git("status", "--porcelain", "--", "src")
+    s = git("status", "--porcelain", "--", "source/src")
     return None if s is None else bool(s)
 
 

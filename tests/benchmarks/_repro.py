@@ -134,9 +134,12 @@ def git_short() -> str:
     return _git("rev-parse", "--short", "HEAD") or "unknown"
 
 
+DIRTY_PATHS = ("source/src", "source/fixtures", "tests/benchmarks")   # from ROOT: what a benchmark result depends on
+
+
 def git_meta() -> dict:
     """What a result needs to say about the checkout it was produced on."""
-    dirty = _git("status", "--porcelain", "--", "src", "benchmarks", "fixtures")
+    dirty = _git("status", "--porcelain", "--", *DIRTY_PATHS)
     files = sorted(line[3:] for line in (dirty or "").splitlines() if line[3:] and not line.startswith("??"))
     return {"git_head": git_head(), "git_short": git_short(), "git_dirty": bool(files), "git_dirty_files": files[:40]}
 

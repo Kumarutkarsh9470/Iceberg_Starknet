@@ -1,7 +1,7 @@
 # TUNABLE PARAMETERS
 RESULTS_DIR = "results"               # benchmarks/results/<commit>[-dirty]/
-CODE_PATHS = ("src", "tests/benchmarks/framework", "tests/benchmarks/cases", "tests/benchmarks/run.py", "tests/benchmarks/real_model/harness.py",
-              "tests/benchmarks/onchain", "fixtures")   # a change here (tracked or not) makes the tree "dirty" for a result
+CODE_PATHS = ("source/src", "tests/benchmarks/framework", "tests/benchmarks/cases", "tests/benchmarks/run.py", "tests/benchmarks/real_model/harness.py",
+              "tests/benchmarks/onchain", "source/fixtures")   # a change here (tracked or not) makes the tree "dirty" for a result
 OLLAMA_HOSTS = (("planner", "127.0.0.1", 11434), ("extractor", "127.0.0.1", 11435))   # D2 needs both (localhost only)
 PROGRESS_EVERY = 50
 

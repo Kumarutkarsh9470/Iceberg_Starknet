@@ -153,7 +153,7 @@ def main(argv=None) -> int:
     for r in records:
         if r["kind"] == "redos" and r["status"] == "unexpected_failure":
             errors.append(f"{r['id']}: {r['exception']}")
-    dirty = _git("status", "--porcelain", "--", "src")
+    dirty = _git("status", "--porcelain", "--", "source/src")
     result = {
         "meta": {**_repro.git_meta(), "only": args.only or None, "partial": bool(args.only),
                  "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
