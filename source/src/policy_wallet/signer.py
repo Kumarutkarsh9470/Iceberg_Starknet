@@ -54,6 +54,7 @@ from eth_utils import is_address, keccak, to_checksum_address
 from hexbytes import HexBytes
 
 from approval.models import PreparedAction, digest
+from core import chain
 
 from . import abi, assets, lending, nft
 from .config import (LEND_GAS_PCT, MAX_GAS_EXECUTE, MAX_GAS_LEND, MAX_GAS_MINT, MAX_GAS_PAUSE, MAX_GAS_PRIVATE, MAX_GAS_SWAP,
@@ -181,7 +182,9 @@ class FeeCondition:
     def readback(self, fee_wei: int) -> str:
         symbol = {"gt": ">", "ge": "≥", "lt": "<", "le": "≤", "eq": "=", "ne": "≠"}[self.operator]
         result = self.expected != self.changed(fee_wei)
-        return f"Primary transfer fee {wei_to_eth(fee_wei)} ETH {symbol} {wei_to_eth(self.limit_wei)} ETH is {str(result).lower()}."
+        unit = chain.active().native_symbol
+        return (f"Primary transfer fee {wei_to_eth(fee_wei)} {unit} {symbol} {wei_to_eth(self.limit_wei)} {unit} is "
+                f"{str(result).lower()}.")
 
 
 @dataclass
@@ -325,34 +328,22 @@ def _last_hash(path) -> str:
     return hashlib.sha256(last).hexdigest()
 
 
-class SessionSigner:
-    def __init__(self, rpc: Rpc):
-        ensure_home()
-        self.rpc = rpc
-        try:
-            self.keystore = Keystore.load(Paths.keystore)
-        except (KeystoreError, OSError, ValueError, KeyError) as e:
-            raise SignerError(f"This wallet has no readable session key ({Paths.keystore}). "
-                              "Create a new wallet in Admin, or copy the whole wallet folder again.") from e
-        self.address = to_checksum_address(self.keystore.address)
-        self.policy = SignerPolicy.load(Paths.policy)
-        try:
-            self.wallet = to_checksum_address(json.loads(at_rest.read_text(Paths.wallet))["address"])
-        except (OSError, ValueError, KeyError, TypeError):
-            raise SignerError("This wallet has no contract yet: in Admin, use \"deploy and set up\" "
-                              "or record an existing one with \"use address\".") from None
-        try:
-            rpc_chain = rpc.chain_id()
-        except RpcError as e:
-            raise SignerError(str(e)) from None
-        if rpc_chain != self.policy.chain_id:
-            raise SignerError(f"RPC is chain {rpc_chain}, signer policy expects {self.policy.chain_id}")
+class SignerCore:
+    """Chain-independent bookkeeping of a session signer: the hash-chained audit log, the daily spend record,
+    the approval window, cancel / finish / settle hooks, the off-chain freeze, nonce reservations and the
+    policy-version and Cedar re-checks at the signing boundary. SessionSigner (Ethereum) and
+    starknet_wallet.signer.StarknetSessionSigner add the chain's reads, transactions and signing; each
+    defines status(), outcome(), policy_version(), _reload_config() and reconcile().
+
+    A subclass sets self.policy, self.wallet, self.address and self.keystore, then calls init_core()."""
+
+    def init_core(self) -> None:
+        """The state every signer keeps: called at the end of a subclass's __init__."""
         self.lock = threading.RLock()       # the engine runs each request on its own thread
         self._pending: dict[str, _Pending] = {}
         self._fails = 0
         self._locked_until = 0.0
 
-    # ---- audit / spend ----
     def audit(self, event: str, **data) -> None:
         line = {"ts": datetime.now(timezone.utc).isoformat(), "event": event, **data}
         with _AUDIT_LOCK:
@@ -391,10 +382,6 @@ class SessionSigner:
                                       "won't sign anything until it is fixed.", detail=str(Paths.spend)) from None
         return wei if date == self._today() else 0
 
-    def _mints_waiting(self, now: float) -> int:
-        """Mints prepared and still waiting for approval: all of them could be approved."""
-        return sum(1 for e in self._pending.values() if e.kind == "nft" and e.result is None and e.expires_at > now)
-
     def _add_spend(self, wei: int) -> None:
         """Atomic: a crash leaves the old record or the new one, never a half-written file. `wei` is negative
         when a counted payment turned out to have failed or never arrived (_sync_spend)."""
@@ -420,6 +407,184 @@ class SessionSigner:
         except (OSError, PolicyWalletRefused) as e:
             entry.result.extra["bookkeeping_error"] = f"daily spend not recorded ({type(e).__name__})"
             print(f"[policy_wallet] spend record failed for {pid}: {type(e).__name__}", file=sys.stderr)
+
+    def _drop_expired(self, now: float) -> None:
+        for pid in [p for p, e in self._pending.items() if e.result is None and now >= e.expires_at]:
+            self._finish(pid, Result("rejected", "Nothing was sent: the approval window closed. Send the request again."))
+        done = [p for p, e in self._pending.items() if e.result is not None]
+        for pid in done[:-KEEP_FINISHED]:
+            del self._pending[pid]
+
+    def _finish(self, pid: str, result: Result) -> Result:
+        entry = self._pending[pid]
+        entry.result = result        # first: a failed audit write must not leave the payment open (re-signable)
+        try:
+            self.audit(result.status, pendingId=pid, kind=entry.kind, txHash=entry.tx_hash,
+                       **({"sentTx": result.tx_hash} if result.tx_hash else {}),
+                       **({"reason": result.reason} if result.reason else {}))
+        except OSError as e:
+            result.extra["bookkeeping_error"] = f"audit log not written ({type(e).__name__})"
+            print(f"[policy_wallet] audit write failed for {pid}: {type(e).__name__}", file=sys.stderr)
+        return result
+
+    def cancel(self, pending_id: str, reason: str = "declined by the user") -> None:
+        with self.lock:
+            entry = self._pending.get(pending_id)
+            if entry is not None and entry.result is None:
+                self._finish(pending_id, Result("declined", reason))
+
+    def on_settle(self, pending_id: str, fn) -> None:
+        """`fn(outcome dict)` is called each time the chain changes this payment's outcome after it was first
+        reported (pending -> sent / failed, unknown -> sent / failed / dropped ...). policy_wallet.flow uses it to
+        keep the Cedar ledgers in line."""
+        with self.lock:
+            entry = self._pending.get(pending_id)
+            if entry is not None:
+                entry.watchers.append(fn)
+
+    def unsettled(self) -> bool:
+        """True while reconcile() has something to ask the chain about (so callers can skip the RPC request)."""
+        with self.lock:
+            return bool(self._to_ask(time.time()))
+
+    def _to_ask(self, now: float) -> list[tuple]:
+        """(pendingId, entry) of every open broadcast. A "dropped" one is left alone once a later payment was
+        accepted with its nonce: the two can never both be mined, and when the later one is byte-identical (same
+        nonce, call and fees give the same hash) its receipt belongs to that later payment, not to this one."""
+        reused = {n for e in self._pending.values() for n in _sent_nonces(e)}
+        return [(pid, e) for pid, e in self._pending.items()
+                if _open(e, now) and not (e.result.status == "dropped" and e.tx["nonce"] in reused)]
+
+    def _set(self, pid: str, entry: "_Pending", new: Result) -> None:
+        """The chain changed a broadcast payment's outcome: keep it, log it (history.py lists a payment by its
+        "sent" line), bring the daily spend in line and tell the watchers (the Cedar ledgers)."""
+        old, entry.result = entry.result, new
+        all_paid = (new.status in ("sent", "partial") and new.extra.get("mined")
+                    and len(_hashes(entry)) == new.extra.get("broadcast", len(_hashes(entry))))
+        try:
+            if new.status == "sent" and old.status in ("unknown", "dropped"):
+                self.audit("sent", pendingId=pid, kind=entry.kind, txHash=entry.tx_hash, sentTx=new.tx_hash)
+            self.audit("confirmed" if all_paid else new.status, pendingId=pid, kind=entry.kind, txHash=entry.tx_hash,
+                       sentTx=new.tx_hash, was=old.status,
+                       **({"block": new.extra["block"]} if "block" in new.extra else {}),
+                       **({"reason": new.reason} if new.reason else {}))
+        except OSError as e:
+            new.extra["bookkeeping_error"] = f"audit log not written ({type(e).__name__})"
+            print(f"[policy_wallet] audit write failed for {pid}: {type(e).__name__}", file=sys.stderr)
+        self._sync_spend(pid, entry)
+        for fn in list(entry.watchers):
+            try:
+                fn(self.outcome(pid))
+            except Exception as e:  # noqa: BLE001 - a ledger hook must not undo the settled outcome
+                new.extra["bookkeeping_error"] = f"spending ledger not updated ({type(e).__name__})"
+                print(f"[policy_wallet] settle hook failed for {pid}: {type(e).__name__}", file=sys.stderr)
+
+    def freeze_offchain(self, source: str) -> None:
+        """Instant, no password: from now on nothing is signed except the on-chain pause()."""
+        if not Paths.paused.exists():
+            Paths.paused.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "by": source}) + "\n",
+                                    encoding="utf-8")
+        with self.lock:
+            for pid, e in self._pending.items():
+                if e.result is None and e.kind != "pause":
+                    self._finish(pid, Result("rejected", "Nothing was sent: the wallet was frozen."))
+        self.audit("freeze_offchain", by=source)
+
+    def _policy_changed(self, entry: "_Pending") -> str | None:
+        """Why `entry` must not be signed because the policy changed since it was prepared, else None. A pause is
+        never held back (freezing must always work)."""
+        try:
+            now = self.policy_version()
+        except Exception as e:  # noqa: BLE001 - fail closed
+            return f"Nothing was signed: the wallet's rules could not be read ({type(e).__name__})."
+        if now != entry.policy_version:
+            self.audit("policy_changed", pendingId=next((p for p, e in self._pending.items() if e is entry), None),
+                       prepared=entry.policy_version, now=now)
+            return ("Nothing was signed: your limits, spending rules or contacts changed after this was prepared. "
+                    "Send the request again to review it under the new settings.")
+        return None
+
+    def _final_authorization(self, entry: "_Pending") -> str | None:
+        """The owner's off-chain (Cedar) rules, checked again at the signing boundary for every kind. Set by
+        policy_wallet.flow as `authorize_send(kind, to, value_wei, chain_id, prepared) -> reason | None`:
+        the clock and the 24h totals can change while the preview is open. Any failure refuses."""
+        check = getattr(self, "authorize_send", None)
+        if check is None:
+            return None
+        try:
+            return check(entry.kind, entry.to, entry.value_wei, entry.tx["chainId"], entry.prepared)
+        except Exception as e:  # noqa: BLE001 - fail closed
+            return f"the spending rules could not be checked ({type(e).__name__}); nothing was signed"
+
+    def _nonce_taken(self, pending_id: str, entry: "_Pending") -> str | None:
+        """Two payments prepared side by side get the same pending nonce. Once one is signed, the other would
+        replace it or fail: refuse it, the user prepares it again with a fresh nonce. The caller runs reconcile()
+        first, so a broadcast the chain never got ("dropped") no longer holds its nonce."""
+        mine = set(_nonces(entry))
+        now = time.time()
+        for pid, other in self._pending.items():
+            if pid == pending_id or other.result is None:
+                continue
+            if other.result.status == "unknown":
+                if (why := self._held_by(other, mine, now)):
+                    return why.replace("Nothing was sent: ", "", 1) + " Nothing was signed."
+            elif (taken := mine & set(_sent_nonces(other))):
+                return (f"another payment already used nonce {min(taken)}; nothing was signed. "
+                        "Run the request again")
+        return None
+
+    def _held_by(self, other: "_Pending", nonces: set, now: float) -> str | None:
+        """Why `nonces` cannot be used while the "unknown" broadcast `other` may still land (only its first
+        transaction may have gone out: a batch stops there), or None. Signing a second transaction with that nonce
+        now could replace the first, or lose to it after the password was typed."""
+        if not set(_nonces(other)[:1]) & nonces:
+            return None
+        left = int(UNKNOWN_RELEASE_S - (now - other.sent_at)) + 1
+        when = (f"If the network still does not show it in about {left} s, it is cancelled and you can pay again; "
+                "ask again then." if left > 1 else
+                "The network could not confirm yet whether it arrived; ask again in a moment.")
+        return (f"Nothing was sent: an earlier payment may still be on its way (transaction {other.result.tx_hash}), "
+                f"and a new one now could collide with it or pay twice. {when}")
+
+    def _nonce_held(self, nonce: int, now: float) -> str | None:
+        """Prepare time: the nonce the next transaction would get is still held by an "unknown" broadcast."""
+        for other in self._pending.values():
+            if other.result is not None and other.result.status == "unknown" and (why := self._held_by(other, {nonce}, now)):
+                return why
+        return None
+
+
+class SessionSigner(SignerCore):
+    def __init__(self, rpc: Rpc):
+        ensure_home()
+        self.rpc = rpc
+        try:
+            self.keystore = Keystore.load(Paths.keystore)
+        except (KeystoreError, OSError, ValueError, KeyError) as e:
+            raise SignerError(f"This wallet has no readable session key ({Paths.keystore}). "
+                              "Create a new wallet in Admin, or copy the whole wallet folder again.") from e
+        self.address = to_checksum_address(self.keystore.address)
+        self.policy = SignerPolicy.load(Paths.policy)
+        try:
+            self.wallet = to_checksum_address(json.loads(at_rest.read_text(Paths.wallet))["address"])
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SignerError("This wallet has no contract yet: in Admin, use \"deploy and set up\" "
+                              "or record an existing one with \"use address\".") from None
+        try:
+            rpc_chain = rpc.chain_id()
+        except RpcError as e:
+            raise SignerError(str(e)) from None
+        if rpc_chain != self.policy.chain_id:
+            raise SignerError(f"RPC is chain {rpc_chain}, signer policy expects {self.policy.chain_id}")
+        self.init_core()
+
+    # ---- audit / spend ----
+
+
+    def _mints_waiting(self, now: float) -> int:
+        """Mints prepared and still waiting for approval: all of them could be approved."""
+        return sum(1 for e in self._pending.values() if e.kind == "nft" and e.result is None and e.expires_at > now)
+
 
     def _reload_config(self, entry: "_Pending") -> str | None:
         """Re-read signer_policy.json and wallet.json right before signing, so an edit made while the preview
@@ -574,12 +739,6 @@ class SessionSigner:
     def unsigned_hash(tx: dict) -> str:
         return "0x" + TypedTransaction.from_dict(tx).hash().hex()
 
-    def _drop_expired(self, now: float) -> None:
-        for pid in [p for p, e in self._pending.items() if e.result is None and now >= e.expires_at]:
-            self._finish(pid, Result("rejected", "Nothing was sent: the approval window closed. Send the request again."))
-        done = [p for p, e in self._pending.items() if e.result is not None]
-        for pid in done[:-KEEP_FINISHED]:
-            del self._pending[pid]
 
     def _common_checks(self, now: float, *extra: tuple, allow_frozen: bool = False) -> list[tuple]:
         """Pending / freeze / session checks. `extra` view reads (name, *args) on the wallet go in the SAME HTTP
@@ -1382,16 +1541,6 @@ class SessionSigner:
                 now, 0, None, {"collection": collection, "imageSha256": info["image_sha256"], "uriBytes": len(uri)},
                 target=collection)
 
-    def freeze_offchain(self, source: str) -> None:
-        """Instant, no password: from now on nothing is signed except the on-chain pause()."""
-        if not Paths.paused.exists():
-            Paths.paused.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "by": source}) + "\n",
-                                    encoding="utf-8")
-        with self.lock:
-            for pid, e in self._pending.items():
-                if e.result is None and e.kind != "pause":
-                    self._finish(pid, Result("rejected", "Nothing was sent: the wallet was frozen."))
-        self.audit("freeze_offchain", by=source)
 
     def prepare_pause(self) -> PreparedAction | None:
         """The on-chain pause(), for approval. None if it is already paused on-chain."""
@@ -1412,23 +1561,7 @@ class SessionSigner:
                 {"function": "pause"}, now)
 
     # ---- phase 2: approve ----
-    def _finish(self, pid: str, result: Result) -> Result:
-        entry = self._pending[pid]
-        entry.result = result        # first: a failed audit write must not leave the payment open (re-signable)
-        try:
-            self.audit(result.status, pendingId=pid, kind=entry.kind, txHash=entry.tx_hash,
-                       **({"sentTx": result.tx_hash} if result.tx_hash else {}),
-                       **({"reason": result.reason} if result.reason else {}))
-        except OSError as e:
-            result.extra["bookkeeping_error"] = f"audit log not written ({type(e).__name__})"
-            print(f"[policy_wallet] audit write failed for {pid}: {type(e).__name__}", file=sys.stderr)
-        return result
 
-    def cancel(self, pending_id: str, reason: str = "declined by the user") -> None:
-        with self.lock:
-            entry = self._pending.get(pending_id)
-            if entry is not None and entry.result is None:
-                self._finish(pending_id, Result("declined", reason))
 
     def outcome(self, pending_id: str) -> dict | None:
         """The final result of a pending payment (public data only), or None while it is still waiting."""
@@ -1572,27 +1705,7 @@ class SessionSigner:
             return entry.result
 
     # ---- after the broadcast: what the chain did with it ----
-    def on_settle(self, pending_id: str, fn) -> None:
-        """`fn(outcome dict)` is called each time the chain changes this payment's outcome after it was first
-        reported (pending -> sent / failed, unknown -> sent / failed / dropped ...). policy_wallet.flow uses it to
-        keep the Cedar ledgers in line."""
-        with self.lock:
-            entry = self._pending.get(pending_id)
-            if entry is not None:
-                entry.watchers.append(fn)
 
-    def unsettled(self) -> bool:
-        """True while reconcile() has something to ask the chain about (so callers can skip the RPC request)."""
-        with self.lock:
-            return bool(self._to_ask(time.time()))
-
-    def _to_ask(self, now: float) -> list[tuple]:
-        """(pendingId, entry) of every open broadcast. A "dropped" one is left alone once a later payment was
-        accepted with its nonce: the two can never both be mined, and when the later one is byte-identical (same
-        nonce, call and fees give the same hash) its receipt belongs to that later payment, not to this one."""
-        reused = {n for e in self._pending.values() for n in _sent_nonces(e)}
-        return [(pid, e) for pid, e in self._pending.items()
-                if _open(e, now) and not (e.result.status == "dropped" and e.tx["nonce"] in reused)]
 
     def reconcile(self) -> list[str]:
         """Ask the chain (ONE HTTP request) about every broadcast whose outcome is still open and settle what it
@@ -1707,29 +1820,6 @@ class SessionSigner:
         meaning = _FEE_REFUSALS.get(name)
         return f" (reverted: {name}, {meaning.rstrip('.')})" if meaning else f" (reverted: {name})"
 
-    def _set(self, pid: str, entry: "_Pending", new: Result) -> None:
-        """The chain changed a broadcast payment's outcome: keep it, log it (history.py lists a payment by its
-        "sent" line), bring the daily spend in line and tell the watchers (the Cedar ledgers)."""
-        old, entry.result = entry.result, new
-        all_paid = (new.status in ("sent", "partial") and new.extra.get("mined")
-                    and len(_hashes(entry)) == new.extra.get("broadcast", len(_hashes(entry))))
-        try:
-            if new.status == "sent" and old.status in ("unknown", "dropped"):
-                self.audit("sent", pendingId=pid, kind=entry.kind, txHash=entry.tx_hash, sentTx=new.tx_hash)
-            self.audit("confirmed" if all_paid else new.status, pendingId=pid, kind=entry.kind, txHash=entry.tx_hash,
-                       sentTx=new.tx_hash, was=old.status,
-                       **({"block": new.extra["block"]} if "block" in new.extra else {}),
-                       **({"reason": new.reason} if new.reason else {}))
-        except OSError as e:
-            new.extra["bookkeeping_error"] = f"audit log not written ({type(e).__name__})"
-            print(f"[policy_wallet] audit write failed for {pid}: {type(e).__name__}", file=sys.stderr)
-        self._sync_spend(pid, entry)
-        for fn in list(entry.watchers):
-            try:
-                fn(self.outcome(pid))
-            except Exception as e:  # noqa: BLE001 - a ledger hook must not undo the settled outcome
-                new.extra["bookkeeping_error"] = f"spending ledger not updated ({type(e).__name__})"
-                print(f"[policy_wallet] settle hook failed for {pid}: {type(e).__name__}", file=sys.stderr)
 
     def settle_logged(self, pending_id: str, kind: str, tx_hash: str) -> str | None:
         """A broadcast an earlier run of the app logged as "pending" and never settled (the app closed first):
@@ -1852,68 +1942,6 @@ class SessionSigner:
             out["reason"] = out["errors"][0] if out["errors"] else "nothing was withdrawn"
         return {**out, "status": status}
 
-    def _nonce_taken(self, pending_id: str, entry: "_Pending") -> str | None:
-        """Two payments prepared side by side get the same pending nonce. Once one is signed, the other would
-        replace it or fail: refuse it, the user prepares it again with a fresh nonce. The caller runs reconcile()
-        first, so a broadcast the chain never got ("dropped") no longer holds its nonce."""
-        mine = set(_nonces(entry))
-        now = time.time()
-        for pid, other in self._pending.items():
-            if pid == pending_id or other.result is None:
-                continue
-            if other.result.status == "unknown":
-                if (why := self._held_by(other, mine, now)):
-                    return why.replace("Nothing was sent: ", "", 1) + " Nothing was signed."
-            elif (taken := mine & set(_sent_nonces(other))):
-                return (f"another payment already used nonce {min(taken)}; nothing was signed. "
-                        "Run the request again")
-        return None
-
-    def _held_by(self, other: "_Pending", nonces: set, now: float) -> str | None:
-        """Why `nonces` cannot be used while the "unknown" broadcast `other` may still land (only its first
-        transaction may have gone out: a batch stops there), or None. Signing a second transaction with that nonce
-        now could replace the first, or lose to it after the password was typed."""
-        if not set(_nonces(other)[:1]) & nonces:
-            return None
-        left = int(UNKNOWN_RELEASE_S - (now - other.sent_at)) + 1
-        when = (f"If the network still does not show it in about {left} s, it is cancelled and you can pay again; "
-                "ask again then." if left > 1 else
-                "The network could not confirm yet whether it arrived; ask again in a moment.")
-        return (f"Nothing was sent: an earlier payment may still be on its way (transaction {other.result.tx_hash}), "
-                f"and a new one now could collide with it or pay twice. {when}")
-
-    def _nonce_held(self, nonce: int, now: float) -> str | None:
-        """Prepare time: the nonce the next transaction would get is still held by an "unknown" broadcast."""
-        for other in self._pending.values():
-            if other.result is not None and other.result.status == "unknown" and (why := self._held_by(other, {nonce}, now)):
-                return why
-        return None
-
-    def _policy_changed(self, entry: "_Pending") -> str | None:
-        """Why `entry` must not be signed because the policy changed since it was prepared, else None. A pause is
-        never held back (freezing must always work)."""
-        try:
-            now = self.policy_version()
-        except Exception as e:  # noqa: BLE001 - fail closed
-            return f"Nothing was signed: the wallet's rules could not be read ({type(e).__name__})."
-        if now != entry.policy_version:
-            self.audit("policy_changed", pendingId=next((p for p, e in self._pending.items() if e is entry), None),
-                       prepared=entry.policy_version, now=now)
-            return ("Nothing was signed: your limits, spending rules or contacts changed after this was prepared. "
-                    "Send the request again to review it under the new settings.")
-        return None
-
-    def _final_authorization(self, entry: "_Pending") -> str | None:
-        """The owner's off-chain (Cedar) rules, checked again at the signing boundary for every kind. Set by
-        policy_wallet.flow as `authorize_send(kind, to, value_wei, chain_id, prepared) -> reason | None`:
-        the clock and the 24h totals can change while the preview is open. Any failure refuses."""
-        check = getattr(self, "authorize_send", None)
-        if check is None:
-            return None
-        try:
-            return check(entry.kind, entry.to, entry.value_wei, entry.tx["chainId"], entry.prepared)
-        except Exception as e:  # noqa: BLE001 - fail closed
-            return f"the spending rules could not be checked ({type(e).__name__}); nothing was signed"
 
     def _send_rest(self, pending_id: str, first: Result, rest: list[str], hashes: list[str]) -> Result:
         """Broadcast the remaining notes of a private batch in nonce order, only after the first was accepted.
