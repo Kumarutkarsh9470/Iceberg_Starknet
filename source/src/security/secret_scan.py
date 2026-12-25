@@ -58,6 +58,9 @@ HASH_LABELS = frozenset({
     "topics", "slot", "root", "digest", "salt", "proof", "leaf", "namehash", "bytes", "sha", "keccak", "checksum",
     "commitment", "nullifier", "event", "log", "logs", "receipt", "uid", "calldata", "merkle", "pubkey", "public"})
 LABEL_FILLERS = frozenset({"is", "was", "are", "of", "id", "no", "number", "with", "at"})   # skipped when reading that label
+# On a chain whose addresses are written with 64 hex digits (Starknet: core.chain hex_digits), the same label can name an
+# address: "my wallet address is 0x<64 hex>" is an address there, not a key. Key wording after the token still flags it.
+ADDRESS_LABELS = frozenset({"address", "addr", "account", "contract", "recipient"})
 # Any of these anywhere in a URL before the token (also any "...scan" host) marks the token as a hash / id.
 URL_HASH_LABELS = HASH_LABELS | frozenset({
     "proposal", "proposals", "pool", "pools", "msg", "message", "messages", "attestation", "schema", "op", "userop",
@@ -71,7 +74,7 @@ Kinds:
                  identifiers are split at "_" and camelCase) or right after it ("0x.. is my private key"), or inside a URL
                  that does not name a hash. A 0x-prefixed 64-hex token alone is NOT flagged (the usual form of a
                  transaction hash / storage slot), nor is one whose own label names a hash ("the key transaction: 0x..",
-                 "role 0x.. as the key admin");
+                 "role 0x.. as the key admin") or, on Starknet, an address ("wallet address: 0x..", ADDRESS_LABELS);
                - 64 hex digits written in equal pieces ("ac09 74be ..", "ac:09:..", two 32-hex lines);
                - a WIF key (base58check verified), an xprv/yprv/zprv/tprv extended key, a PEM private-key block,
                  the base64 of 32 bytes after key wording;
@@ -291,10 +294,20 @@ def _names_a_hash(segments: list[tuple[str, int]]) -> bool:
     return _is_label(label, HASH_LABELS)
 
 
-def _key_wording(segments: list[tuple[str, int]], size: int) -> bool:
+def _names_an_address(segments: list[tuple[str, int]]) -> bool:
+    """The token's own label says it is an address ("wallet address: 0x..", "account 0x.."), on a chain whose addresses
+    are 64 hex digits long. On a 40-digit chain a 64-digit token is never an address, so the label proves nothing."""
+    from core import chain
+    if chain.active().hex_digits != 64:
+        return False
+    label = next((s for s, _ in reversed(segments) if s not in LABEL_FILLERS), "")
+    return _is_label(label, ADDRESS_LABELS)
+
+
+def _key_wording(segments: list[tuple[str, int]], size: int, explicit_only: bool = False) -> bool:
     """Key wording in a window of `size` characters that ends at the token: an explicit phrase anywhere in it, or a
-    single key word in its last KEY_CONTEXT_CHARS."""
-    near = size - KEY_CONTEXT_CHARS
+    single key word in its last KEY_CONTEXT_CHARS (not with explicit_only)."""
+    near = size if explicit_only else size - KEY_CONTEXT_CHARS
     for i, (seg, end) in enumerate(segments):
         previous = segments[i - 1][0] if i else ""
         if seg in KEY_COMPOUNDS or (seg in ("key", "keys") and previous in KEY_QUALIFIERS):
@@ -333,7 +346,11 @@ def _hex_keys(text: str, mnemonics: list[tuple[int, int]]) -> list[tuple[int, in
             window = _before(text, a, KEY_FAR_CONTEXT_CHARS)
             segments = _segments(window)
             vetoed = _names_a_hash(segments)
-            flagged = not vetoed and (_key_wording(segments, len(window)) or (FLAG_HEX64_IN_URL and _in_plain_url(text, a)))
+            if _names_an_address(segments):   # only an explicit phrase ("private key for my account: 0x..") outweighs it
+                flagged = not vetoed and _key_wording(segments, len(window), explicit_only=True)
+            else:
+                flagged = not vetoed and (_key_wording(segments, len(window))
+                                          or (FLAG_HEX64_IN_URL and _in_plain_url(text, a)))
             waiting = []
         if not flagged and not vetoed and _TRAILING_KEY.match(text, b):
             flagged = True
