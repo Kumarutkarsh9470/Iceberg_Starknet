@@ -35,6 +35,9 @@ from starknet_py.net.signer.base_signer import BaseSigner
 from starknet_py.net.signer.key_pair import KeyPair
 from starknet_py.net.signer.stark_curve_signer import StarkCurveSigner
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from starknet_wallet.deploy import compiled_class_hash  # noqa: E402 - after the path to source/src
+
 STRK = 0x04718F5A0FC34CC1AF16A1CDEE98FFB20C31F5CD61D6AB07201858F4287C938D   # STRK fee token, same address on devnet
 DAY = 86400
 RESOURCES = ("l1_gas", "l1_data_gas", "l2_gas")
@@ -88,8 +91,10 @@ async def run(rpc: str, art: Path) -> list[tuple[str, bool, str]]:
         return (art / f"iceberg_account_{name}.{kind}.json").read_text()
 
     async def declare_and_deploy(name: str, args):
+        version = (await owner.client.get_block()).starknet_version
         declared = await Contract.declare_v3(owner, compiled_contract=artifact(name, "contract_class"),
-                                             compiled_contract_casm=artifact(name, "compiled_contract_class"),
+                                             compiled_class_hash=compiled_class_hash(
+                                                 artifact(name, "compiled_contract_class"), version),
                                              auto_estimate=True)
         await declared.wait_for_acceptance()
         deployed = await declared.deploy_v3(constructor_args=args, auto_estimate=True)

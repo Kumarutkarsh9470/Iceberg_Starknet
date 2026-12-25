@@ -147,7 +147,7 @@ the engine. The only thing to add yourself is a Gmail `credentials.json` (5.4).
 | Cedar CLI (`--features analyze`) + cvc5 | 4.14.1 + 1.3.1 | SMT check of every rule change (`source/src/signing/smt.py`); sends are checked by `cedarpy`, installed by `pip` |
 | Node.js | 22.18+ | private notes (PrivateVault), signer tests |
 | Foundry (`forge`, `anvil`, `cast`) | | Ethereum contract tests, D3 and on-chain suites |
-| Scarb, Starknet Foundry, starknet-devnet | 2.14.0, 0.64.0, 0.12.0 (Linux or WSL) | the Cairo contract's tests and devnet check |
+| Scarb, Starknet Foundry, starknet-devnet | 2.22.0, 0.65.0, 0.12.0 (Linux or WSL) | the Cairo contract's tests and devnet check |
 | Tor | Expert Bundle | started by the app; no request uses it yet ([`source/packaging/tor/README.md`](source/packaging/tor/README.md)) |
 
 Python packages are pinned in `source/requirements.lock` and `source/uv.lock`.

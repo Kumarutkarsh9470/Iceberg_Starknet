@@ -1,5 +1,6 @@
 # IcebergAccount: the Starknet account the Iceberg agent pays from (see README.md).
-# Toolchain pinned to the versions the upstream Agent Account (starknet-agentic) is built and tested with.
+# Toolchain: Scarb 2.22.0, whose Sierra 1.10.0 is the only Sierra version Starknet Sepolia (0.14.4) accepts in a
+# declaration (checked 2026-12-25; Scarb 2.14.0's Sierra 1.7.0 was refused).
 
 [package]
 name = "iceberg_account"
@@ -8,12 +9,12 @@ edition = "2024_07"
 license = "MIT"
 
 [dependencies]
-starknet = "2.14.0"
+starknet = "2.22.0"
 openzeppelin = { git = "https://github.com/OpenZeppelin/cairo-contracts.git", tag = "v3.0.0" }
 
 [dev-dependencies]
-snforge_std = "=0.64.0"
-assert_macros = "2.14.0"
+snforge_std = "=0.65.0"
+assert_macros = "2.22.0"
 
 [[target.starknet-contract]]
 sierra = true

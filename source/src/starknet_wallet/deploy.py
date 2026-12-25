@@ -4,6 +4,7 @@ In the app the owner deploys from their own Starknet wallet (Argent or Braavos) 
 do the same steps from a starknet-py Account, for tests and for operators who hold an owner key in a script.
 
   declare_if_needed(owner, sierra_json, casm_json) -> class hash
+  compiled_class_hash(casm_json, starknet_version)  -> the hash a declaration commits to
   deploy_account(owner, class_hash, ...)           -> account address (through the Universal Deployer)
   write_wallet_folder(folder, ...)                 -> session keystore (encrypted), signer policy, wallet.json
 
@@ -15,8 +16,10 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from starknet_py.common import create_sierra_compiled_contract
+from semver import Version
+from starknet_py.common import create_casm_class, create_sierra_compiled_contract
 from starknet_py.contract import Contract
+from starknet_py.hash.casm_class_hash import compute_casm_class_hash, get_casm_hash_method_for_starknet_version
 from starknet_py.hash.sierra_class_hash import compute_sierra_class_hash
 from starknet_py.net.account.account import Account
 from starknet_py.net.signer.key_pair import KeyPair
@@ -35,6 +38,19 @@ class TokenLimit:
     daily: int
 
 
+def compiled_class_hash(casm_json: str, starknet_version: str) -> int:
+    """The compiled class hash a declaration commits to, with the hash function of `starknet_version` (Blake2s from
+    Starknet 0.14.1, Poseidon before). It covers the entry points and the bytecode, not the hints, so the hints are
+    dropped before starknet-py reads the file: starknet-py 0.30.0 cannot read the negative immediates that Cairo 2.22
+    writes in them (for example -0x10000000000000000). The sequencer compiles the Sierra class itself and refuses the
+    declaration if this hash differs."""
+    casm = json.loads(casm_json)
+    casm["hints"] = []
+    casm.pop("pythonic_hints", None)
+    method = get_casm_hash_method_for_starknet_version(Version.parse(starknet_version))
+    return compute_casm_class_hash(create_casm_class(json.dumps(casm)), hash_method=method)
+
+
 async def declare_if_needed(owner: Account, sierra_json: str, casm_json: str) -> tuple[int, list]:
     """(class hash, abi). Declares the class unless the network already has it."""
     compiled = create_sierra_compiled_contract(sierra_json)
@@ -45,7 +61,9 @@ async def declare_if_needed(owner: Account, sierra_json: str, casm_json: str) ->
         return class_hash, abi
     except Exception:   # noqa: BLE001 - not declared yet (the node answers CLASS_HASH_NOT_FOUND)
         pass
-    declared = await Contract.declare_v3(owner, compiled_contract=sierra_json, compiled_contract_casm=casm_json,
+    version = (await owner.client.get_block()).starknet_version
+    declared = await Contract.declare_v3(owner, compiled_contract=sierra_json,
+                                         compiled_class_hash=compiled_class_hash(casm_json, version),
                                          auto_estimate=True)
     await declared.wait_for_acceptance()
     return declared.class_hash, abi

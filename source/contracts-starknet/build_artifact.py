@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-SCARB_VERSION = "2.14.0"           # must match Scarb.toml's starknet / cairo pins; `scarb --version` is checked first
+SCARB_VERSION = "2.22.0"           # must match Scarb.toml's starknet / cairo pins; `scarb --version` is checked first
 PACKAGE = "iceberg_account"        # Scarb.toml [package] name
 CONTRACT = "IcebergAccount"        # the contract the app deploys
 SOURCES = ("Scarb.toml", "Scarb.lock", "src/*.cairo")   # everything the build reads from this folder

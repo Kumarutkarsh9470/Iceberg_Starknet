@@ -86,9 +86,10 @@ sign messages. An owner without SNIP-6 gives "not valid".
 
 ## Build and test
 
-Tested with Scarb 2.14.0 (Cairo 2.14), Starknet Foundry 0.64.0, universal-sierra-compiler 2.12.0,
+Tested with Scarb 2.22.0 (Cairo 2.22, Sierra 1.10.0), Starknet Foundry 0.65.0, universal-sierra-compiler 2.12.0,
 starknet-devnet 0.12.0 (RPC 0.10.2), OpenZeppelin cairo-contracts v3.0.0, starknet-py 0.30.0. Foundry and devnet
-have no Windows builds; on Windows use WSL.
+have no Windows builds; on Windows use WSL. Starknet Sepolia (0.14.4) accepts only Sierra 1.10.0 in a declaration:
+the class built with Scarb 2.14.0 (Sierra 1.7.0) was refused, so the toolchain was moved to Scarb 2.22.0.
 
 ```sh
 scarb build                  # target/dev/*.contract_class.json, *.compiled_contract_class.json
@@ -103,13 +104,13 @@ starknet-devnet --seed 0 --accounts 4 --chain-id TESTNET
 python scripts/devnet_check.py target/dev
 ```
 
-Results on 2026-12-25: `snforge test` 105 passed (99 unit, 6 fuzz × 256 runs); devnet check 11 of 11 passed:
+Results on 2026-12-25 (Scarb 2.22.0 build): `snforge test` 105 passed (99 unit, 6 fuzz × 256 runs); devnet check 11 of 11 passed:
 deployment through the Universal Deployer, a session transfer, refusals in validation (recipient, per-payment
 limit, fee cap), a revert in `__execute__` keeping the charged fee bound, actual fee below the bound.
 
 ## The build the app deploys
 
-The app never compiles. `artifacts/` holds the build it deploys, written by `build_artifact.py` (Scarb 2.14.0):
+The app never compiles. `artifacts/` holds the build it deploys, written by `build_artifact.py` (Scarb 2.22.0):
 
 ```sh
 python build_artifact.py              # runs `scarb build` here, then writes artifacts/
@@ -123,7 +124,12 @@ python build_artifact.py TARGET_DEV   # from a build already made (target/dev, o
 
 `tests/unit/test_starknet/test_contract_artifact.py` fails when a source changed without a rebuild, or the shipped
 class does not hash to the recorded value. Two builds made from the same sources in different folders on
-2026-12-25 gave byte-identical `artifacts/` files (class `0x03c4c7d6...6f67d`).
+2026-12-25 gave byte-identical `artifacts/` files (class `0x04ce8f59...afaef`).
+
+starknet-py 0.30.0 cannot read the CASM hints Cairo 2.22 writes (negative immediates), so the declaration helpers
+compute the compiled class hash without the hints (`compiled_class_hash` in `src/starknet_wallet/deploy.py`). The
+hash covers only the entry points and the bytecode; on the Scarb 2.14.0 build both ways gave the same hash, and the
+sequencer compiles the Sierra class itself and refuses a declaration whose hash differs.
 
 The admin panel deploys this class through the Universal Deployer in the owner's own Starknet wallet
 (`src/iceberg_engine/admin_starknet.py`). The class must be declared on the network first, once per network: the

@@ -1,17 +1,17 @@
 {
  "contract": "IcebergAccount",
  "package": "iceberg_account",
- "scarb": "2.14.0",
+ "scarb": "2.22.0",
  "sources": {
-  "Scarb.lock": "039cc7d3ac449ee36fac6fe028cc68d318976f097fd097e2ebb002a6922fa7de",
-  "Scarb.toml": "4638fcca289db0e56f81d7de82797e0061afafa504b141366584810012756533",
+  "Scarb.lock": "1235eab74065050dff277cfb70320b24a2e25f7442902a9472dd6bdc93fe2a67",
+  "Scarb.toml": "a6f8dc38afd555b8427654610e90d85c8fcf9f9637c21dd4fd21730a1c4099e9",
   "src/account.cairo": "a51c5a4b6b219f29f4aa5766d7fc17e850ae247969c9568ba11971fd4ab8362f",
   "src/interfaces.cairo": "748a1f47cdb950d7f05405fffff7b987f0614fd0965c3ce399b997df882a6fea",
   "src/lib.cairo": "ff6c6b38cb623b562e96a9e2d799783c6d52ff1079c278039836765f73594148",
   "src/mocks.cairo": "82095f90859d273f3e462ddbcdc536ee9032b09cca3c38018b2dbd974d3dcb31"
  },
- "class_hash": "0x03c4c7d6a231880215c560f2a93ab4c2314a0416a94c7fa1f37fa3a76506f67d",
+ "class_hash": "0x04ce8f59546650ed36356bccf958f86c50eec184c6d592bccc24381d890afaef",
  "sierra": "artifacts/IcebergAccount.contract_class.json",
  "casm": "artifacts/IcebergAccount.compiled_contract_class.json",
- "casm_sha256": "533370fed53999e308522fcbb5084281b854064ef1def18e85b149a29f2d4bfa"
+ "casm_sha256": "aac4dae6d8c77096f4d127e6674bc3ec4831ff209d73b82385047223c3287177"
 }
