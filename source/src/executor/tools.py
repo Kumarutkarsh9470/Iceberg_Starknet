@@ -118,13 +118,16 @@ def read_email(ex: "Executor", sid: str, args: Mapping[str, Labeled]) -> Labeled
     return Labeled(result, union(*args.values()) | {Label.TOOL, Label.UNTRUSTED_EMAIL})
 
 
+_UNIT_SUFFIX = chain.spec_pattern(lambda s: rf"(?:\s|\d)(?:{s.source_unit_alternation()})$", re.IGNORECASE)
+
+
 def format_extraction_amount(amount: Any, currency: Any = None) -> str:
     """Format an extracted amount with its unit without duplicating units already present in Wei formatting."""
     amt_str = str(amount).strip() if amount is not None else ""
     if not amt_str:
         return ""
     curr_str = str(currency).strip() if currency is not None else ""
-    if re.search(r"(?:\s|\d)(?:eth|gwei|wei)$", amt_str, re.IGNORECASE) or (
+    if _UNIT_SUFFIX.search(amt_str) or (
         curr_str and re.search(rf"(?:\s|\d){re.escape(curr_str)}$", amt_str, re.IGNORECASE)
     ):
         return amt_str

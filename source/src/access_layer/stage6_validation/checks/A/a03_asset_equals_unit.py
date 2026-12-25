@@ -3,6 +3,7 @@
 
 """A3: Asset equals the unit the user wrote (denominations converted exactly)."""
 from access_layer.helpers import short
+from access_layer.world import unit_example
 from access_layer.check_core import R, _merge
 from access_layer.stage6_validation.checks.A._shared import cited
 
@@ -25,7 +26,7 @@ def check(c, results):
         target, share_k, n, bad = cited(c, t, label)
         if target is not None and not target.get("fiat") and not target.get("ambiguous"):
             if not target["asset"]:
-                found.append(R("CLARIFY", f"{label}: '{target['raw']}' has no unit; the plan chose {sym}", "MISSING_DETAIL", f"{target['raw']} of which token or unit? 20 ETH, 20 wei and 20 USDC are very different amounts.",
+                found.append(R("CLARIFY", f"{label}: '{target['raw']}' has no unit; the plan chose {sym}", "MISSING_DETAIL", f"{target['raw']} of which token or unit? {unit_example()} are very different amounts.",
                             ask={"slot": "unit", "end": target["end"], "value": target["value"]}))
             elif target["asset"] != sym:
                 found.append(R("REJECT", f"{label}: you wrote {target['raw']}; the plan sends {sym}", "ASSET_MISMATCH"))

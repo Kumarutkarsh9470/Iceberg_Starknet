@@ -9,9 +9,13 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from access_layer.helpers import checksum, mac
+from core import chain
+from starknet_wallet import tokens as starknet_tokens
 
 CHAIN_ID = 11155111
-CHAINS = {11155111: "Sepolia", 1: "Ethereum mainnet", 8453: "Base", 42161: "Arbitrum One", 10: "OP Mainnet", 137: "Polygon"}
+STARKNET_SEPOLIA = chain.CHAINS["starknet-sepolia"].cedar_chain_id
+CHAINS = {11155111: "Sepolia", 1: "Ethereum mainnet", 8453: "Base", 42161: "Arbitrum One", 10: "OP Mainnet", 137: "Polygon",
+          STARKNET_SEPOLIA: chain.CHAINS["starknet-sepolia"].name}
 # The key that seals the address book, the policy, turns and questions. Generated at unlock and held in memory
 # only; a fixed key would let anyone who reads the source forge a turn MAC or re-seal an edited address book.
 SESSION_KEY = os.environ["ACCESS_LAYER_KEY"].encode() if os.environ.get("ACCESS_LAYER_KEY") else secrets.token_bytes(32)
@@ -37,8 +41,42 @@ REGISTRY = {
     CHAIN_ID: {
         "ETH": {"symbol": "ETH", "contract": None, "decimals": 18, "native": True, "denominations": {"wei": 0, "gwei": 9, "eth": 18, "ether": 18}},
         "USDC": {"symbol": "USDC", "contract": USDC, "decimals": 6, "native": False, "flags": []},
-    }
+    },
+    # STRK is Starknet's native asset: like ETH above, a transfer plan names it without a contract (the Starknet signer
+    # pays it through its ERC-20 contract, starknet_wallet.tokens.STRK). ETH is an ERC-20 there.
+    STARKNET_SEPOLIA: {
+        "STRK": {"symbol": "STRK", "contract": None, "decimals": 18, "native": True, "denominations": {"fri": 0, "strk": 18}},
+        "ETH": {"symbol": "ETH", "contract": f"0x{starknet_tokens.ETH.address:064x}", "decimals": 18, "native": False, "flags": []},
+    },
 }
+
+
+def held_assets(spec: chain.ChainSpec | None = None) -> dict:
+    """The pinned registry's assets on a chain (default: the active one): what the wallet holds and may send."""
+    return REGISTRY.get((spec or chain.active()).cedar_chain_id, {})
+
+
+def held_words(spec: chain.ChainSpec | None = None, symbols_only: bool = False) -> list[str]:
+    """The asset words (ChainSpec.asset_words) that name an asset of the pinned registry, in asset_words order.
+    symbols_only: only each symbol itself ("usdc", "eth"), not "ether" or "wei"."""
+    spec = spec or chain.active()
+    held = held_assets(spec)
+    return [w for w, sym in spec.asset_words.items() if sym in held and (not symbols_only or w == sym.lower())]
+
+
+def unit_example(spec: chain.ChainSpec | None = None) -> str:
+    """'20 ETH, 20 wei and 20 USDC': the native asset, its smallest unit and the first token held, for questions."""
+    spec = spec or chain.active()
+    tokens = [s for s, r in held_assets(spec).items() if not r["native"]]
+    parts = [f"20 {spec.native_symbol}", f"20 {spec.base_unit}"] + [f"20 {t}" for t in tokens[:1]]
+    return ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def balance_choice(spec: chain.ChainSpec | None = None) -> str:
+    """'your USDC or your ETH': the held assets, tokens first, for a question about which balance."""
+    held = held_assets(spec)
+    order = [s for s, r in held.items() if not r["native"]] + [s for s, r in held.items() if r["native"]]
+    return " or ".join(f"your {s}" for s in order)
 # never valid recipients (per chain): zero, burn, precompiles 0x01..0x11 and 0x100
 FORBIDDEN_RECIPIENTS = {"0x" + "0" * 40: "zero address", "0x000000000000000000000000000000000000dead": "burn address"} | \
     {"0x" + format(i, "040x"): "precompile" for i in list(range(1, 0x12)) + [0x100]}

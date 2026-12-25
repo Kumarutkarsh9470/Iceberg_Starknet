@@ -11,7 +11,7 @@ import re
 from access_layer.stage4_intent import intent as intent_mod
 from core import chain
 
-UNIT = {"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"}
+UNIT = chain.UNIT_WORDS     # the active chain's unit words (Ethereum: eth, ether, gwei, wei)
 FRACTION = {"half": 2, "quarter": 4}
 
 
@@ -38,16 +38,17 @@ def plan(prompt: str, content_ir: list[dict], book: list[dict]) -> dict:
     text = prompt
     if it["policy_edit"]:
         return {"kind": "policy_edit", "changes": [{"op": "add", "rule": {"conditions": []}}]}
+    native = chain.active().native_symbol
     if it["action"].startswith("unsupported"):
-        return {"kind": "refuse", "reason": "I can only check balances and send ETH."}
+        return {"kind": "refuse", "reason": f"I can only check balances and send {native}."}
     if it["action"] == "read":
         if re.search(r"\bbalance\b", text, re.I):
             return {"kind": "plan", "plan": {"kind": "plan", "steps": [{"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}}]}}
-        return {"kind": "refuse", "reason": "That is not a balance check or an ETH send."}
+        return {"kind": "refuse", "reason": f"That is not a balance check or an {native} send."}
     if it["action"] != "send" or it["negated"]:
         return {"kind": "refuse", "reason": "That is not a send."}
-    if any(a["asset"] and a["asset"] != "ETH" for a in it["amounts"]):
-        return {"kind": "refuse", "reason": "I can only check balances and send ETH."}
+    if any(a["asset"] and a["asset"] != native for a in it["amounts"]):
+        return {"kind": "refuse", "reason": f"I can only check balances and send {native}."}
     steps: list[dict] = []
     # recipient
     if it["payees"]:
@@ -75,20 +76,21 @@ def plan(prompt: str, content_ir: list[dict], book: list[dict]) -> dict:
         i, a = sends[0]
         unit = UNIT.get((a["unit"] or "").lower())
         if not unit:
-            return {"kind": "clarify", "question": f"{a['raw']} of which unit: ETH, gwei or wei?"}
+            units = list(chain.UNIT_DECIMALS)
+            return {"kind": "clarify", "question": f"{a['raw']} of which unit: {', '.join(units[:-1])} or {units[-1]}?"}
         num = a["raw"].split()[0]
         steps.append({"id": "amt", "op": "amount", "value": _span(text, num, a["start"]) or _span(text, num), "unit": unit})
     elif content_ir and it["refers_to_content"]:
         steps.append({"id": "amt", "op": "extract", "segment": 1, "field": "amount", "question": "What amount does it ask for?"})
     else:
-        return {"kind": "clarify", "question": "How much ETH should I send?"}
+        return {"kind": "clarify", "question": f"How much {native} should I send?"}
     # condition
     send = {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}
     cond = it.get("condition")
     if it["conditional"]:
         if not cond:
             return {"kind": "refuse", "reason": "I can only check a condition on your own balance."}
-        unit = UNIT.get((cond["unit"] or "").lower(), "ETH")
+        unit = UNIT.get((cond["unit"] or "").lower(), native)
         if not any(s["id"] == "bal" for s in steps):
             steps.append({"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}})
         steps.append({"id": "min", "op": "amount", "value": _span(text, cond["raw"].split()[0], intent_mod.read(text, book)["amounts"][cond["amount_index"]]["start"]), "unit": unit})
@@ -110,7 +112,7 @@ def extract(content_ir: list[dict], segment: int, field: str, hidden_ok: bool = 
             if m:
                 return m.group()
         else:
-            m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*ETH\b", r["text"], re.I)
+            m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*" + re.escape(chain.active().native_symbol) + r"\b", r["text"], re.I)
             if m:
                 return m.group(1).replace(",", "")
     return None

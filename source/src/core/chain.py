@@ -29,7 +29,7 @@ STARKNET_ADDRESS_BOUND = 2 ** 251 - 256   # Starknet's address domain (starknet-
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
@@ -50,6 +50,13 @@ class ChainSpec:
     unit_words: dict                 # lowercase word in text -> canonical unit, e.g. {"ether": "ETH"} (tokenizer)
     source_unit_words: tuple         # words that denominate an amount quoted from source text (core.types)
     base_unit: str                   # the smallest unit's name: "wei", "fri"
+    asset_words: dict                # word in a request -> the asset it names, in the order the reader tries them. It
+                                     # holds assets the wallet does not offer here too (USDT on Ethereum Sepolia): a
+                                     # named asset is read and then refused by the token-registry check (A7), never
+                                     # left as a number without a unit
+    subunit_words: tuple             # words of asset_words that name a fraction of an asset ("wei"): never written
+                                     # before the number
+    text_names: tuple                # how a request names this network ("on sepolia"), longest first
     cedar_chain_id: int              # fits in Cedar's i64
     explorer_tx: str                 # format string with {}
     explorer_address: str
@@ -67,6 +74,28 @@ class ChainSpec:
     def source_unit_alternation(self) -> str:
         """source_unit_words as a regex alternation, in the order given (Ethereum: "eth|gwei|wei")."""
         return "|".join(re.escape(w) for w in self.source_unit_words)
+
+    def asset_alternation(self, words=None) -> str:
+        """Asset words as a regex alternation, in asset_words order (or `words`, in their order)."""
+        return "|".join(re.escape(w) for w in (self.asset_words if words is None else words))
+
+    @property
+    def whole_asset_words(self) -> tuple:
+        """The asset words that name a whole coin or token, so they may stand before the number too ("USDC 20")."""
+        return tuple(w for w in self.asset_words if w not in self.subunit_words)
+
+    @property
+    def asset_symbols(self) -> tuple:
+        """Each asset a request may name, once, in asset_words order."""
+        return tuple(dict.fromkeys(self.asset_words.values()))
+
+    def same_unit(self, word: str) -> str:
+        """The word that stands for the same unit: a subunit word is its own; another asset word is the first whole
+        word of its asset ("ether" -> "eth"). A word that is not an asset word comes back lowercased."""
+        w = word.lower()
+        if w in self.subunit_words or w not in self.asset_words:
+            return w
+        return next(x for x in self.whole_asset_words if self.asset_words[x] == self.asset_words[w])
 
     @property
     def is_starknet(self) -> bool:
@@ -122,7 +151,7 @@ def _starknet_checksum_ok(text: str) -> bool:
     return full[2:].endswith(digits) and full[2:][:-len(digits)].strip("0") == ""
 
 
-ETH_CAPABILITIES = frozenset({"send", "send_token", "pause", "swap", "lend", "nft", "private"})
+ETH_CAPABILITIES = frozenset({"send", "send_token", "pause", "swap", "wrap", "lend", "nft", "private"})
 STARKNET_CAPABILITIES = frozenset({"send", "send_token", "pause"})
 
 
@@ -137,6 +166,8 @@ CHAINS: dict[str, ChainSpec] = {
         units={"ETH": 18, "gwei": 9, "wei": 0}, base_unit="wei", cedar_chain_id=11155111,
         unit_words={"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"},
         source_unit_words=("eth", "gwei", "wei"),
+        asset_words={"usdc": "USDC", "usdt": "USDT", "dai": "DAI", "eth": "ETH", "ether": "ETH", "wei": "ETH", "gwei": "ETH"},
+        subunit_words=("gwei", "wei"), text_names=("sepolia",),
         explorer_tx="https://sepolia.etherscan.io/tx/{}", explorer_address="https://sepolia.etherscan.io/address/{}",
         capabilities=ETH_CAPABILITIES, hex_digits=40, min_text_digits=40, max_text_digits=40,
         address_form="0x plus 40 ASCII hex digits", address_name="0x-prefixed 40-hex-digit address",
@@ -147,6 +178,11 @@ CHAINS: dict[str, ChainSpec] = {
         units={"STRK": 18, "fri": 0}, base_unit="fri", cedar_chain_id=_sn_id("SN_SEPOLIA"),
         unit_words={"strk": "STRK", "fri": "fri"},
         source_unit_words=("strk", "fri"),
+        # ETH is an ERC-20 on Starknet: the access layer converts a token amount by the token's decimals alone, so
+        # "gwei" and "wei" are not ETH words here (read as ETH they would count 10**9 or 10**18 times too much); an
+        # amount written in them has no unit, and the reader asks which one is meant.
+        asset_words={"strk": "STRK", "eth": "ETH", "ether": "ETH", "usdc": "USDC", "usdt": "USDT", "dai": "DAI", "fri": "STRK"},
+        subunit_words=("fri",), text_names=("starknet sepolia", "starknet", "sepolia"),
         explorer_tx="https://sepolia.voyager.online/tx/{}", explorer_address="https://sepolia.voyager.online/contract/{}",
         capabilities=STARKNET_CAPABILITIES, hex_digits=64, min_text_digits=STARKNET_MIN_HEX_DIGITS, max_text_digits=64,
         address_form="0x plus 1 to 64 hex digits, below 2**251 - 256 (a Starknet address)",
@@ -270,6 +306,58 @@ class _ChainMapping(Mapping):
 
 UNIT_DECIMALS = _ChainMapping("units")          # canonical unit -> decimals
 UNIT_WORDS = _ChainMapping("unit_words")        # lowercase word -> canonical unit
+ASSET_WORDS = _ChainMapping("asset_words")      # word in a request -> the asset it names (access-layer reader)
+
+
+class _SpecDerived:
+    """A value built from the active chain's spec by `build(spec)`, once per chain."""
+
+    def __init__(self, build: Callable):
+        self._build, self._cache = build, {}
+
+    def _current(self):
+        spec = active()
+        if spec.key not in self._cache:
+            self._cache[spec.key] = self._build(spec)
+        return self._cache[spec.key]
+
+
+class _SpecSet(_SpecDerived, Set):
+    def __contains__(self, item) -> bool:
+        return item in self._current()
+
+    def __iter__(self) -> Iterator:
+        return iter(self._current())
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+    def __repr__(self) -> str:
+        return f"<set of {active().key}: {set(self._current())!r}>"
+
+
+class _SpecMap(_SpecDerived, Mapping):
+    def __getitem__(self, key):
+        return self._current()[key]
+
+    def __iter__(self) -> Iterator:
+        return iter(self._current())
+
+    def __len__(self) -> int:
+        return len(self._current())
+
+    def __repr__(self) -> str:
+        return f"<mapping of {active().key}: {self._current()!r}>"
+
+
+def spec_set(build: Callable[[ChainSpec], frozenset]) -> Set:
+    """A read-only set that is build(active chain's spec): spec_set(lambda s: frozenset(s.asset_words))."""
+    return _SpecSet(build)
+
+
+def spec_map(build: Callable[[ChainSpec], dict]) -> Mapping:
+    """A read-only mapping that is build(active chain's spec)."""
+    return _SpecMap(build)
 
 
 # A whole address in text: no hex digit or letter/digit right before or after it.

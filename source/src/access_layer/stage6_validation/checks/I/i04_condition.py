@@ -4,6 +4,7 @@
 """I4: Conditions: only the wallet's own balance against an amount you typed, checked now; a different threshold or token is refused, a condition added or dropped is flagged."""
 from access_layer.check_core import R
 from access_layer.helpers import _to_base, OPS_WORD, OPS_FN
+from access_layer.world import balance_choice
 
 ID = "I4"
 TITLE = "Conditions: only the wallet's own balance against an amount you typed, checked now; a different threshold or token is refused, a condition added or dropped is flagged"
@@ -39,7 +40,7 @@ def check(c, results):
                  ask={"slot": "restate"})
     if not cond["asset"]:
         ca = it["amounts"][cond["amount_index"]]
-        return R("CLARIFY", f"'{cond['words']}': balance of which token?", "MISSING_DETAIL", f"Is the condition about your USDC or your ETH balance? ({cond['raw']} of which token?)",
+        return R("CLARIFY", f"'{cond['words']}': balance of which token?", "MISSING_DETAIL", f"Is the condition about {balance_choice()} balance? ({cond['raw']} of which token?)",
                  ask={"slot": "unit", "end": ca["end"], "value": ca["value"]})
     reg = c.reg.get(cond["asset"])
     if not reg:

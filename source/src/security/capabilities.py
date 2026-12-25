@@ -26,6 +26,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from core import chain
 from core.segments import Source
 from core.tool_specs import LENDING_ACTIONS
 
@@ -46,7 +47,7 @@ FAMILY = {
 }
 
 _W = r"(?<![\w-])(?:{})(?![\w-])"
-_UNIT = r"(?:eth|ether|weth|usdc|usdt|dai|wei|gwei|tokens?|\$|usd|dollars?|bucks)"
+_UNIT = r"(?:{assets}|weth|tokens?|\$|usd|dollars?|bucks)"   # {assets}: the active chain's asset words (core.chain)
 _CUES = {
     MAIL: _W.format(r"e-?mails?|e-?mailed|inbox|mail(?:box|ed)?|gmail|my\s+messages"),
     PAY: (_W.format(r"pay|pays|paying|paid|send|sends|sending|sent|transfer|transfers|transferring|wire|wiring|settle|"
@@ -61,7 +62,19 @@ _CUES = {
     CONTACTS: _W.format(r"save|saves|add|adds|remember|store|remove|removes|delete|forget|contacts?|address\s+book"),
     FREEZE: _W.format(r"freeze|frozen|lock\s+(?:my|the)\s+wallet|pause\s+(?:my|the)\s+wallet|emergency"),
 }
-_RX = {k: re.compile(v, re.I) for k, v in _CUES.items()}
+_RX = {k: chain.spec_pattern(lambda s, v=v: v.replace("{assets}", s.asset_alternation()), re.I) if "{assets}" in v else re.compile(v, re.I)
+       for k, v in _CUES.items()}
+
+# What a tool needs from the chain (core.chain capabilities); a tool not listed needs nothing chain-specific.
+CHAIN_CAPABILITY = {
+    "send_transaction": "send", "prepare_send_token": "send_token", "private_send": "private",
+    "prepare_swap": "swap", "get_swap_quote": "swap", "estimate_swap_fee": "swap",
+    "prepare_wrap_eth": "wrap", "prepare_unwrap_weth": "wrap",
+    **{fn: "lend" for fn in LENDING_ACTIONS}, "get_lending_position": "lend",
+    "prepare_mint_nft": "nft", "freeze_wallet": "pause",
+}
+_CHAIN_WHAT = {"send": "payments are", "send_token": "token payments are", "private": "private payments are", "swap": "swaps are",
+               "wrap": "wrapping ETH is", "lend": "lending is", "nft": "NFT minting is", "pause": "freezing the wallet is"}
 
 
 def _typed(segments) -> list[str]:
@@ -116,6 +129,11 @@ def refusal(grant: Grant | None, fn: str, segments, now: float | None = None) ->
     if family is None:
         return ("Nothing was done: I couldn't prepare this request correctly. Try again, or rephrase it.",
                 f"capability: no family for tool {fn!r}")
+    needs = CHAIN_CAPABILITY.get(fn)
+    if needs is not None and not chain.has(needs):
+        spec = chain.active()
+        return (f"Nothing was done: {_CHAIN_WHAT.get(needs, needs + ' is')} not available on {spec.name} in this version.",
+                f"capability: {fn} needs chain capability {needs!r}; {spec.key} has {sorted(spec.capabilities)}")
     if grant is None or grant.request != request_digest(segments):
         return ("Nothing was done: this step was not authorised for your request. Try again.",
                 f"capability: no grant for this request ({fn})")

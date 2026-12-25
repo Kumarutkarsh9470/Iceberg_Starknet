@@ -32,15 +32,17 @@ from datetime import datetime, timezone
 
 from access_layer.helpers import mac, same_addr, sha
 from access_layer.stage4_intent import intent as intent_mod
-from access_layer.world import SESSION_KEY
+from access_layer.world import SESSION_KEY, held_words
+from core import chain
 
 MAX_STEPS = 4
 QUESTION_TTL_SECONDS = 600     # an answer to an older question starts a new request (the API) or is refused (here)
 NOW_WORDS = re.compile(r"^\s*(?:(?:yes|yeah|ok(?:ay)?|sure)\W*)?(?:send (?:it )?)?(?:now|right now|right away|immediately|today|asap)\b", re.I)
 YES = re.compile(r"^\s*(?:yes|yeah|yep|yup|y|sure|ok(?:ay)?|correct|confirm(?:ed)?|right|that'?s right|go ahead|do it|haan|han|ji|theek hai)\b(?!.*\b(?:not|no|don'?t|never)\b)", re.I | re.S)
 NO = re.compile(r"^\s*(?:no|nope|nah|n|cancel|stop|don'?t|do not|never ?mind|forget it|abort)\b", re.I)
-UNIT_WORD = re.compile(r"\b(usdc|eth|ether|wei|gwei)\b", re.I)
-UNIT_CANON = {"usdc": "USDC", "eth": "ETH", "ether": "ETH", "wei": "wei", "gwei": "gwei"}
+# An answer to "which unit?": a word for an asset the wallet holds (the active chain's), as the reader writes it
+UNIT_WORD = chain.spec_pattern(lambda s: r"\b(" + s.asset_alternation(held_words(s)) + r")\b", re.I)
+UNIT_CANON = chain.spec_map(lambda s: {w: s.unit_words.get(w, s.asset_words[w]) for w in held_words(s)})
 EACH_WORDS = re.compile(r"\b(each|apiece|per person|per head|every one|everyone gets)\b", re.I)
 TOTAL_WORDS = re.compile(r"\b(total|in total|together|altogether|combined|overall|split|between them|shared)\b", re.I)
 ORDINAL = {"first": 0, "1": 0, "one": 0, "1st": 0, "second": 1, "2": 1, "two": 1, "2nd": 1, "third": 2, "3": 2, "three": 2, "3rd": 2}

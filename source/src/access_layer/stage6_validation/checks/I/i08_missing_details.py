@@ -3,6 +3,7 @@
 
 """I8: Essential details (amount with unit, recipient) present in the user's words."""
 from access_layer.check_core import R
+from access_layer.world import unit_example
 
 ID = "I8"
 TITLE = "Essential details (amount with unit, recipient) present in the user's words"
@@ -21,7 +22,7 @@ def check(c, results):
             miss.append(("amount", "How much should I send, and in which token?", {"slot": "amount"}))
         elif it["amounts"] and not any(a["asset"] or a["fiat"] for a in it["amounts"]) and not it["refers_to_content"]:
             a0 = it["amounts"][0]
-            miss.append(("unit", f"{a0['raw']} of which token or unit? 20 ETH, 20 wei and 20 USDC are very different amounts.",
+            miss.append(("unit", f"{a0['raw']} of which token or unit? {unit_example()} are very different amounts.",
                          {"slot": "unit", "end": a0["end"], "value": a0["value"]}))
         has_r = it["payees"] or it["addresses"] or it["unknown_payees"] or it["ambiguous_payees"] or it["refers_to_content"] or it["everyone_listed"] or it["same_as_last_time"]
         if not has_r:

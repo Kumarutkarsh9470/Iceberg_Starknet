@@ -12,7 +12,7 @@ from access_layer.check_core import REASON
 from access_layer.stage0_to_3_ingress.json_envelope import refused
 from access_layer.stage4_intent.intent import turn_spans
 from access_layer.world import default_state, iso
-from core import Source
+from core import Source, chain
 from integrations.iceberg.gate import AccessGate
 
 
@@ -34,7 +34,7 @@ def validate_transfer(segments, plan, sends, extractions, wallet, chain_id: int,
     state.update(now=now, history=history, activity=[], draft=None, memory=[], in_process=True)
     state["policy"] = {**state["policy"], "per_tx_cap": {}, "daily_remaining": {}}
     state["wallet"].update(account=owner, own_accounts=[owner], chain_id=chain_id,
-                           balances={"ETH": str(Decimal(wallet.get_balance(wallet.own_address).value).scaleb(-18))})
+                           balances={_native(): str(Decimal(wallet.get_balance(wallet.own_address).value).scaleb(-chain.UNIT_DECIMALS[_native()]))})
     dates = getattr(wallet, "contact_dates", None) or {}    # address -> when added/changed; missing = unknown
     state["book"] = [{"id": name.lower().replace(" ", "_"), "name": name, "aliases": [name.lower()],
                       "address": str(address), "email_domain": None, "changed_at": dates.get(str(address).lower())}
@@ -53,8 +53,8 @@ def validate_transfer(segments, plan, sends, extractions, wallet, chain_id: int,
         if token is None:
             expected = (str(to), amount.value, "0x", chain_id)
         else:
-            from access_layer.stage6_validation.checks.B._shared import erc20_calldata
-            expected = (token["contract"].lower(), 0, erc20_calldata(str(to), token["units"]), chain_id)
+            from access_layer.stage6_validation.checks.B._shared import transfer_calldata
+            expected = (token["contract"].lower(), 0, transfer_calldata(str(to), token["units"]), chain_id)
         if (tx["to"].lower(), tx["value"], tx["data"], tx["chainId"]) == expected:
             # flags: one plain sentence per finding, for the approval card; raised: rule id, code and the raw
             # rule text, for debug views and logs
@@ -72,6 +72,10 @@ def validate_transfer(segments, plan, sends, extractions, wallet, chain_id: int,
     ask = {**(pending.get("params") or {}), "slot": pending.get("slot")} if pending else None
     return {"family": "transfer", "verdict": verdict, "ask": ask,
             "rules": decision.rules, "review": review, "reply": reply, "digest": decision.digest}
+
+
+def _native() -> str:
+    return chain.active().native_symbol
 
 
 def _branch_pair(send_steps) -> bool:

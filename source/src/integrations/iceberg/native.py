@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 
 from access_layer.world import default_state, iso
+from core import chain
 from .gate import AccessGate
 from .protocol import refused
 
@@ -19,7 +20,8 @@ def review_transfer(segments, plan, sends, extractions, wallet, chain_id):
     history = wallet.payment_history() if hasattr(wallet, "payment_history") else []
     state.update(now=now, history=history, activity=[], draft=None, memory=[])
     state["wallet"].update(account=owner, own_accounts=[owner], chain_id=chain_id,
-                           balances={"ETH": str(Decimal(wallet.get_balance(wallet.own_address).value).scaleb(-18))})
+                           balances={chain.active().native_symbol: str(Decimal(wallet.get_balance(wallet.own_address).value)
+                                                                       .scaleb(-chain.UNIT_DECIMALS[chain.active().native_symbol]))})
     state["book"] = [{"id": name.lower().replace(" ", "_"), "name": name, "aliases": [name.lower()],
                       "address": str(address), "email_domain": None, "changed_at": None}
                      for name, address in wallet.contacts.items()]

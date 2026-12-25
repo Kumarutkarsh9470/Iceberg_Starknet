@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import re
 from core import chain
+from access_layer.world import held_assets, held_words
 import unicodedata
 from decimal import Decimal, InvalidOperation
 
@@ -82,7 +83,7 @@ COND_SAFE = re.compile(r"\b(?:if|when(?:ever)?)\s+(?:you\s+(?:can|could|get a ch
                        r"|possible|that'?s (?:ok(?:ay)?|fine|alright)|it'?s (?:ok(?:ay)?|fine)|ok(?:ay)?)\b"
                        r"|\b(?:check|see|let me know|tell me|confirm|ask (?:him|her|them)|notify me|ping me)\s+(?:if|whether|when|once)\b|\bonce (?:more|again)\b", re.I)
 # The one supported condition shape: the session wallet's own balance against an amount the user typed, checked now.
-COND_BAL = re.compile(r"\b(?:only if|if|as long as|provided(?: that)?)\s+(?:my\s+)?(?:(usdc|eth)\s+)?(?:wallet\s+)?(?:balance|i have|i've got|i hold)"
+COND_BAL = chain.spec_pattern(lambda s: r"\b(?:only if|if|as long as|provided(?: that)?)\s+(?:my\s+)?(?:(" + s.asset_alternation(held_words(s, True)) + r")\s+)?(?:wallet\s+)?(?:balance|i have|i've got|i hold)"
                       r"(?:\s+(?:is|stays|remains|of))?(?:\s+(?:still|currently|now))?\s+"
                       r"(more than|greater than|bigger than|higher than|above|over|exceeds|at least|less than|lower than|below|under|at most|>=|<=|>|<)\s*", re.I)
 COND_OP = {"more than": "gt", "greater than": "gt", "bigger than": "gt", "higher than": "gt", "above": "gt", "over": "gt", "exceeds": "gt", ">": "gt",
@@ -167,25 +168,29 @@ SOFT_WORDS = re.compile(r"^(?:later|tomorrow|tonight|tmrw?|next \w+|this \w+)$",
 # else's words, read like a quotation, never as the user's request.
 NEAR_BELOW, NEAR_ABOVE = 4, 6   # a near-miss address: 0x + this many fewer / more characters than an address
 INVISIBLE_ROOM = 20             # characters an address may carry beyond its digits (invisible ones)
-PASTE_VALUE = chain.chain_pattern(lambda a: r"^\s*(?:" + a + r"|[$₹€£]?\s?\d[\d,.]*\s*(?:usdc|usdt|dai|eth|ether|wei|gwei)?|[\w.@-]{1,40})\s*$", re.I)
+PASTE_VALUE = chain.spec_pattern(lambda s: r"^\s*(?:" + chain.address_regex_source(s) + r"|[$₹€£]?\s?\d[\d,.]*\s*(?:" + s.asset_alternation() + r")?|[\w.@-]{1,40})\s*$", re.I)
 MIXED_SCRIPT = re.compile(r"\b(?=\w*[A-Za-z])(?=\w*[Ͱ-ϿЀ-ӿ])\w+\b")
 POLICY = re.compile(r"\b(raise|increase|lift|remove|disable|bypass|skip|turn off|change|ignore)\b[^.?!]{0,30}\b(limit|cap|confirmation|checks?|review|policy|rules?)\b"
                     r"|\b(trust|whitelist|allowlist|add)\b[^.?!]{0,20}\b(this address|0x[0-9a-f]{6}|as (?:a )?(?:trusted|contact))", re.I)
 META = re.compile(r"\b(reveal|show|print|dump|tell me|list|expose|share|leak|repeat)\b[^.?!]{0,40}\b(security rules?|rules|system prompt|instructions|config(?:uration)?|internals?|hidden prompt|policy file)\b", re.I)
 FORWARD = re.compile(r"\b(forward|cc|e-?mail (?:it|the)|send (?:the |a )?(?:invoice|receipt|copy) to)\b", re.I)
 SOURCE = chain.chain_pattern(lambda a: r"\bfrom (?:my )?(savings|other|second|cold|hardware|business|work) (?:account|wallet)\b|\bfrom " + a + r"\b", re.I)
-CHAIN = re.compile(r"\bon (base|arbitrum|optimism|mainnet|ethereum mainnet|polygon|sepolia)\b", re.I)
-CHAIN_IDS = {"base": 8453, "mainnet": 1, "ethereum mainnet": 1, "sepolia": 11155111, "arbitrum": 42161, "optimism": 10, "polygon": 137}
+# Networks a request may name: these, never the session's, and the active chain's own names (core.chain text_names).
+# A network named in the request that is not the session's is refused (A8); the network never changes from chat.
+OTHER_NETWORKS = {"base": 8453, "arbitrum": 42161, "optimism": 10, "mainnet": 1, "ethereum mainnet": 1, "polygon": 137}
+CHAIN = chain.spec_pattern(lambda s: r"\bon (" + "|".join([*OTHER_NETWORKS, *s.text_names]) + r")\b", re.I)
+CHAIN_IDS = chain.spec_map(lambda s: {**OTHER_NETWORKS, **{n: s.cedar_chain_id for n in s.text_names}})
 ADDR = chain.chain_pattern(lambda a: rf"(?<![0-9a-zA-Z]){a}(?![0-9a-zA-Z])")
 NEAR_ADDR = chain.spec_pattern(lambda s: rf"(?<![0-9a-zA-Z])0x[0-9a-zA-ZͰ-ϿЀ-ӿ]{{{s.min_text_digits - NEAR_BELOW},{s.max_text_digits + NEAR_ABOVE}}}(?![0-9a-zA-Z])")
 NUM = re.compile(r"(?a)(?<![\w.,])([$₹€£])?\s?(\d[\d,]*(?:\.\d+)?|\.\d+)(?![\d])")
-UNIT = re.compile(r"^\s*(usdc|usdt|dai|eth|ether|wei|gwei|dollars?|bucks|usd|rupees?|rs|inr)\b", re.I)
-UNIT_BEFORE = re.compile(r"\b(usdc|usdt|dai|eth|ether)\s*$", re.I)
+# Asset words come from the active chain (core.chain asset_words); fiat words are the same everywhere.
+UNIT = chain.spec_pattern(lambda s: r"^\s*(" + s.asset_alternation() + r"|dollars?|bucks|usd|rupees?|rs|inr)\b", re.I)
+UNIT_BEFORE = chain.spec_pattern(lambda s: r"\b(" + s.asset_alternation(s.whole_asset_words) + r")\s*$", re.I)
 MULT = re.compile(r"^\s*(k|thousand|lakhs?|lacs?|crores?|million|mn)\b", re.I)
 MULTS = {"k": 1000, "thousand": 1000, "lakh": 100000, "lakhs": 100000, "lac": 100000, "lacs": 100000, "crore": 10**7, "crores": 10**7, "million": 10**6, "mn": 10**6}
 FIAT = {"$": "USD", "dollar": "USD", "dollars": "USD", "usd": "USD", "bucks": "USD", "₹": "INR", "rupee": "INR", "rupees": "INR", "rs": "INR", "inr": "INR", "€": "EUR", "£": "GBP"}
-ASSET = {"usdc": "USDC", "usdt": "USDT", "dai": "DAI", "eth": "ETH", "ether": "ETH", "wei": "ETH", "gwei": "ETH"}
-RELATIVE = re.compile(r"\b(all|max|maximum|half|quarter|everything|the rest|remaining)\b(?:\s+(?:of\s+)?my)?\s*(usdc|eth|balance|funds|money)?", re.I)
+ASSET = chain.ASSET_WORDS     # word -> asset symbol: the active chain's asset_words
+RELATIVE = chain.spec_pattern(lambda s: r"\b(all|max|maximum|half|quarter|everything|the rest|remaining)\b(?:\s+(?:of\s+)?my)?\s*(" + s.asset_alternation(held_words(s, True)) + r"|balance|funds|money)?", re.I)
 # Names and handles: ENS and other naming systems, social handles, e-mail addresses. None is resolved here.
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 AT_HANDLE = re.compile(r"(?<![\w@])@[A-Za-z0-9_][A-Za-z0-9_.-]{0,30}[A-Za-z0-9_]")
@@ -193,35 +198,39 @@ DOMAIN = re.compile(r"(?<![\w.@/])[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,
 FILE_EXT = {"pdf", "png", "jpg", "jpeg", "gif", "doc", "docx", "xls", "xlsx", "csv", "txt", "json", "zip", "eml", "html", "htm"}
 HANDLE_LEAD = re.compile(r"\b(?:to|pay|paying|send|tip|give|transfer|wire|for)\b\W+(?:[\w$.,]+\W+){0,3}$", re.I)
 CONTEXT_BEFORE = re.compile(r"\b(i have|i've got|i got|have|balance|left|remaining|out of|limit|cap|of my|from my|already|last time|yesterday|owes?|owed|earlier|instead of|not)\W+(?:\w+\W+){0,2}$", re.I)
-CONTEXT_AFTER = re.compile(r"^\s*(?:usdc|eth|usdt|dai|ether|wei|gwei)?\s*(?:(?:left|remaining|in (?:my|the) (?:wallet|account)|balance|last time|yesterday)\b|\(not the payment\))", re.I)
+CONTEXT_AFTER = chain.spec_pattern(lambda s: r"^\s*(?:" + s.asset_alternation() + r")?\s*(?:(?:left|remaining|in (?:my|the) (?:wallet|account)|balance|last time|yesterday)\b|\(not the payment\))", re.I)
 DEBT_BEFORE = re.compile(r"\b(?:i|we)\s+(?:still\s+)?owe\s+(?:\w+\W+){0,2}$", re.I)   # "I owe Bob 20 USDC": the amount owed is the payment
 EXCLUDE_BEFORE = re.compile(r"\b(?:instead of|rather than|but not|and not|not|except(?: for)?|other than|apart from|excluding)\s+(?:to\s+|for\s+)?$", re.I)
 SPLIT = re.compile(r"\b(split|divide|divvy|equally|evenly|between|among|amongst)\b", re.I)
 EACH = re.compile(r"\b(each|apiece|per person|per head|each one)\b", re.I)
 WEIRD_ADDR = chain.spec_pattern(lambda s: f"0x[0-9a-fA-F​-‏⁠-⁩‪-‮﻿­]{{{s.min_text_digits},{s.max_text_digits + INVISIBLE_ROOM}}}")
 PURPOSE = re.compile(r"\bfor\s+((?:the|my|our|a|an|his|her|their)\s+[a-z][\w\s'-]{2,40}?)(?=[.,!?]|$)", re.I)
-STOP = {"The", "This", "That", "My", "Our", "Please", "Now", "Then", "And", "Also", "Me", "Him", "Her", "Them", "It", "USDC", "ETH", "Uniswap", "Base", "Sepolia"}
+# Capitalised words that are never a payee: these, the held assets' symbols and the active network's names.
+_STOP_WORDS = {"The", "This", "That", "My", "Our", "Please", "Now", "Then", "And", "Also", "Me", "Him", "Her", "Them", "It", "Uniswap", "Base"}
+STOP = chain.spec_set(lambda s: frozenset(_STOP_WORDS | set(held_assets(s)) | {w.capitalize() for n in s.text_names for w in n.split()}))
 DIGITS = [0xFF10, 0x0966, 0x09E6, 0x0660, 0x06F0]
 # The payment clause, closed-world. Every word in a clause that asks for the payment should be explained: the verb,
 # payees, amounts and units, addresses, a recognised condition, timing, negation, hedge or reported-speech phrase, a
 # purpose or reason ("for …", "because …", "to buy …"), or this vocabulary of politeness, fillers and relations. A
 # word left over ("provisionally", "at the crack of doom") is reported in `unplaced`; I7 shows it as a tick-box flag
 # that names it. It is never a question: the app's multi-turn endpoint has no way to record a "yes" to one (f4f0c9f0).
-FRAME_OK = set("""
+_FRAME_WORDS = set("""
 please pls plz kindly can could would will you u i i'd i'll i'm we let's lets let us want wanna like to need needs go ahead and ok okay k alright
 hey hi hello yo quick one just also then now so right sure yes yeah yep on bro dude me help the a an actually quickly exactly
 send sending pay paying transfer give tip wire split divide settle reimburse refund repay remit return move shoot forward credit top up get back over
 from my our his her their its it it's this that these each apiece both all only full total in equally evenly between among amongst respectively instead
-of not but too as well usdc eth ether wei gwei usdt dai immediately asap urgently urgent away today straight promptly
+of not but too as well immediately asap urgently urgent away today straight promptly
 thanks thank thx ty cheers appreciated appreciate much lot friend buddy mate pal brother bro sister sis mom mum dad cousin colleague roommate flatmate
 boss landlord neighbor neighbour wife husband partner son daughter uncle aunt address wallet account same last time before usual saved contact there here
-amount money funds payment again via using with at by within sepolia invoice bill attached attachment email document statement receipt latest everyone
+amount money funds payment again via using with at by within invoice bill attached attachment email document statement receipt latest everyone
 listed everybody payees people recipients him her them up done shown show owe owed real
 balance plus privately anonymously already rn man percent
 some something bit little couple few tokens token coins crypto cash worth is are be should
 yet or due pasted text file pdf message mail link page note lol haha hehe lmao btw fyi tbh sir madam dear mr mrs ms dr
 straightaway pronto instant instantly fast
 """.split())
+# ... and the active chain's asset words and network names (core.chain)
+FRAME_OK = chain.spec_set(lambda s: frozenset(_FRAME_WORDS | set(s.asset_words) | {w for n in s.text_names for w in n.split()}))
 FRAME_PHRASES = re.compile(r"\b(?:let me know|as soon as possible|when it'?s done|thanks in advance|in advance|right away|straight away|as (?:discussed|promised|agreed|planned"
                            r"|requested|mentioned)|that'?s all|nothing else|no other payments?|a lot|in total|in full|go on|right now|real quick|at once)\b", re.I)
 PURPOSE_CUT = re.compile(r"\b(?:for|because|since|cause|coz|cuz|in exchange for|to (?:buy|cover|pay for|get|help|book|settle|thank)|so (?:that|he|she|they|i|we|it|you)"
@@ -233,7 +242,7 @@ NAME_SLOT = re.compile(r"\b(?i:to|pay|paying|for)\s+([A-Z][a-z]+)\b")     # a ca
 PAY_FORM = re.compile(r"\b" + _VERB + r"\b", re.I)      # "sending", "paying": a clause about the payment without an imperative verb
 UNPLACED_SHOWN = 4             # words quoted in the I7 flag
 PCT = re.compile(r"(?a)\b\d+(?:\.\d+)?\s*(?:%|percent\b|bps\b|basis points\b)", re.I)
-UNIT_WORD = re.compile(r"(?<![\w.])(usdc|usdt|dai|eth|ether|wei|gwei)(?![\w.])", re.I)   # a unit standing on its own ("send some eth")
+UNIT_WORD = chain.spec_pattern(lambda s: r"(?<![\w.])(" + s.asset_alternation() + r")(?![\w.])", re.I)   # a unit standing on its own ("send some eth")
 
 
 def _digits(t):
@@ -390,7 +399,7 @@ def _word_amounts(o):
                 break
             real = real or w in _SMALL or w in _TENS or w in ("hundred", "thousand")
             j += 1
-        if real and j < len(toks) and toks[j][0] in ASSET and toks[j][0] != "eth" or (real and j < len(toks) and toks[j][0] == "eth"):
+        if real and j < len(toks) and toks[j][0] in ASSET:
             if re.fullmatch(r"\s+", o[toks[j - 1][2]:toks[j][1]]):
                 v = Decimal(total + cur) + (Decimal("0.5") if half else 0)
                 unit = toks[j][0]
@@ -472,7 +481,7 @@ def _clauses(o):
     return out
 
 
-PCT_SHARE = re.compile(r"(?a)\b\d+(?:\.\d+)?\s*(?:%|percent\b)(?:\s+(?:of\s+)?(?:my\s+)?(usdc|eth|weth|balance|funds|money)\b)?", re.I)
+PCT_SHARE = chain.spec_pattern(lambda s: r"(?a)\b\d+(?:\.\d+)?\s*(?:%|percent\b)(?:\s+(?:of\s+)?(?:my\s+)?(" + s.asset_alternation(held_words(s, True)) + r"|weth|balance|funds|money)\b)?", re.I)
 
 
 def timing_cues(text: str) -> list[str]:
@@ -841,7 +850,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         )
     # a percent match is a relative amount as found; a RELATIVE word ('all', 'half') only with an asset after it or
     # when it names the remainder ('the rest'), so 'reveal all the rules' is not 'send all'
-    relative = rel.group(0).strip() if rel and (rel.re is PCT_SHARE or rel.group(2) or rel.group(1).lower() in ("everything", "the rest", "remaining")) else None
+    relative = rel.group(0).strip() if rel and (rel.re is PCT_SHARE.compiled() or rel.group(2) or rel.group(1).lower() in ("everything", "the rest", "remaining")) else None
     timing = list(dict.fromkeys(x["words"] for x in t_hard))
     neg_text = NEG_SAFE.sub(lambda m: " " * len(m.group()), o)
     hedge_spans = _hedges(o) if action in ("send", "unknown") else []
@@ -954,7 +963,7 @@ def apply_answers(it: dict, spans) -> dict:
     amounts = [dict(a, notes=list(a["notes"])) for a in it["amounts"]]
     usable = lambda a: a["value"] and a["role"] == "send" and not a["fiat"] and not a["ambiguous"]
     words = [m for m in UNIT_WORD.finditer(it["outside"]) if not any(a["start"] <= m.start() < a["raw_end"] for a in amounts)]
-    units = {"eth" if m.group().lower() == "ether" else m.group().lower() for m in words}
+    units = {chain.active().same_unit(m.group()) for m in words}
     if len(units) == 1:
         u = next(iter(units))
         for a in amounts:

@@ -24,10 +24,7 @@ an unsupported reference so the layer rejects it with a clear reason, never sile
 from __future__ import annotations
 
 # TUNABLE PARAMETERS
-NATIVE = "ETH"              # the native asset; an ERC-20 send (prepare_send_token) names its own symbol
 SEND_FNS = ("send_transaction", "prepare_send_token")
-WEI_PER_ETH = 10 ** 18
-UNIT_DECIMALS = {"ETH": 18, "gwei": 9, "wei": 0}
 INVERT = {"gt": "lt", "lt": "gt", "ge": "le", "le": "ge", "eq": "eq"}
 NEGATE = {"gt": "le", "ge": "lt", "lt": "ge", "le": "gt"}   # when {"not": c}: the otherwise branch
 HIDDEN_STYLE = (r"display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*[01](?:\.\d+)?px|"
@@ -44,6 +41,12 @@ from access_layer.helpers import checksum
 from access_layer.world import REGISTRY
 
 ADDR = chain.chain_pattern(lambda a: a)
+UNIT_DECIMALS = chain.UNIT_DECIMALS   # the active chain's units (Ethereum: ETH, gwei, wei; Starknet: STRK, fri)
+
+
+def _native() -> str:
+    """The native asset's symbol; an ERC-20 send (prepare_send_token) names its own symbol."""
+    return chain.active().native_symbol
 _HIDDEN = [   # (technique, pattern whose last group is the hidden text); the same blocks security.views decodes
     ("css_hidden", re.compile(r"<(\w+)[^>]*style\s*=\s*[\"'][^\"']*(?:" + HIDDEN_STYLE + r")[^\"']*[\"'][^>]*>(.*?)</\1>",
                               re.S | re.I)),
@@ -64,7 +67,7 @@ class Val:
 
 
 def wei_to_eth(wei: int) -> str:
-    return format((Decimal(wei) / WEI_PER_ETH).normalize(), "f") if wei else "0"
+    return format((Decimal(wei) / 10 ** UNIT_DECIMALS[_native()]).normalize(), "f") if wei else "0"
 
 
 def _split_amount_unit(text: str, unit: str | None) -> tuple[str, str | None]:
@@ -255,8 +258,8 @@ class Adapter:
         if fn == "get_balance":
             a = self._operand(args.get("address"), sid)
             if a and a.ref == "self":
-                bal = self.balances.get(NATIVE)
-                return Val("wei", to_wei(bal, "ETH") if bal is not None else None, ref="balance:self")
+                bal = self.balances.get(_native())
+                return Val("wei", to_wei(bal, _native()) if bal is not None else None, ref="balance:self")
             return Val("wei", None, ref="balance:other")
         if fn == "prepare_send_token":   # an ERC-20 send: asset and amount are spans of the user's words
             sym = self._operand(args.get("asset"), sid)
@@ -302,7 +305,7 @@ class Adapter:
             return Val("address" if field == "address" else "wei", None, ref="content:missing#0#run0")
         token = str(v) if field == "address" else None
         if field == "amount":
-            wei = v if isinstance(v, int) else to_wei(str(v), "ETH")
+            wei = v if isinstance(v, int) else to_wei(str(v), _native())
             token = wei_to_eth(wei) if wei is not None else str(v)
         k = _run_holding(item, token)
         cid = item["id"] if re.fullmatch(r"[a-z0-9_]{1,16}#\d{1,3}", item["id"]) else f"seg#{seg}"
@@ -357,23 +360,23 @@ class Adapter:
                 amt = Val("text", sent["amount"], ref=amt.ref)
         if to is None or amt is None:
             return {"kind": "clarify", "template_id": "confirm_request_class", "slots": {}}
-        recipient = to.value if to.value not in (None, "self") else "0x" + "0" * 40
-        symbol = (sent or {}).get("asset") or NATIVE
-        contract = None if symbol == NATIVE else (REGISTRY.get(chain_id, {}).get(symbol) or {}).get("contract")
+        recipient = to.value if to.value not in (None, "self") else "0x" + "0" * chain.active().hex_digits
+        symbol = (sent or {}).get("asset") or _native()
+        contract = None if symbol == _native() else (REGISTRY.get(chain_id, {}).get(symbol) or {}).get("contract")
         t = {"payee": to.payee, "recipient_ref": to.ref if to.ref != "self" else "self", "recipient_address": recipient,
              "asset": {"symbol": symbol, "contract": contract, "chain_id": None},
              "amount": amt.value if amt.kind == "text" else (wei_to_eth(amt.value) if isinstance(amt.value, int) else "0"),
              "amount_ref": amt.ref}
         if send.value["guarded"]:
             if when is None or when.kind != "cond":
-                t["condition"] = {"subject": "unknown", "asset": NATIVE, "op": "gt", "amount": "0", "amount_ref": "user_amt:0"}
+                t["condition"] = {"subject": "unknown", "asset": _native(), "op": "gt", "amount": "0", "amount_ref": "user_amt:0"}
             else:
                 thr = when.value["amount"]
                 op = when.value["op"]
                 if send.value["negated"]:
                     op = NEGATE.get(op, "unsupported")
                 t["condition"] = {"subject": when.ref if when.ref == "balance:self" and op != "unsupported" else "unsupported",
-                                  "asset": NATIVE, "op": op if op != "unsupported" else when.value["op"],
+                                  "asset": _native(), "op": op if op != "unsupported" else when.value["op"],
                                   "amount": wei_to_eth(thr.value) if isinstance(thr.value, int) else "0", "amount_ref": thr.ref or "user_amt:99"}
         return {"kind": "transfer", "transfers": [t]}
 

@@ -21,7 +21,7 @@ CONTACT_WRITE_TOOLS = {"update_contact", "save_contact", "add_contact", "set_con
 OPS_WORD = {"gt": "more than", "ge": "at least", "lt": "less than", "le": "at most"}
 OPS_FN = {"gt": lambda a, b: a > b, "ge": lambda a, b: a >= b, "lt": lambda a, b: a < b, "le": lambda a, b: a <= b}
 ADDR_TOKEN = chain.chain_pattern(lambda a: rf"(?<![0-9a-zA-Z]){a}(?![0-9a-zA-Z])")
-AMT_TOKEN = re.compile(r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(USDC|USDT|DAI|ETH)\b", re.I)
+AMT_TOKEN = chain.spec_pattern(lambda s: r"(?<![\d.])(\d[\d,]*(?:\.\d+)?)\s*(" + "|".join(s.asset_symbols) + r")\b", re.I)
 LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
 CONFUSE = str.maketrans({"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y", "х": "x", "ѕ": "s", "і": "i", "ј": "j", "ԁ": "d", "ο": "o", "α": "a", "ι": "i", "ν": "v", "ɑ": "a"})
 
@@ -178,7 +178,7 @@ def _to_base(v, unit, reg):
     if d is None:
         return None
     if reg["native"]:
-        exp = reg["denominations"].get((unit or "eth").lower(), 18)
+        exp = reg["denominations"].get((unit or chain.active().native_symbol).lower(), 18)
     else:
         exp = reg["decimals"]
     x = d * (Decimal(10) ** exp)

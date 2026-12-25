@@ -21,6 +21,7 @@ from access_layer.evaluate import evaluate
 from access_layer.check_core import SEV
 from access_layer.helpers import snapshot_of
 from access_layer.world import default_state
+from core import chain
 
 from .adapter import convert
 
@@ -69,7 +70,8 @@ class AccessGate:
 
     def balance_wei(self) -> int:
         from decimal import Decimal
-        return int(Decimal(self.state["wallet"].get("balances", {}).get("ETH", "0")) * 10 ** 18)
+        native = chain.active().native_symbol
+        return int(Decimal(self.state["wallet"].get("balances", {}).get(native, "0")) * 10 ** chain.UNIT_DECIMALS[native])
 
     def check(self, segments: list[dict], plan_result: dict, sent: dict | None = None,
               extracted: dict[str, Any] | None = None, content_ir: list[dict] | None = None) -> Decision:
