@@ -210,8 +210,8 @@ fn pw_check(app: &App) -> Option<(&'static str, bool, bool, String)> {
     }
     let ok = crate::view::payment::ready(app);
     let msg = match st.get("wallet").filter(|w| w.is_object()) {
-        Some(w) if ok => format!("ready · chain {} · {} ETH", w.get("chain_id").map(model::show).unwrap_or_default(),
-                                 model::s(w, &["balance_eth"]).map(model::safe).unwrap_or_default()),
+        Some(w) if ok => format!("ready · chain {} · {} {}", w.get("chain_id").map(model::show).unwrap_or_default(),
+                                 model::s(w, &["balance_eth"]).map(model::safe).unwrap_or_default(), app.auth.chain().native),
         _ => format!("not ready: {}", crate::view::payment::reason(app)),
     };
     Some(("policywallet", ok, false, msg))

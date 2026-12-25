@@ -168,6 +168,18 @@ def _strk_of(address: str) -> int:
     return lo + (hi << 128)
 
 
+def _transfer_from_devnet(token: int, to: str, amount: int) -> None:
+    """Devnet account 0 sends `amount` of `token` to `to` (test setup, not an owner action)."""
+    from starknet_py.net.client_models import Call
+    acct = _account(0)
+
+    async def send():
+        sent = await acct.execute_v3([Call(token, get_selector_from_name("transfer"), [int(to, 16), amount, 0])],
+                                     auto_estimate=True)
+        await acct.client.wait_for_tx(sent.transaction_hash)
+    asyncio.run(send())
+
+
 def _deployed_wallet(call, label="Daily"):
     assert call("admin.rpc.set", preset="devnet")["chain_id"] == "SN_SEPOLIA"
     pid = call("admin.create", label=label, password=PASSWORD)["profile"]["id"]
@@ -190,9 +202,11 @@ def test_deploy_through_the_owner_page_then_the_session_key_pays(engine, tmp_pat
     assert _strk_of(wallet) == 20 * UNIT                                  # funded in the same owner transaction
     status = call("admin.status", id=pid)
     assert status["rpc_error"] is None and status["chain"]["owner"] == _canon(_accounts()[0]["address"])
-    assert status["chain"]["session_is_this_wallet"] and not status["chain"]["paused"]
-    strk = next(t for t in status["chain"]["tokens"] if t["symbol"] == "STRK")
-    assert (strk["per_tx"], strk["daily"]) == ("5", "12") and status["chain"]["fee_per_tx"] == "0.5"
+    c = status["chain"]
+    assert c["session_is_ours"] and not c["session_expired"] and not c["paused"] and c["unit"] == "STRK"
+    assert (c["per_tx_eth"], c["daily_eth"], c["remaining_today_eth"], c["fee_per_tx"]) == ("5", "12", "12", "0.5")
+    assert c["tokens"]["token_support"] and [t["symbol"] for t in c["tokens"]["tokens"]] == ["ETH"]
+    assert [t["symbol"] for t in status["setup_tokens"]] == ["ETH"]           # STRK has its own boxes
     assert status["policy"]["per_tx"] == "5" and status["policy"]["chain_id"] == "SN_SEPOLIA"
 
     # the session key of the deployed wallet pays, through the signer reading this wallet's own folder
@@ -221,9 +235,12 @@ def test_owner_changes_follow_the_accounts_rules_and_the_signer_follows_them(eng
     carol = _canon(_accounts()[2]["address"])
     queued = _owner_action(call, pid, "add_recipient", address=carol)
     assert queued["state"] == "confirmed" and queued["title"] == "Queue: Allow a recipient", queued
-    qid = queued["recorded"]["queued_id"]
+    assert queued["recorded"] is None and len(queued["queued"]) == 1, queued
+    qid = queued["queued"][0]["queued_id"]
     status = call("admin.status", id=pid)
-    assert status["queued"] == [{"id": qid, "title": "Allow a recipient"}] and status["chain"]["delay"] == 60
+    assert status["queued"] == [{"id": qid, "title": "Allow a recipient", "eta": queued["queued"][0]["eta"],
+                                 "eta_at": queued["queued"][0]["eta_at"], "state": "waiting"}], status["queued"]
+    assert status["chain"]["delay"] == 60
     early = call("admin.chain.begin", id=pid, action="run_queued", args={"queued_id": qid})
     assert early["error"]["code"] == "refused" and "can run after" in early["error"]["message"]
     _devnet("devnet_increaseTime", {"time": 120})
@@ -347,3 +364,97 @@ def test_the_details_view_reads_every_value_at_one_block(engine, monkeypatch):
     d = call("admin.chain.details", id=pid)
     assert d.get("error") is None and "wallet" in d, d
     assert len(seen) > 10 and set(seen) == {json.dumps({"block_number": d["block"]})}
+
+
+def test_the_admin_pages_own_actions(engine):
+    """The admin page sends Ethereum's action names and shapes (apply, allow / disallow, withdraw, send_token,
+    {duration, unit}); on Starknet they become the IcebergAccount's owner calls."""
+    call = engine
+    listed = call("admin.list")
+    assert set(listed["features"]) == {"withdraw", "send_token", "fee_caps", "timelock"}
+    assert listed["fee_defaults"] == {"per_tx": "1", "daily": "10", "unit": "STRK"}
+    pid, bob, done = _deployed_wallet(call, "Page")
+    wallet = done["recorded"]["wallet"]
+    me = _canon(_accounts()[0]["address"])
+    carol = _canon(_accounts()[2]["address"])
+
+    # the session card: renewed for 2 hours, STRK lowered, ETH turned on; one owner transaction of three calls
+    applied = _owner_action(call, pid, "apply", per_tx="2", daily="12", duration=2, unit="hours",
+                            tokens=[{"symbol": "ETH", "per_tx": "0.01", "daily": "0.05"}])
+    assert applied["state"] == "confirmed" and applied["title"] == "Apply session limits", applied
+    c = call("admin.status", id=pid)["chain"]
+    assert (c["per_tx_eth"], c["daily_eth"]) == ("2", "12") and c["session_is_ours"]
+    chain_now = _devnet("starknet_getBlockWithTxHashes", ["latest"])["result"]["timestamp"]   # devnet time runs ahead
+    assert 7000 < c["session_expires"] - chain_now <= 7200
+    eth = next(t for t in c["tokens"]["tokens"] if t["symbol"] == "ETH")
+    assert eth["allowed"] and (eth["per_tx"], eth["daily"]) == ("0.01", "0.05")
+    assert applied["signer"]["per_tx"] == "2"
+    refused = call("admin.chain.begin", id=pid, action="apply",
+                   args={"per_tx": "2", "daily": "12", "duration": 0, "unit": "hours"})
+    assert "Session duration must be 1 to 8760 whole hours" in refused["error"]["message"]
+    half = call("admin.chain.begin", id=pid, action="apply",
+                args={"per_tx": "2", "daily": "12", "duration": 1, "unit": "days",
+                      "tokens": [{"symbol": "ETH", "per_tx": "0", "daily": "1"}]})
+    assert "or 0 and 0" in half["error"]["message"]
+
+    # allow / disallow (the recipients card)
+    assert _owner_action(call, pid, "allow", name="carol", address=carol)["state"] == "confirmed"
+    assert _view(wallet, "is_allowed_recipient", carol) == [1]
+    assert _owner_action(call, pid, "disallow", name="carol", address=carol)["state"] == "confirmed"
+    assert _view(wallet, "is_allowed_recipient", carol) == [0]
+
+    # owner transfers out of the account: to the owner by default, outside the session's allowlist and limits
+    before = _strk_of(me)
+    out = _owner_action(call, pid, "withdraw", amount="7", to="")
+    assert out["state"] == "confirmed" and out["title"] == "Withdraw STRK", out
+    assert _strk_of(wallet) == 13 * UNIT and _strk_of(me) > before
+    from starknet_wallet import tokens
+    _transfer_from_devnet(tokens.ETH.address, wallet, 2 * UNIT)
+    eth_of = lambda a: (lambda lo, hi: lo + (hi << 128))(*_view(hex(tokens.ETH.address), "balance_of", a))  # noqa
+    carol_before = eth_of(carol)
+    sent = _owner_action(call, pid, "send_token", symbol="ETH", amount="1", to=carol)
+    assert sent["state"] == "confirmed" and sent["title"] == "Send ETH", sent
+    assert eth_of(carol) == carol_before + UNIT and eth_of(wallet) == UNIT
+    bad = call("admin.chain.begin", id=pid, action="send_token", args={"symbol": ["ETH"], "amount": "1"})
+    assert bad["error"]["code"] == "refused"
+
+
+def test_with_a_delay_lowering_runs_at_once_and_adding_power_is_queued(engine):
+    call = engine
+    pid, bob, done = _deployed_wallet(call, "Timelocked")
+    wallet = done["recorded"]["wallet"]
+    assert _owner_action(call, pid, "delay", seconds=60)["state"] == "confirmed"
+    # one transaction: the session (adds power) is queued, the STRK limits are lowered at once
+    applied = _owner_action(call, pid, "apply", per_tx="1", daily="6", duration=1, unit="days")
+    assert applied["state"] == "confirmed" and applied["title"] == "Apply session limits", applied
+    assert [q["title"] for q in applied["queued"]] == ["Set the session key"]
+    c = call("admin.status", id=pid)["chain"]
+    assert (c["per_tx_eth"], c["daily_eth"]) == ("1", "6") and c["queued_count"] == 1
+    short = call("admin.chain.begin", id=pid, action="session", args={"duration": 1, "unit": "minutes"})
+    assert "longer than the account's 60-second delay" in short["error"]["message"]
+    # a queued unpause leaves this computer's freeze on until it has run
+    assert _owner_action(call, pid, "pause")["state"] == "confirmed"
+    queued = _owner_action(call, pid, "unpause")
+    assert queued["title"] == "Queue: Unpause the account" and len(queued["queued"]) == 1
+    assert queued["queued"][0]["eta_at"].endswith(" UTC"), queued
+    status = call("admin.status", id=pid)
+    assert status["chain"]["paused"] and status["profile"]["frozen_offchain"]
+    waiting = {q["id"]: q for q in status["queued"]}
+    unpause = waiting[queued["queued"][0]["queued_id"]]
+    assert unpause["state"] == "waiting" and unpause["eta"] == queued["queued"][0]["eta"], status["queued"]
+    assert unpause["title"] == "Unpause the account" and unpause["eta_at"].endswith(" UTC")
+    _devnet("devnet_increaseTime", {"time": 120})
+    _devnet("devnet_createBlock", {})
+    assert {q["id"]: q["state"] for q in call("admin.status", id=pid)["queued"]}[unpause["id"]] == "due"
+    ran = _owner_action(call, pid, "run_queued", queued_id=queued["queued"][0]["queued_id"])
+    assert ran["state"] == "confirmed" and ran["record_error"] is None, ran
+    status = call("admin.status", id=pid)
+    assert not status["chain"]["paused"] and not status["profile"]["frozen_offchain"]
+    assert unpause["id"] not in {q["id"] for q in status["queued"]}    # forgotten once it ran
+    # a record left behind for a change that already ran (as if it ran outside this app): shown once as ran, then gone
+    from starknet_wallet import profiles
+    profiles.remember_queued(pid, unpause["id"], "unpause", [], "Unpause the account")
+    stale = {q["id"]: q for q in call("admin.status", id=pid)["queued"]}
+    assert stale[unpause["id"]]["state"] == "ran", stale
+    assert unpause["id"] not in {q["id"] for q in call("admin.status", id=pid)["queued"]}
+    assert _view(wallet, "is_paused") == [0]

@@ -27,11 +27,15 @@ single-wallet import) are refused with the chain's name.
     admin.status {id}              signer policy from disk and the account's settings through the RPC
     admin.wallet.use {id, address} record an existing IcebergAccount after checking its class and owner on-chain
     admin.chain.begin {id, action, args}
-        deploy      {per_tx, daily, days, recipients, tokens, fee_per_tx, fee_daily, guardian, fund}: one owner
-                    transaction deploys the account through the Universal Deployer with the whole setup (and funds it)
-        pause, unpause, revoke_session, session {days}, add_recipient / remove_recipient {address},
-        token_limits {symbol, per_tx, daily}, fee_limits {per_tx, daily}, guardian {address}, delay {seconds},
-        fund {amount}, run_queued / cancel_queued {queued_id}
+        deploy      {per_tx, daily, duration, unit (or days), recipients, tokens, fee_per_tx, fee_daily, guardian,
+                    fund}: one owner transaction deploys the account through the Universal Deployer with the whole
+                    setup (and funds it)
+        apply       {per_tx, daily, duration, unit, tokens}: the session renewed and every limit that differs from
+                    the account's now, in one owner transaction (the panel's session card, as on Ethereum)
+        pause, unpause, revoke_session, session {duration, unit (or days)}, add_recipient / remove_recipient
+        (allow / disallow) {address}, token_limits {symbol, per_tx, daily}, fee_limits {per_tx, daily}, guardian
+        (set_guardian) {address}, delay {seconds}, fund {amount}, withdraw {amount, to}, send_token {symbol,
+        amount, to}, run_queued / cancel_queued {queued_id}
     admin.chain.wait {token, seen} the engine settles a sent transaction from its own RPC's receipt, then checks what
                                    it changed: a deployment is recorded only when the account at the computed
                                    address has this build's class, this owner and exactly this setup
@@ -39,7 +43,7 @@ single-wallet import) are refused with the chain's name.
 
 The account's rules decide what the owner may do; the engine only builds calls and reads the result. While the
 account has a delay, a call that adds power is queued (queue_call) and run from the panel once it is due
-(run_queued). Only the owner's wallet holds the owner key.
+(run_queued); one owner transaction may queue several. Only the owner's wallet holds the owner key.
 """
 
 import contextvars
@@ -52,6 +56,15 @@ from core import chain
 
 from . import EngineError
 from .owner_bridge import BRIDGE, FINAL
+
+# What the admin page offers for this chain's wallet (admin.list "features"; admin.py lists Ethereum's): owner
+# transfers out of the account, network fee caps and the owner timelock. No session gas (the account pays its own
+# fees) and no private payments.
+ADMIN_FEATURES = ("withdraw", "send_token", "fee_caps", "timelock")
+UNIT_SECONDS = {"minutes": 60, "hours": 3600, "days": 86400}
+ACTION_NAMES = {"allow": "add_recipient", "disallow": "remove_recipient", "set_guardian": "guardian"}  # the page's
+MAX_DELAY_S = 30 * 86400          # the account's MAX_DELAY
+NO_SIGNER_CHANGE = ("fund", "add_recipient", "remove_recipient", "withdraw", "send_token")   # cannot touch the session
 
 
 # ---------------------------------------------------------------- shared helpers
@@ -200,6 +213,20 @@ def _admin() -> str:
     return _admin_mod()._admin()
 
 
+def _session_seconds(args: dict) -> tuple[int, str]:
+    """How long a session lasts: the panel's {duration, unit} (as on Ethereum), or {days}. (seconds, "3 days")."""
+    if "duration" in args:
+        n, unit = args.get("duration"), args.get("unit", "days")
+        if unit not in UNIT_SECONDS:
+            raise EngineError("bad_request", "unit must be minutes, hours, or days")
+    else:
+        n, unit = args.get("days"), "days"
+    most = MAX_SESSION_DAYS * 86400 // UNIT_SECONDS[unit]
+    if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= most:
+        raise EngineError("refused", f"Session duration must be 1 to {most} whole {unit}.")
+    return n * UNIT_SECONDS[unit], f"{n} {unit[:-1] if n == 1 else unit}"
+
+
 def _block_time(r) -> int:
     block = _call(r.latest_block)
     t = block.get("timestamp")
@@ -295,6 +322,8 @@ def op_list(params: dict, event) -> dict:
         "profiles": mine, "active": active if any(w["id"] == active for w in mine) else None, "legacy": None,
         "rpc_host": _rpc_view()["host"], "rpc": _rpc_view(), "can_deploy": problem is None, "deploy_problem": problem,
         "chains": [{"id": _chain_id(), "label": _spec().name}], "chain": _spec().key,
+        "features": list(ADMIN_FEATURES), "fee_defaults": {"per_tx": DEFAULT_FEE_PER_TX, "daily": DEFAULT_FEE_DAILY,
+                                                            "unit": _native().symbol},
         "min_password": config.MIN_PASSWORD_LEN, "max_session_days": MAX_SESSION_DAYS,
         "actions": [{**a.public(), "id": a.meta.get("id"), "action": a.meta.get("action")} for a in BRIDGE.open_actions()
                     if str(a.meta.get("admin") or "").lower() == me.lower()],
@@ -318,10 +347,11 @@ def op_create(params: dict, event) -> dict:
 
 
 def _token_choices() -> list[dict]:
+    """The tokens the setup form sets limits for, besides the native asset (its own per_tx / daily boxes)."""
     t = _sn()[3]
     native = _native()
-    return [{"symbol": s, "address": _hex(k.address), "decimals": k.decimals, "native": k is native}
-            for s, k in t.TOKENS[_spec().key].items()]
+    return [{"symbol": s, "address": _hex(k.address), "decimals": k.decimals}
+            for s, k in t.TOKENS[_spec().key].items() if k is not native]
 
 
 def op_status(params: dict, event) -> dict:
@@ -342,32 +372,78 @@ def op_status(params: dict, event) -> dict:
         "recipients": recipients, "address_book_error": book_error, "session_book": adm._session_book(pid),
         "private_contacts": [], "chain": None, "rpc_error": None,
         "setup_tokens": _token_choices(), "setup_pairs": [], "setup_lending": None, "shared_vault": None,
+        # the changes this app queued; with the account read, also when each can run (eta, by block time) and its
+        # state there: waiting, due, ran, cancelled ("unknown": the account has no such id)
         "queued": [{"id": k, "title": v["title"]} for k, v in sorted(_call(profiles.queued, pid).items())],
     }
     wallet = info.get("wallet")
     if not wallet:
         return out
     try:
-        r = _rpc(pid)
-        listed = {s: k.address for s, k in tokens.TOKENS[_spec().key].items()}
-        state = owner.read_state(r, int(wallet, 16), listed)
-        session = str(info.get("session_address") or "").lower()
-        out["chain"] = {
-            "owner": _hex(state["owner"]), "guardian": _hex(state["guardian"]) if state["guardian"] else None,
-            "session_key": _hex(state["session_key"]) if state["session_key"] else None,
-            "session_is_this_wallet": bool(session) and _hex(state["session_key"]) == session,
-            "session_expires": state["session_expiry"] or None, "paused": state["paused"],
-            "fee_per_tx": _show(state["fee_per_tx"]), "fee_daily": _show(state["fee_daily"]),
-            "fee_spent_today": _show(state["fee_spent_today"]), "delay": state["delay"],
-            "queued_count": state["queued_count"],
-            "tokens": [{"symbol": s, "per_tx": _show(v["per_tx"], tokens.TOKENS[_spec().key][s].decimals),
-                        "daily": _show(v["daily"], tokens.TOKENS[_spec().key][s].decimals),
-                        "spent_today": _show(v["spent_today"], tokens.TOKENS[_spec().key][s].decimals)}
-                       for s, v in state["tokens"].items()],
-        }
+        out["chain"] = _chain_state(_rpc(pid), info, wallet, out["queued"])
     except (rpc_error, ValueError, OSError, EngineError) as e:
         out["rpc_error"] = str(e)
+        return out
+    # Shown this once with its final state; the record cannot be used again. An id the account does not have
+    # ("unknown": another network behind the RPC?) stays, so the mismatch keeps showing.
+    for q in out["queued"]:
+        if q.get("state") in ("ran", "cancelled"):
+            _call(profiles.forget_queued, pid, q["id"])
     return out
+
+
+def _chain_state(r, info: dict, wallet: str, queued: list | None = None) -> dict:
+    """admin.status "chain": the account at one block. The keys the two chains share are Ethereum's (admin.py
+    _chain_state): the native asset's balance and limits as "*_eth" (named by "unit"), the session as session_key /
+    session_is_ours / session_expired, the tokens as {"token_support", "tokens", "swaps"}. Then what only the
+    IcebergAccount has: fee caps, delay, queued changes. There is no session gas: the account pays its own fees.
+    Each entry of `queued` (admin.status "queued") gets its eta and state at the same block."""
+    from starknet_wallet.policy import chain_id_int
+    _, owner, _, tokens, _, _, _ = _sn()
+    listed = tokens.TOKENS[_spec().key]
+    native = _native()
+    account = int(wallet, 16)
+    on = chain_id_int(_chain_id())
+    got = _call(r.chain_id)
+    block = _call(r.latest_block)
+    at = {"block_number": block["block_number"]} if type(block.get("block_number")) is int else "latest"
+    state = _call(owner.read_state, r, account, {s: k.address for s, k in listed.items()}, block=at)
+    balances = dict(zip(listed, _call(r.views, *[(k.address, "balance_of", account) for k in listed.values()],
+                                      block=at)))
+    now = int(block["timestamp"])
+    key, expiry = state["session_key"], state["session_expiry"]
+    mine = str(info.get("session_address") or "").lower()
+    lim = state["tokens"][native.symbol]
+    for q in queued or ():
+        if not 0 <= q["id"] < state["queued_count"]:
+            q.update({"eta": None, "eta_at": None, "state": "unknown"})
+            continue
+        on_chain = _call(owner.read_queued, r, account, q["id"], block=at)
+        eta = on_chain["eta"]
+        q.update({"eta": eta, "eta_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(eta)),
+                  "state": "ran" if on_chain["executed"] else "cancelled" if on_chain["cancelled"]
+                  else "due" if now >= eta else "waiting"})
+    amount = lambda units, k: _show(units, k.decimals)   # noqa: E731
+    rows = [{"symbol": s, "address": _hex(k.address), "decimals": k.decimals,
+             "balance": amount(balances[s][0] + (balances[s][1] << 128), k),
+             "per_tx": amount(state["tokens"][s]["per_tx"], k), "daily": amount(state["tokens"][s]["daily"], k),
+             "allowed": state["tokens"][s]["per_tx"] > 0}
+            for s, k in listed.items() if k is not native]
+    return {
+        "chain_id": _chain_id(), "chain_mismatch": got != on, "unit": native.symbol,
+        "balance_eth": amount(balances[native.symbol][0] + (balances[native.symbol][1] << 128), native),
+        "owner": _hex(state["owner"]), "guardian": _hex(state["guardian"]) if state["guardian"] else None,
+        "session_key": _hex(key), "session_is_ours": bool(mine) and _hex(key) == mine,
+        "session_expires": expiry, "session_expired": expiry <= now,
+        "session_expires_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expiry)) if expiry else None,
+        "per_tx_eth": amount(lim["per_tx"], native), "daily_eth": amount(lim["daily"], native),
+        "remaining_today_eth": amount(max(0, lim["daily"] - lim["spent_today"]), native),
+        "paused": state["paused"],
+        "tokens": {"token_support": True, "tokens": rows, "swaps": None},
+        "fee_per_tx": _show(state["fee_per_tx"]), "fee_daily": _show(state["fee_daily"]),
+        "fee_spent_today": _show(state["fee_spent_today"]), "delay": state["delay"],
+        "queued_count": state["queued_count"],
+    }
 
 
 def _sync_signer_session(pid: str, r=None) -> dict:
@@ -439,9 +515,7 @@ def _setup(pid: str, info: dict, args: dict, r) -> tuple[object, list[str], int]
     session = info.get("session_address")
     if not isinstance(session, str):
         raise EngineError("refused", "This wallet has no session key.")
-    days = args.get("days")
-    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= MAX_SESSION_DAYS:
-        raise EngineError("refused", f"The session lasts 1 to {MAX_SESSION_DAYS} days.")
+    seconds, length = _session_seconds(args)
     per, day = _strk(args.get("per_tx"), "the per-payment limit"), _strk(args.get("daily"), "the daily limit")
     if per > day:
         raise EngineError("refused", "The per-payment limit cannot be above the daily limit.")
@@ -480,8 +554,8 @@ def _setup(pid: str, info: dict, args: dict, r) -> tuple[object, list[str], int]
     lines += [f"  {_hex(a)}" for a in recipients]
     guardian = _account(args.get("guardian") or "", "the guardian", allow_zero=True)
     lines.append(f"Guardian (may pause and lower limits): {_hex(guardian)}" if guardian else "Guardian: none")
-    expiry = _block_time(r) + days * 86400
-    lines.append(f"Session key {session} (this wallet's own), valid until "
+    expiry = _block_time(r) + seconds
+    lines.append(f"Session key {session} (this wallet's own), valid for {length}, until "
                  f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(expiry))}")
     fund = _strk(args.get("fund") or "0", "the top-up", allow_zero=True)
     if fund > _strk(MAX_FUND_STRK, "the top-up"):
@@ -537,6 +611,9 @@ def _split(amount: int) -> tuple[int, int]:
 
 
 def _build_owner_call(pid: str, info: dict, action: str, args: dict) -> tuple[str, list[str], dict, dict]:
+    """One owner transaction for `action`: its title, the lines the owner page shows, the calls, and what the wait
+    must record. Each call that adds power is queued while the account has a delay (the account's own rule:
+    owner.power_adding); calls that take power away run at once."""
     _, owner, profiles, tokens, _, _, _ = _sn()
     wallet = info.get("wallet")
     if not wallet:
@@ -550,60 +627,60 @@ def _build_owner_call(pid: str, info: dict, action: str, args: dict) -> tuple[st
     if _hex(state["owner"]) != me.lower():
         raise EngineError("refused", f"This account's owner is {_hex(state['owner'])}, not your account {me}.")
     extra: dict = {}
+    steps: list = []          # (OwnerCall, title, lines), in the order they run
     if action in ("pause", "unpause", "revoke_session"):
-        call = _call(owner.owner_call, account, action)
         title, lines = {"pause": ("Pause the account", ["The session key can send nothing until it is unpaused."]),
                         "unpause": ("Unpause the account", ["The session key can pay again, within its limits."]),
                         "revoke_session": ("Revoke the session key",
                                            ["The session key can send nothing until a new session is set."])}[action]
+        steps.append((_call(owner.owner_call, account, action), title, lines))
     elif action == "session":
-        days = args.get("days")
-        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= MAX_SESSION_DAYS:
-            raise EngineError("refused", f"The session lasts 1 to {MAX_SESSION_DAYS} days.")
-        expiry = _block_time(r) + days * 86400
-        call = _call(owner.owner_call, account, "set_session", int(info["session_address"], 16), expiry)
         title = "Set the session key"
-        lines = [f"Session key {info['session_address']} (this wallet's own), valid until "
-                 f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(expiry))}"]
+        steps.append(_session_step(r, info, state, account, args, title))
+    elif action == "apply":
+        title = "Apply session limits"
+        steps = _apply_steps(r, info, state, account, args, listed)
     elif action in ("add_recipient", "remove_recipient"):
         who = _account(args.get("address"), "the recipient")
-        call = _call(owner.owner_call, account, action, who)
         title = "Allow a recipient" if action == "add_recipient" else "Remove a recipient"
-        lines = [f"{'Allow' if action == 'add_recipient' else 'Stop allowing'} {_hex(who)}"]
+        name = args.get("name") if isinstance(args.get("name"), str) and args.get("name") else None
+        steps.append((_call(owner.owner_call, account, action, who), title,
+                      [f"{'Allow' if action == 'add_recipient' else 'Stop allowing'} {_hex(who)}"
+                       + (f" ({name})" if name else "")]))
     elif action == "token_limits":
-        k = listed.get(args.get("symbol"))
+        k = _token(listed, args.get("symbol"))
         if k is None:
             raise EngineError("refused", f"Token limits are for {', '.join(listed)}.")
-        per = _amount(args.get("per_tx"), k.decimals, "the per-payment limit", allow_zero=True)
-        day = _amount(args.get("daily"), k.decimals, "the daily limit", allow_zero=True)
-        cur = state["tokens"][k.symbol]
-        lower = per <= cur["per_tx"] and day <= cur["daily"] and (per, day) != (cur["per_tx"], cur["daily"])
-        call = _call(owner.owner_call, account, "lower_token_limits" if lower else "set_token_limits", k.address, per, day)
-        title = f"{'Lower' if lower else 'Set'} the {k.symbol} limits"
-        lines = [f"{k.symbol}: up to {_show(per, k.decimals)} per payment, {_show(day, k.decimals)} per UTC day"
-                 if per else f"{k.symbol}: the session key may no longer send it"]
+        step = _limits_step(account, k, _limit(args, "per_tx", k), _limit(args, "daily", k), state)
+        if step is None:
+            raise EngineError("refused", f"Those are the {k.symbol} limits already.")
+        title = step[1]
+        steps.append(step)
     elif action == "fee_limits":
         per = _strk(args.get("per_tx"), "the fee cap per transaction", allow_zero=True)
         day = _strk(args.get("daily"), "the daily fee cap", allow_zero=True)
-        lower = (per <= state["fee_per_tx"] and day <= state["fee_daily"]
-                 and (per, day) != (state["fee_per_tx"], state["fee_daily"]))
-        call = _call(owner.owner_call, account, "lower_fee_limits" if lower else "set_fee_limits", per, day)
+        if (per == 0) != (day == 0) or per > day:
+            raise EngineError("refused", "Set both fee caps (per transaction at most the daily one), or 0 and 0.")
+        if (per, day) == (state["fee_per_tx"], state["fee_daily"]):
+            raise EngineError("refused", "Those are the fee caps already.")
+        lower = per <= state["fee_per_tx"] and day <= state["fee_daily"]
         title = f"{'Lower' if lower else 'Set'} the network fee caps"
-        lines = [f"Up to {_show(per)} {native.symbol} per transaction, {_show(day)} per UTC day" if per
-                 else "No fees may be paid: the session key can send nothing"]
+        steps.append((_call(owner.owner_call, account, "lower_fee_limits" if lower else "set_fee_limits", per, day),
+                      title, [f"Up to {_show(per)} {native.symbol} per transaction, {_show(day)} per UTC day" if per
+                              else "No fees may be paid: the session key can send nothing"]))
     elif action == "guardian":
         g = _account(args.get("address") or "", "the guardian", allow_zero=True)
-        call = _call(owner.owner_call, account, "set_guardian", g)
         title = "Set the guardian" if g else "Remove the guardian"
-        lines = [f"Guardian: {_hex(g)} (may pause and lower limits)" if g else "No guardian"]
+        steps.append((_call(owner.owner_call, account, "set_guardian", g), title,
+                      [f"Guardian: {_hex(g)} (may pause and lower limits)" if g else "No guardian"]))
     elif action == "delay":
         d = args.get("seconds")
-        if not isinstance(d, int) or isinstance(d, bool) or d < 0:
-            raise EngineError("refused", "The delay is a whole number of seconds.")
-        call = _call(owner.owner_call, account, "set_delay", d)
+        if not isinstance(d, int) or isinstance(d, bool) or not 0 <= d <= MAX_DELAY_S:
+            raise EngineError("refused", f"The delay is a whole number of seconds, at most {MAX_DELAY_S} (30 days).")
         title = "Change the owner delay"
-        lines = [f"Changes that add power wait {d} seconds after they are queued" if d
-                 else "Owner changes run at once (no delay)"]
+        steps.append((_call(owner.owner_call, account, "set_delay", d), title,
+                      [f"Changes that add power wait {d} seconds after they are queued" if d
+                       else "Owner changes run at once (no delay)"]))
     elif action == "fund":
         amount = _strk(args.get("amount"), "the top-up")
         if amount > _strk(MAX_FUND_STRK, "the top-up"):
@@ -612,6 +689,18 @@ def _build_owner_call(pid: str, info: dict, action: str, args: dict) -> tuple[st
         title, lines = f"Send {native.symbol} to the account", [f"{_show(amount)} {native.symbol} to {wallet}"]
         tx = {"calls": [call.wallet_form()], "owner": me.lower(), "deploy": False, "expected": None}
         return title, lines, tx, extra
+    elif action in ("withdraw", "send_token"):
+        k = native if action == "withdraw" else _token(listed, args.get("symbol"))
+        if k is None:
+            raise EngineError("refused", f"Send one of {', '.join(listed)}.")
+        amount = _amount(args.get("amount"), k.decimals, "the amount")
+        to = _account(args.get("to") or me, "the recipient")
+        call = _call(owner.owner_transfer, account, k.address, to, amount)
+        title = f"{'Withdraw' if action == 'withdraw' else 'Send'} {k.symbol}"
+        mine = _hex(to) == me.lower()
+        steps.append((call, title, [f"Send {_show(amount, k.decimals)} {k.symbol} from the account ({wallet}) to "
+                                    f"{_hex(to)}" + (" (your account)" if mine else ""),
+                                    "The owner is not bound by the session limits or the recipient allowlist."]))
     elif action in ("run_queued", "cancel_queued"):
         qid = args.get("queued_id")
         if not isinstance(qid, int) or isinstance(qid, bool) or not 0 <= qid < state["queued_count"]:
@@ -638,20 +727,108 @@ def _build_owner_call(pid: str, info: dict, action: str, args: dict) -> tuple[st
             call = _call(owner.execute_queued, qid, inner)
             title, lines = f"Run: {known['title']}", [f"Queued change #{qid}, now due"]
             extra.update({"forget_queued": qid, "ran": known["entrypoint"]})
+        tx = {"calls": [call.wallet_form()], "owner": me.lower(), "deploy": False, "expected": None}
+        return title, lines, tx, extra
     else:
         raise EngineError("bad_request", f"unknown action {action!r}")
-    if action not in ("run_queued", "cancel_queued") and state["delay"] and owner.power_adding(call, state["delay"]):
-        extra["queued_of"] = {"entrypoint": call.entrypoint, "calldata": list(call.calldata), "title": title}
-        lines = lines + [f"The account has a {state['delay']}-second delay: this QUEUES the change. Run it from the "
-                         "panel once the delay has passed."]
-        call, title = _call(owner.queue, call), f"Queue: {title}"
-    tx = {"calls": [call.wallet_form()], "owner": me.lower(), "deploy": False, "expected": None}
+    calls, queued, lines = [], [], []
+    for call, step_title, step_lines in steps:
+        lines += step_lines
+        if state["delay"] and owner.power_adding(call, state["delay"]):
+            queued.append({"entrypoint": call.entrypoint, "calldata": list(call.calldata), "title": step_title})
+            call = _call(owner.queue, call)
+        calls.append(call)
+    if queued:
+        extra["queued_of"] = queued
+        what = "this change" if len(steps) == 1 else ", ".join(q["title"] for q in queued)
+        lines.append(f"The account has a {state['delay']}-second delay: this QUEUES {what}. Run it from the panel "
+                     "once the delay has passed.")
+        if len(queued) == len(steps):
+            title = f"Queue: {title}"
+    if len(calls) > 1:
+        lines.append(f"{len(calls)} calls in this one transaction; if any fails, none applies.")
+    tx = {"calls": [c.wallet_form() for c in calls], "owner": me.lower(), "deploy": False, "expected": None}
     return title, lines, tx, extra
+
+
+def _token(listed: dict, symbol: object):
+    """The listed token named `symbol`, or None (also for a symbol that is not a string)."""
+    return listed.get(symbol) if isinstance(symbol, str) else None
+
+
+def _limit(args: dict, key: str, k) -> int:
+    return _amount(args.get(key), k.decimals, f"the {k.symbol} {'per-payment' if key == 'per_tx' else 'daily'} limit",
+                   allow_zero=True)
+
+
+def _limits_step(account: int, k, per: int, day: int, state: dict):
+    """The call that gives token `k` these limits, or None when they are its limits already. Lower on both counts:
+    lower_token_limits (runs at once, also for the guardian); otherwise set_token_limits (adds power). The account
+    takes (0, 0) for "off", otherwise both above 0 and per payment at most the daily limit."""
+    owner = _sn()[1]
+    if (per == 0) != (day == 0) or per > day:
+        raise EngineError("refused", f"Set both {k.symbol} limits (per payment at most per day), or 0 and 0 to turn "
+                                     f"{k.symbol} off.")
+    cur = state["tokens"][k.symbol]
+    if (per, day) == (cur["per_tx"], cur["daily"]):
+        return None
+    lower = per <= cur["per_tx"] and day <= cur["daily"]
+    call = _call(owner.owner_call, account, "lower_token_limits" if lower else "set_token_limits", k.address, per, day)
+    return (call, f"{'Lower' if lower else 'Set'} the {k.symbol} limits",
+            [f"{k.symbol}: up to {_show(per, k.decimals)} per payment, {_show(day, k.decimals)} per UTC day" if per
+             else f"{k.symbol}: the session key may no longer send it"])
+
+
+def _session_step(r, info: dict, state: dict, account: int, args: dict, title: str):
+    """set_session for this wallet's own key, valid for the length the panel sent. The account refuses a session
+    while its fee caps are 0, and a queued session must outlast the delay it waits for."""
+    owner = _sn()[1]
+    key = info.get("session_address")
+    if not isinstance(key, str):
+        raise EngineError("refused", "This wallet has no session key.")
+    if not (state["fee_per_tx"] and state["fee_daily"]):
+        raise EngineError("refused", "The account has no network fee caps, so it takes no session. Set the fee caps "
+                                     "first.")
+    seconds, length = _session_seconds(args)
+    if state["delay"] and seconds <= state["delay"]:
+        raise EngineError("refused", f"The session must last longer than the account's {state['delay']}-second delay: "
+                                     "it is queued first.")
+    expiry = _block_time(r) + seconds
+    return (_call(owner.owner_call, account, "set_session", int(key, 16), expiry), title,
+            [f"Session key {key} (this wallet's own), valid for {length}, until "
+             f"{time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(expiry))}"])
+
+
+def _apply_steps(r, info: dict, state: dict, account: int, args: dict, listed: dict) -> list:
+    """`apply`, the panel's session card (as on Ethereum): the session renewed, then the native asset's limits and
+    each listed token's, where they differ from the account's now."""
+    native = _native()
+    per, day = _strk(args.get("per_tx"), "the per-payment limit"), _strk(args.get("daily"), "the daily limit")
+    if per > day:
+        raise EngineError("refused", "The per-payment limit cannot be above the daily limit.")
+    steps = [_session_step(r, info, state, account, args, "Set the session key")]
+    step = _limits_step(account, native, per, day, state)
+    if step is not None:
+        steps.append(step)
+    raw = args.get("tokens") or []
+    if not isinstance(raw, list):
+        raise EngineError("bad_request", "tokens must be a list")
+    seen = set()
+    for t in raw:
+        k = _token(listed, t.get("symbol")) if isinstance(t, dict) else None
+        if k is None or k is native or k.symbol in seen:
+            raise EngineError("refused", f"Token limits are for {', '.join(s for s in listed if listed[s] is not native)}.")
+        seen.add(k.symbol)
+        step = _limits_step(account, k, _limit(t, "per_tx", k), _limit(t, "daily", k), state)
+        if step is not None:
+            steps.append(step)
+    return steps
 
 
 def op_chain_begin(params: dict, event) -> dict:
     adm = _admin_mod()
     pid, action = adm._id(params), adm._str(params, "action", 40)
+    action = ACTION_NAMES.get(action, action)
     args = params.get("args") or {}
     if not isinstance(args, dict):
         raise EngineError("bad_request", "args must be an object")
@@ -704,21 +881,35 @@ def _deployed(a) -> dict:
     return {"wallet": _hex(address), "owner": _hex(me), "chain_id": _chain_id()}
 
 
-def _record_queued(a) -> dict:
-    """The id the account gave a queued change: the newest queued call with its hash that has not run."""
+def _record_queued(a) -> list[dict]:
+    """The ids the account gave the changes this transaction queued: for each, the newest queued call with its hash
+    that has not run and was not matched to another change of the same transaction."""
     _, owner, profiles, _, _, _, _ = _sn()
-    pid, q = a.meta["id"], a.meta["queued_of"]
+    pid = a.meta["id"]
     account = int(_mine(pid)["wallet"], 16)
     r = _rpc(pid)
-    inner = _call(owner.OwnerCall, account, q["entrypoint"], tuple(q["calldata"]))
-    want = _call(owner.call_hash, inner)
     (count,) = _call(r.view, account, "queued_count")[:1]
-    for qid in range(count - 1, max(-1, count - 1 - MAX_QUEUE_SCAN), -1):
-        got = _call(owner.read_queued, r, account, qid)
-        if got["hash"] == want and not got["executed"] and not got["cancelled"]:
-            _call(profiles.remember_queued, pid, qid, q["entrypoint"], q["calldata"], q["title"])
-            return {"queued_id": qid, "eta": got["eta"]}
-    raise EngineError("refused", "The change was queued, but the account's queue does not show it.")
+    ids = range(count - 1, max(-1, count - 1 - MAX_QUEUE_SCAN), -1)
+    read: dict[int, dict] = {}
+    out = []
+    for q in a.meta["queued_of"]:
+        want = _call(owner.call_hash, _call(owner.OwnerCall, account, q["entrypoint"], tuple(q["calldata"])))
+        for qid in ids:
+            got = read.get(qid)
+            if got is None:
+                got = read[qid] = _call(owner.read_queued, r, account, qid)
+            if got.get("taken"):
+                continue
+            if got["hash"] == want and not got["executed"] and not got["cancelled"]:
+                got["taken"] = True
+                _call(profiles.remember_queued, pid, qid, q["entrypoint"], q["calldata"], q["title"])
+                out.append({"queued_id": qid, "eta": got["eta"], "title": q["title"],
+                            "eta_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(got["eta"]))})
+                break
+        else:
+            raise EngineError("refused", f"The change was queued, but the account's queue does not show it: "
+                                         f"{q['title']}.")
+    return out
 
 
 def op_chain_wait(params: dict, event) -> dict:
@@ -751,18 +942,21 @@ def op_chain_wait(params: dict, event) -> dict:
             out["record_error"] = f"{e} Nothing was recorded."     # checked again at the next wait
             return out
     a.meta["recorded"] = True
+    out["queued"] = None
     try:
-        if a.meta.get("queued_of"):
-            out["recorded"] = _record_queued(a)
+        queued = a.meta.get("queued_of") or []
+        if queued:
+            out["queued"] = _record_queued(a)
         if a.meta.get("forget_queued") is not None:
             _call(profiles.forget_queued, pid, a.meta["forget_queued"])
         if action == "pause":
             profiles.freeze(pid, by="admin on-chain")
-        elif action == "unpause" or a.meta.get("ran") == "unpause":
-            profiles.unfreeze_local(pid)
-        if not a.meta.get("queued_of") and action not in ("fund", "add_recipient", "remove_recipient"):
+        elif (action == "unpause" and not any(q["entrypoint"] == "unpause" for q in queued)) \
+                or a.meta.get("ran") == "unpause":
+            profiles.unfreeze_local(pid)        # only once the account is unpaused: a queued unpause has not run
+        if action not in NO_SIGNER_CHANGE:
             # the signer's copy of the session (STRK limits, expiry) is re-read from the account after any change
-            # that can touch it; payments never re-read it themselves
+            # that can touch it (a change only queued leaves it as it was); payments never re-read it themselves
             out["signer"] = _sync_signer_session(pid)
     except (EngineError, profiles.ProfileError, OSError, rpc_error) as e:
         out["record_error"] = f"The transaction was mined, but: {e}"

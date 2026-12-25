@@ -96,9 +96,10 @@ def _report(url, body):
     return r.status, r.read().decode()
 
 
-def _sign_in(call, signer=0, claim=None, signature=None):
-    """Begin a login, sign its typed data with devnet account `signer`, report it as account `claim`."""
-    begun = call("auth.admin.begin", rpc="devnet")
+def _sign_in(call, signer=0, claim=None, signature=None, rpc="devnet"):
+    """Begin a login (with `rpc` chosen on the login card; None: none chosen), sign its typed data with devnet
+    account `signer`, report it as account `claim`."""
+    begun = call("auth.admin.begin", **({"rpc": rpc} if rpc is not None else {}))
     assert "token" in begun, begun
     data = _page(begun["url"])
     acct = _account(signer)
@@ -145,3 +146,27 @@ def test_what_starknet_does_not_have_is_refused_by_name(engine):
     assert out["error"] == {"code": "refused", "message": "PC accounts are not available on Starknet Sepolia in this version."}
     assert call("auth.account.create.begin")["error"]["code"] == "refused"
     assert call("auth.account.list") == {"accounts": []}
+
+
+def test_the_next_login_uses_the_rpc_the_last_one_was_checked_through(engine):
+    call = engine
+    shown = call("auth.status")["chain"]
+    assert (shown["name"], shown["native"], shown["owner_wallet"], shown["address_chars"]) == \
+        ("Starknet Sepolia", "STRK", "Argent X or Braavos", 66)
+    assert shown["phone"] is False and shown["pc_accounts"] is False and "private" not in shown["capabilities"]
+    assert shown["login_rpc"]["host"] is None and {"id": "devnet", "label": "Local starknet-devnet (127.0.0.1:5050)"} in \
+        shown["login_rpc"]["presets"]
+    first, _, _ = _sign_in(call)
+    assert first.get("logged_in") is True, first
+    call("auth.logout")
+    assert call("auth.status")["chain"]["login_rpc"]["host"] == "127.0.0.1"
+    again, _, _ = _sign_in(call, rpc=None)                                  # nothing chosen: the remembered RPC
+    assert again.get("logged_in") is True, again
+    from policy_wallet import config
+    assert config.saved_rpc_url() == "http://127.0.0.1:5050/rpc" and config.rpc_origin() == "own"
+    call("auth.logout")
+    # another RPC chosen on the card checks this login and the next, but the admin's own choice stays as it was
+    third, _, _ = _sign_in(call, rpc="http://localhost:5050/rpc")
+    assert third.get("logged_in") is True, third
+    assert config.login_rpc_url() == "http://localhost:5050/rpc"
+    assert config.saved_rpc_url() == "http://127.0.0.1:5050/rpc"

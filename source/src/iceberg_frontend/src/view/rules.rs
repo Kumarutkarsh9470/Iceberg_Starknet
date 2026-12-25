@@ -208,12 +208,12 @@ fn button_of<'a>(label: &str, msg: Option<Message>, style: impl Fn(&iced::Theme,
     sized(text(label.to_owned()).size(SIZE_M), theme::BTN_H + 2.0, theme::BTN_PX + 2.0).on_press_maybe(msg).style(style).into()
 }
 
-/// Full 0x addresses in a rule line, shortened to `0x9B4e…1F07` (the rule's own description keeps them whole).
+/// Full 0x addresses (Ethereum or Starknet) in a rule line, shortened to `0x9B4e…1F07` (the rule's own description keeps them whole).
 fn short_addresses(line: &str) -> String {
     line.split(' ')
         .map(|w| {
             let core = w.trim_matches(|c: char| c == ',' || c == '[' || c == ']');
-            if core.len() == 42 && core.starts_with("0x") { w.replace(core, &format!("{}…{}", &core[..6], &core[38..])) } else { w.to_owned() }
+            if model::is_address(core) { w.replace(core, &format!("{}…{}", &core[..6], &core[core.len() - 4..])) } else { w.to_owned() }
         })
         .collect::<Vec<_>>()
         .join(" ")
@@ -402,7 +402,8 @@ fn onchain(app: &App) -> El<'_> {
     match pay.status.as_ref().and_then(|s| s.get("wallet")).filter(|w| w.is_object()) {
         Some(w) => {
             let g = |k: &str| model::s(w, &[k]).map(model::safe).unwrap_or_else(|| "?".into());
-            col = col.push(text(format!("{} ETH per payment · {} ETH per day · {} ETH left today", g("per_tx_eth"), g("daily_eth"), g("remaining_today_eth"))).size(SIZE_S));
+            let unit = app.auth.chain().native;
+            col = col.push(text(format!("{} {unit} per payment · {} {unit} per day · {} {unit} left today", g("per_tx_eth"), g("daily_eth"), g("remaining_today_eth"))).size(SIZE_S));
             if w.get("frozen_onchain").and_then(Value::as_bool) == Some(true) {
                 col = col.push(chip(p, "paused on-chain: every payment refused", p.danger));
             }

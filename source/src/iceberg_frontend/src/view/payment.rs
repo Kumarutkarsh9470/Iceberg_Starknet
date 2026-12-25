@@ -8,7 +8,7 @@ pub const TILE: f32 = 40.0;
 const INJECTION_TITLE: &str = "High · prompt-injection warning";
 /// Summary lines kept behind the card's "details" toggle (or debug mode): addresses, chain and nonce, and the mint's
 /// technical lines. What the user decides on stays: the first line (the action), conditions, and warnings.
-const DETAIL_LINES: [&str; 8] = ["From PolicyWallet ", "Chain ", "It goes to ", "Image ", "Description: ", "PUBLIC AND PERMANENT", "No ETH or token leaves", "Aave V3 pool "];
+const DETAIL_LINES: [&str; 9] = ["From PolicyWallet ", "From IcebergAccount ", "Chain ", "It goes to ", "Image ", "Description: ", "PUBLIC AND PERMANENT", "No ETH or token leaves", "Aave V3 pool "];
 /// Lines folded into the one faint facts line under the action: the limit left today and the fee.
 const LIMIT_MARK: &str = "limit left today: ";
 const FEE_PREFIX: &str = "Max fee ";
@@ -52,14 +52,16 @@ use crate::widget::{El, action, ic, icon, mono_block, pill, sized};
 
 const INJECTION_ACK_TEXT: &str = "I reviewed the prompt-injection warning for this request.";
 
-/// "0.000000000676286244 ETH" as "under 0.000001 ETH", anything larger to three significant digits.
+/// "0.000000000676286244 ETH" as "under 0.000001 ETH", anything larger to three significant digits; the unit is the
+/// one the engine wrote ("ETH", "STRK").
 fn short_eth(v: &str) -> String {
-    let num = v.trim().trim_end_matches(" ETH");
+    let (num, unit) = v.trim().rsplit_once(' ').unwrap_or((v.trim(), ""));
+    let sep = if unit.is_empty() { "" } else { " " };
     match num.parse::<f64>() {
-        Ok(x) if x > 0.0 && x < 1e-6 => "under 0.000001 ETH".to_owned(),
+        Ok(x) if x > 0.0 && x < 1e-6 => format!("under 0.000001{sep}{unit}"),
         Ok(x) if x > 0.0 => {
             let decimals = (2 - x.log10().floor() as i32).max(0) as usize;
-            format!("{} ETH", format!("{x:.decimals$}").trim_end_matches('0').trim_end_matches('.'))
+            format!("{}{sep}{unit}", format!("{x:.decimals$}").trim_end_matches('0').trim_end_matches('.'))
         }
         _ => v.to_owned(),
     }
@@ -129,7 +131,7 @@ pub fn card(app: &App) -> Option<El<'_>> {
             wallet_facts.push(model::safe(l));
         }
         if let Some(b) = model::s(st, &["wallet", "balance_eth"]) {
-            wallet_facts.push(format!("{b} ETH"));
+            wallet_facts.push(format!("{b} {}", app.auth.chain().native));
         }
         if let Some(r) = model::s(st, &["wallet", "remaining_today_eth"]) {
             wallet_facts.push(format!("{r} left today"));
@@ -385,6 +387,14 @@ mod tests {
         let start = src.find("pub fn card(").expect("card() exists");
         let end = src.find("fn result<'a>(").expect("result() exists");
         &src[start..end]
+    }
+
+    #[test]
+    fn fees_are_shortened_in_the_unit_the_engine_wrote() {
+        assert_eq!(super::short_eth("0.000000000676286244 ETH"), "under 0.000001 ETH");
+        assert_eq!(super::short_eth("0.00123456 STRK"), "0.00123 STRK");
+        assert_eq!(super::short_eth("12.5"), "12.5");
+        assert_eq!(super::short_eth("n/a"), "n/a");
     }
 
     #[test]

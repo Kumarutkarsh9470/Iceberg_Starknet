@@ -57,6 +57,10 @@ pub enum Msg {
     /// Account home: the password that accepts the security files changed outside Iceberg (auth.status "integrity").
     IntegrityPass(String),
     IntegrityAccept,
+    /// Starknet admin card, when the engine knows no RPC to check a login through (auth.status chain.login_rpc.host
+    /// is None): a preset chosen, or a URL typed (it may carry an API key: never shown in the trace).
+    LoginRpcPreset(String),
+    LoginRpcUrl(String),
 }
 
 impl std::fmt::Debug for Msg {
@@ -82,6 +86,8 @@ impl std::fmt::Debug for Msg {
             Msg::ChangePassword => f.write_str("ChangePassword"),
             Msg::IntegrityPass(_) => f.write_str("IntegrityPass(<hidden>)"),
             Msg::IntegrityAccept => f.write_str("IntegrityAccept"),
+            Msg::LoginRpcPreset(id) => write!(f, "LoginRpcPreset({id:?})"),
+            Msg::LoginRpcUrl(_) => f.write_str("LoginRpcUrl(<hidden>)"),
         }
     }
 }
@@ -147,6 +153,10 @@ pub struct Auth {
     new_pass_again: String,
     /// The account password typed to accept files changed outside Iceberg. Cleared once sent.
     integrity_pass: String,
+    /// The RPC chosen on the Starknet admin card for the login (a preset id, or a typed URL). Sent with
+    /// auth.admin.begin only while the engine knows none; the URL is cleared once sent.
+    pub login_preset: Option<String>,
+    login_url: String,
 }
 
 impl Auth {
@@ -156,7 +166,25 @@ impl Auth {
             busy: false, acct_addr: String::new(), acct_pass: String::new(), acct_create_token: None,
             acct_create_seen: -1, acct_create_qr: None, acct_create_opened: false, acct_create_pending: false, acct_login_pending: false, acct_login_ok: false, acct_menu: false, book: None,
             new_pass: String::new(), new_pass_again: String::new(), integrity_pass: String::new(),
+            login_preset: None, login_url: String::new(),
         }
+    }
+
+    pub fn login_url(&self) -> &str {
+        &self.login_url
+    }
+
+    /// What auth.admin.begin is sent as "rpc": None while the engine has a login RPC of its own (or nothing is chosen).
+    pub fn login_rpc_choice(&self) -> Option<String> {
+        let needed = self.chain().login_rpc.is_some_and(|l| l.host.is_none());
+        let url = self.login_url.trim();
+        needed.then(|| self.login_preset.clone().or_else(|| (!url.is_empty()).then(|| url.to_owned()))).flatten()
+    }
+
+    /// The admin can start a login: on a chain that checks it through an RPC, one is known or chosen.
+    pub fn can_admin_begin(&self) -> bool {
+        let needed = self.chain().login_rpc.is_some_and(|l| l.host.is_none());
+        !self.busy && self.token.is_none() && (!needed || self.login_rpc_choice().is_some())
     }
 
     pub fn acct_pass(&self) -> &str {
@@ -234,6 +262,11 @@ impl Auth {
         self.status.as_ref().and_then(|s| s.get("phone_online")).and_then(|v| v.as_bool()) == Some(false)
     }
 
+    /// The chain the engine runs on (Ethereum Sepolia until `auth.status` says otherwise).
+    pub fn chain(&self) -> model::Chain {
+        self.status.as_ref().map(model::Chain::from_status).unwrap_or_default()
+    }
+
     pub fn role(&self) -> Option<Role> {
         match self.status.as_ref().and_then(|s| model::s(s, &["role"])) {
             Some("admin") => Some(Role::Admin),
@@ -257,17 +290,19 @@ impl Auth {
     }
 }
 
-/// The pages each role sees, in tab order. Logged out: only the login page and the engine.
-pub fn pages(role: Option<Role>) -> &'static [Page] {
-    match role {
+/// The pages each role sees, in tab order. Logged out: only the login page and the engine. A session sees the
+/// Private page only on a chain with private payments.
+pub fn pages(auth: &Auth) -> &'static [Page] {
+    match auth.role() {
         None => &[Page::Login, Page::Log],
         Some(Role::Admin) => &[Page::Login, Page::Admin, Page::History, Page::Rules, Page::Wallet, Page::Log],
-        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::Log],
+        Some(Role::Session) if auth.chain().private => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Private, Page::Log],
+        Some(Role::Session) => &[Page::Run, Page::Query, Page::History, Page::Rules, Page::Wallet, Page::Log],
     }
 }
 
 pub fn allowed(app: &App, page: Page) -> bool {
-    pages(app.auth.role()).contains(&page)
+    pages(&app.auth).contains(&page)
 }
 
 pub fn refresh(app: &App) -> Task<Message> {
@@ -304,9 +339,25 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             if !app.ready() || app.auth.busy || app.auth.token.is_some() {
                 return Task::none();
             }
-            app.auth.busy = true;
             let via = if matches!(msg, Msg::AdminBeginPhone) { "phone" } else { "browser" };
-            app.call(Op::Auth(AuOp::Begin), "auth.admin.begin", json!({"via": via}))
+            let mut params = json!({"via": via});
+            if let Some(rpc) = app.auth.login_rpc_choice() {
+                params["rpc"] = json!(rpc);
+            } else if !app.auth.can_admin_begin() {
+                return Task::none();
+            }
+            app.auth.busy = true;
+            app.call(Op::Auth(AuOp::Begin), "auth.admin.begin", params)
+        }
+        Msg::LoginRpcPreset(id) => {
+            app.auth.login_preset = Some(id);
+            app.auth.login_url.clear();
+            Task::none()
+        }
+        Msg::LoginRpcUrl(v) => {
+            app.auth.login_url = v;
+            app.auth.login_preset = None;
+            Task::none()
         }
         Msg::AdminOpen => match app.auth.token.clone() {
             Some(t) if app.ready() => app.call(Op::Auth(AuOp::Quiet), "auth.admin.open", json!({"token": t})),
@@ -464,6 +515,9 @@ pub fn on_reply(app: &mut App, op: AuOp, r: Result<Value, Failure>) -> Task<Mess
         }
         (AuOp::Begin, Ok(v)) => {
             app.auth.busy = false;
+            // The engine checked the chosen RPC and keeps it for the login: the typed URL is not kept here.
+            app.auth.login_url.clear();
+            app.auth.login_preset = None;
             app.auth.token = model::s(&v, &["token"]).map(str::to_owned);
             app.auth.seen = v.get("version").and_then(Value::as_i64).unwrap_or(-1);
             app.auth.by_phone = model::s(&v, &["via"]) == Some("phone");
@@ -476,7 +530,8 @@ pub fn on_reply(app: &mut App, op: AuOp, r: Result<Value, Failure>) -> Task<Mess
             }
             if v.get("opened").and_then(Value::as_bool) != Some(true) {
                 let url = model::s(&v, &["url"]).unwrap_or("").to_owned();
-                app.toast(Tone::Warn, format!("Could not open the browser. Open {url} in the browser with MetaMask."));
+                let wallet = app.auth.chain().owner_wallet;
+                app.toast(Tone::Warn, format!("Could not open the browser. Open {url} in the browser with {wallet}."));
             }
             wait(app)
         }
@@ -711,4 +766,62 @@ pub fn apply(app: &mut App, v: Value) -> Task<Message> {
         }
     }
     Task::batch([app.switch_role(), crate::payment::refresh(app)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn starknet(role: Option<&str>, host: Option<&str>) -> Auth {
+        let mut a = Auth::new();
+        a.status = Some(json!({"role": role, "session": {"label": "Spend"}, "chain": {
+            "key": "starknet-sepolia", "family": "starknet", "native": "STRK", "capabilities": ["send_native"],
+            "phone": false, "pc_accounts": false,
+            "login_rpc": {"host": host, "presets": [{"id": "devnet", "label": "Local starknet-devnet"}]}}}));
+        a
+    }
+
+    #[test]
+    fn a_session_sees_the_private_page_only_on_a_chain_with_private_payments() {
+        let mut eth = Auth::new();
+        eth.status = Some(json!({"role": "session", "session": {"label": "Spend"}}));
+        assert!(pages(&eth).contains(&Page::Private));
+        assert!(!pages(&starknet(Some("session"), Some("x"))).contains(&Page::Private));
+        assert_eq!(pages(&starknet(Some("admin"), Some("x"))), pages(&{
+            let mut a = Auth::new();
+            a.status = Some(json!({"role": "admin"}));
+            a
+        }));
+    }
+
+    #[test]
+    fn a_login_rpc_is_sent_only_while_the_engine_knows_none() {
+        // Ethereum: no RPC choice at all.
+        let mut eth = Auth::new();
+        eth.status = Some(json!({}));
+        eth.login_url = "https://x.example/rpc".into();
+        assert_eq!(eth.login_rpc_choice(), None);
+        assert!(eth.can_admin_begin());
+        // Starknet with a known RPC: the login goes through it; nothing chosen here is sent.
+        let mut known = starknet(None, Some("rpc.example"));
+        known.login_preset = Some("devnet".into());
+        assert_eq!(known.login_rpc_choice(), None);
+        assert!(known.can_admin_begin());
+        // Starknet with none: one must be chosen, a preset or a typed URL (the last one picked wins).
+        let mut none = starknet(None, None);
+        assert!(!none.can_admin_begin());
+        none.login_url = "  https://rpc.example/v1/key  ".into();
+        assert_eq!(none.login_rpc_choice().as_deref(), Some("https://rpc.example/v1/key"));
+        none.login_preset = Some("devnet".into());
+        assert_eq!(none.login_rpc_choice().as_deref(), Some("devnet"));
+        assert!(none.can_admin_begin());
+        none.busy = true;
+        assert!(!none.can_admin_begin());
+    }
+
+    #[test]
+    fn a_typed_login_rpc_never_reaches_the_trace() {
+        assert_eq!(format!("{:?}", Msg::LoginRpcUrl("https://rpc.example/v1/SECRET".into())), "LoginRpcUrl(<hidden>)");
+        assert_eq!(format!("{:?}", Msg::LoginRpcPreset("devnet".into())), "LoginRpcPreset(\"devnet\")");
+    }
 }

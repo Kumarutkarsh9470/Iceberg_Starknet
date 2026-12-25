@@ -79,6 +79,8 @@ class ChainSpec:
     currency_signs: dict             # a sign written before the number in such text, and its unit ("Ξ0.5")
     data_folder: str                 # signer_data/<data_folder>: this chain's wallets, local accounts, RPC choice and
                                      # sealed files (policy_wallet/config.py root); never shared between chains
+    owner_wallet: str                # the wallet app the owner signs owner actions and the admin login in
+    wallet_contract: str             # the on-chain wallet's contract, as the panel names it
     canonical: Callable[[str], str] = field(compare=False, repr=False)
     checksum_ok: Callable[[str], bool] = field(compare=False, repr=False)   # mixed-case text: does its case check?
 
@@ -185,7 +187,8 @@ CHAINS: dict[str, ChainSpec] = {
         address_form="0x plus 40 ASCII hex digits", address_name="0x-prefixed 40-hex-digit address",
         address_short="0x + 40 hex", address_help="0x followed by 40 hex characters", cedar_token_units=("USDC",),
         quoted_unit_words={"eth": "ETH", "ether": "ETH", "ethereum": "ETH", "gwei": "gwei", "wei": "wei"},
-        currency_signs={"Ξ": "ETH"}, data_folder="policy_wallet",
+        currency_signs={"Ξ": "ETH"}, data_folder="policy_wallet", owner_wallet="MetaMask",
+        wallet_contract="PolicyWallet",
         canonical=_ethereum_canonical, checksum_ok=_ethereum_checksum_ok),
     "starknet-sepolia": ChainSpec(
         key="starknet-sepolia", family="starknet", name="Starknet Sepolia", native_symbol="STRK",
@@ -205,6 +208,7 @@ CHAINS: dict[str, ChainSpec] = {
         address_short="a Starknet address (0x + up to 64 hex)",
         address_help="0x followed by up to 64 hex characters (a Starknet address)", cedar_token_units=(),
         quoted_unit_words={"strk": "STRK", "fri": "fri"}, currency_signs={}, data_folder="starknet_wallet",
+        owner_wallet="Argent X or Braavos", wallet_contract="IcebergAccount",
         canonical=_starknet_canonical, checksum_ok=_starknet_checksum_ok),
 }
 DEFAULT_CHAIN = "ethereum-sepolia"

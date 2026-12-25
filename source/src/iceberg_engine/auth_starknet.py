@@ -15,10 +15,11 @@ personal_sign message with no network at all.
 
 What this trusts: the RPC's answer. Whoever runs the RPC the login uses could make any signature look valid, and
 so log in as any admin on this computer. An admin login changes local files and builds owner transactions; every
-on-chain change still needs the owner's own wallet to sign it. The RPC is the one the panel uses (saved, or
-POLICY_WALLET_RPC_URL), or one chosen for the login when there is none yet: it must answer as this Starknet network,
-and it becomes the admin's own RPC choice once the login succeeds. The account must be deployed (a wallet deploys
-it with its first transaction): an undeployed account cannot answer.
+on-chain change still needs the owner's own wallet to sign it. The RPC is one chosen on the login card (a preset or
+a URL; it must answer as this Starknet network), else the panel's (POLICY_WALLET_RPC_URL or the shared choice), else
+the one the last login was checked through (policy_wallet/config.py login_rpc_url). After a login, its RPC is the one
+the next login uses; one chosen on the card also becomes the admin's own RPC choice if the admin has none yet. The
+account must be deployed (a wallet deploys it with its first transaction): an undeployed account cannot answer.
 
 The typed data names the app, this network and a fresh 128-bit nonce: a signature made for another login, another
 network or another app is refused. One signature logs in once (auth.op_admin_wait).
@@ -51,21 +52,39 @@ def typed_data(nonce: int, issued: str) -> dict:
     }
 
 
-def _login_rpc(params: dict) -> str:
-    """The RPC the login is checked through: the panel's own, else one chosen now (a preset id or a URL), which must
-    answer as this network."""
+def _login_rpc(params: dict) -> tuple[str, bool]:
+    """(url, chosen now): the RPC the login is checked through. One chosen on the login card (a preset id or a URL)
+    must answer as this network first."""
     from . import admin_starknet
-    url = admin_starknet._rpc_url()
     chosen = params.get("rpc")
-    if not url and chosen is None:
-        raise EngineError("refused", f"Choose a {chain.active().name} RPC for the login (a preset or a URL): the "
-                                     "engine asks your account through it whether the signature is yours.")
-    if not url:
-        if not isinstance(chosen, str) or len(chosen) > 500:
+    if chosen is not None:
+        if not isinstance(chosen, str) or not chosen.strip() or len(chosen) > 500:
             raise EngineError("bad_request", "rpc must be a preset id or a URL")
         url = next((u for pid, _, u in admin_starknet.STARKNET_RPC_PRESETS if pid == chosen), chosen.strip())
         _check_rpc(url)
-    return url
+        return url, True
+    url = _known_login_rpc()
+    if not url:
+        raise EngineError("refused", f"Choose a {chain.active().name} RPC for the login (a preset or a URL): the "
+                                     "engine asks your account through it whether the signature is yours.")
+    return url, False
+
+
+def _known_login_rpc() -> str:
+    """The panel's RPC, else the one the last login was checked through, else ""."""
+    from policy_wallet import config
+    from . import admin_starknet
+    return admin_starknet._rpc_url() or config.login_rpc_url() or ""
+
+
+def login_rpc_view() -> dict:
+    """auth.status chain.login_rpc: the host a login is checked through now (None: one must be chosen on the login
+    card) and the presets the card offers. Only the host is shown: a URL may carry an API key."""
+    from urllib.parse import urlsplit
+    from . import admin_starknet
+    url = _known_login_rpc()
+    return {"host": (urlsplit(url).hostname or "?") if url else None,
+            "presets": [{"id": pid, "label": label} for pid, label, _ in admin_starknet.STARKNET_RPC_PRESETS]}
 
 
 def _check_rpc(url: str) -> None:
@@ -93,7 +112,7 @@ def op_admin_begin(params: dict, event) -> dict:
     if params.get("via", "browser") != "browser":
         raise EngineError("refused", f"Signing in from a phone is not available on {chain.active().name} in this "
                                      "version. Sign in with Argent X or Braavos in this computer's browser.")
-    url = _login_rpc(params)
+    url, chosen = _login_rpc(params)
     for old in BRIDGE.open_logins():   # one login at a time: an older page can no longer log anyone in
         BRIDGE.cancel(old.token)
     issued = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -103,7 +122,7 @@ def op_admin_begin(params: dict, event) -> dict:
           "chain_name": chain.active().name}
     try:
         a = BRIDGE.register("Log in as admin", [], tx, {"action": "login", "message": text, "via": "browser",
-                                                         "rpc": url, "rpc_chosen": params.get("rpc") is not None})
+                                                         "rpc": url, "rpc_chosen": chosen})
     except ValueError as e:
         raise EngineError("refused", str(e)) from None
     link = BRIDGE.url(a.token)
@@ -140,9 +159,12 @@ def verify(a) -> str:
 
 
 def after_login(a) -> None:
-    """An RPC chosen for the login becomes the admin's own RPC choice (policy_wallet/config.py rpc_scope)."""
-    if a.meta.get("rpc_chosen"):
-        from policy_wallet import config
+    """The RPC that checked this login is the one the next login uses when none is chosen. One chosen on the login
+    card also becomes the admin's own RPC choice when the admin has none yet (policy_wallet/config.py rpc_scope: the
+    admin is logged in by now, so "own" is this admin's)."""
+    from policy_wallet import config
+    config.save_login_rpc_url(a.meta["rpc"])
+    if a.meta.get("rpc_chosen") and config.rpc_origin() != "own":
         config.save_rpc_url(a.meta["rpc"])
 
 

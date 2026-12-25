@@ -105,7 +105,7 @@ use std::time::Instant;
 use crate::app::{App, Message};
 use crate::auth::Msg;
 use crate::icons::{self, Icon};
-use crate::model;
+use crate::model::{self, LoginRpc};
 use crate::payment::Msg as PMsg;
 use crate::phone::{Kind, Msg as Ph};
 use crate::theme::{Pal, UI_SEMIBOLD};
@@ -114,45 +114,66 @@ use crate::widget::{El, dot};
 
 /// W11.
 pub fn home<'a>(app: &'a App, addr: &'a str, label: &'a str) -> El<'a> {
-    iced::widget::responsive(move |size| home_at(app, addr, label, size)).into()
+    iced::widget::responsive(move |size| home_at(app, Some((addr, label)), size)).into()
+}
+
+/// The logged-out screen on a chain without PC accounts (auth.status chain.pc_accounts false: Starknet): the same
+/// home with no account. The wallets on the left (the chosen one opens its session password in place) and the admin's
+/// sign-in with the chain's wallet app on the right; no secret box (it belongs to a PC account), no balances (the
+/// engine reads them only for someone logged in).
+pub fn chain_home(app: &App) -> El<'_> {
+    iced::widget::responsive(move |size| home_at(app, None, size)).into()
 }
 
 /// W11 in a panel of `size`, over the photo. Wallets on the left (what each holds and spent today; the chosen one
 /// opens its password in place), the admin on the right, and under it today's spending and the phone unlock's time
-/// left.
-fn home_at<'a>(app: &'a App, addr: &'a str, label: &'a str, size: iced::Size) -> El<'a> {
+/// left. `account`: the PC account logged in (address, name); None on a chain without PC accounts.
+fn home_at<'a>(app: &'a App, account: Option<(&'a str, &'a str)>, size: iced::Size) -> El<'a> {
     let p = app.ink();
+    let chain = app.auth.chain();
     let rise = (1.0 - app.entrance()) * crate::widget::ENTER_RISE;
     let dy = ((size.height - auth_ui::DESIGN_H) / 2.0).max(0.0);
     let x0 = ((size.width - COL_W) / 2.0).max(16.0);
     let g = gauge(app);
     let back = home_photo(app.pal, size);
     let list_h = (size.height - (COL_TOP + dy + HEAD_H + HEAD_GAP + LIST_HEAD_H) - LIST_BOTTOM).max(120.0);
-    let chip = container(text(short(addr)).size(12).font(crate::theme::MONO).color(p.muted))
-        .padding(Padding::from([4, 10]))
-        .style(move |_| container::Style { background: Some(p.a(OWNER_PILL).into()), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default() });
-    let head = row![
-        text(format!("Account · {}", model::safe(label))).size(26).color(p.text),
-        chip,
-        space::horizontal(),
-        button(text("Switch Account").size(13).color(p.muted))
-            .padding(0)
-            .on_press_maybe((app.ready() && !app.auth.busy).then_some(Message::Auth(Msg::AccountLogout)))
-            .style(crate::theme::ghost(p)),
-    ]
+    let head = match account {
+        Some((addr, label)) => {
+            let chip = container(text(short(addr)).size(12).font(crate::theme::MONO).color(p.muted))
+                .padding(Padding::from([4, 10]))
+                .style(move |_| container::Style { background: Some(p.a(OWNER_PILL).into()), border: Border { radius: 10.0.into(), ..Border::default() }, ..container::Style::default() });
+            row![
+                text(format!("Account · {}", model::safe(label))).size(26).color(p.text),
+                chip,
+                space::horizontal(),
+                button(text("Switch Account").size(13).color(p.muted))
+                    .padding(0)
+                    .on_press_maybe((app.ready() && !app.auth.busy).then_some(Message::Auth(Msg::AccountLogout)))
+                    .style(crate::theme::ghost(p)),
+            ]
+        }
+        None => row![text(format!("Log in · {}", chain.name)).size(26).color(p.text), space::horizontal()],
+    }
     .spacing(14)
     .align_y(Alignment::Center);
     let mut right = column![].spacing(16).width(ADMIN_W);
     if let Some(card) = integrity_card(app, p) {
         right = right.push(card);
     }
-    let right = right.push(admin_card(app, p)).push(secrets_card(app, p)).push(legend(p, g));
+    right = right.push(admin_card(app, p));
+    if account.is_some() {
+        right = right.push(secrets_card(app, p)).push(legend(p, g, &chain.native));
+    }
     let body = row![container(wallets(app, p, list_h)).width(Length::Fill), right].spacing(SPLIT_GAP).align_y(Alignment::Start);
     let col = column![container(head).height(HEAD_H).center_y(HEAD_H), body].spacing(HEAD_GAP).width(COL_W);
     let fg = container(col).padding(Padding { left: x0, top: COL_TOP + dy + rise, bottom: 40.0, ..Padding::ZERO });
+    let chip = match account {
+        Some((_, label)) => status_chip(app.pal, app.pal.ok, format!("Account · {}", model::safe(label))),
+        None => status_chip(app.pal, app.pal.muted, chain.testnet()),
+    };
     let corner = stack![
         container(brand(app.pal, 26.0, 14.0, 15.5, UI_SEMIBOLD)).padding(Padding { left: 19.0, top: 14.0, ..Padding::ZERO }),
-        top_right(app.pal, status_chip(app.pal, app.pal.ok, format!("Account · {}", model::safe(label)))),
+        top_right(app.pal, chip),
     ]
     .width(Length::Fill);
     page(back, fg.into(), corner.into())
@@ -240,13 +261,13 @@ fn hm(s: u64) -> String {
 
 
 /// Today's spending over all wallets, and the phone unlock's time left.
-fn legend<'a>(p: Pal, g: Gauge) -> El<'a> {
+fn legend<'a>(p: Pal, g: Gauge, unit: &str) -> El<'a> {
     let line = |c: Color, k: String, v: String| {
         row![dot(c), text(k).size(12.5).color(p.muted), space::horizontal(), text(v).size(12.5).font(UI_SEMIBOLD).color(p.text)].spacing(8).align_y(Alignment::Center)
     };
     let spend = match g.limit {
-        Some(l) => format!("{} of {} ETH", eth(g.spent), eth(l)),
-        None if g.spent > 0.0 => format!("{} ETH", eth(g.spent)),
+        Some(l) => format!("{} of {} {unit}", eth(g.spent), eth(l)),
+        None if g.spent > 0.0 => format!("{} {unit}", eth(g.spent)),
         None => "no limit set".to_owned(),
     };
     let unlock = match g.unlock_s {
@@ -331,17 +352,31 @@ fn wide<'a>(label: &str, on: Option<Message>, style: impl Fn(&iced::Theme, butto
 /// The admin login (auth.rs): MetaMask on the phone by QR code, or in this computer's browser.
 fn admin_card(app: &App, p: Pal) -> El<'_> {
     let a = &app.auth;
+    let chain = a.chain();
     let free = app.ready() && !a.busy;
     let right = row![tag(p, p.muted, "owner", OWNER_PILL), help(p, ADMIN_TIP)].spacing(8).align_y(Alignment::Center);
     let mut col = column![
         card_head(p, Icon::Key, "Admin", right.into()),
-        text("Wallets, limits and contacts. Sign in with MetaMask.").size(13).color(p.muted).line_height(text::LineHeight::Absolute(19.5.into())),
+        text(format!("Wallets, limits and contacts. Sign in with {}.", chain.owner_wallet)).size(13).color(p.muted).line_height(text::LineHeight::Absolute(19.5.into())),
     ]
     .spacing(14);
     match &a.token {
-        None => {
+        None if chain.phone => {
             col = col.push(primary(p, if a.busy { "Opening…" } else { "Log In With MetaMask On The Phone" }, free.then_some(Message::Auth(Msg::AdminBeginPhone))));
             col = col.push(secondary(p, "On This Computer", free.then_some(Message::Auth(Msg::AdminBegin))));
+        }
+        None => {
+            // No phone login on this chain: the owner signs in this computer's browser. The engine checks the signature
+            // by asking the account through an RPC: the one it knows (only its host is shown), else one chosen here.
+            match chain.login_rpc.as_ref() {
+                Some(LoginRpc { host: Some(host), .. }) => {
+                    col = col.push(text(format!("The signature is checked by your account, read through {host}.")).size(12).color(p.faint));
+                }
+                Some(LoginRpc { host: None, presets }) => col = col.push(login_rpc_picker(app, p, presets, &chain.name)),
+                None => {}
+            }
+            let go = (app.ready() && a.can_admin_begin()).then_some(Message::Auth(Msg::AdminBegin));
+            col = col.push(primary(p, &if a.busy { "Opening…".to_owned() } else { format!("Log In With {}", chain.owner_wallet) }, go));
         }
         Some(_) if a.by_phone => {
             if let Some(data) = &a.qr {
@@ -369,6 +404,36 @@ fn admin_card(app: &App, p: Pal) -> El<'_> {
         }
     }
     container(col).padding(ADMIN_PAD).width(Length::Fill).style(card_box(p)).into()
+}
+
+/// The RPC a Starknet admin login is checked through, when the engine knows none yet: a preset, or an http(s) URL.
+fn login_rpc_picker<'a>(app: &'a App, p: Pal, presets: &[(String, String)], network: &str) -> El<'a> {
+    let a = &app.auth;
+    let mut col = column![text(format!("Choose a {network} RPC: your account is asked through it whether the signature is yours.")).size(12).color(p.muted).line_height(text::LineHeight::Absolute(17.0.into()))].spacing(8);
+    for (id, label) in presets {
+        let chosen = a.login_preset.as_deref() == Some(id.as_str());
+        let style = if chosen { solid(p.accent, Color::WHITE, 8.0, None) } else { solid(p.btn, p.text, 8.0, Some(p.rule)) };
+        col = col.push(
+            button(text(label.clone()).size(12.5))
+                .width(Length::Fill)
+                .padding(Padding::from([6, 12]))
+                .on_press(Message::Auth(Msg::LoginRpcPreset(id.clone())))
+                .style(style),
+        );
+    }
+    let field = text_input("or an https:// RPC URL", a.login_url())
+        .on_input(|v| Message::Auth(Msg::LoginRpcUrl(v)))
+        .size(12.5)
+        .padding(Padding::from([8, 12]))
+        .style(move |_: &iced::Theme, _: text_input::Status| text_input::Style {
+            background: well(p).into(),
+            border: Border { color: p.rule, width: 1.0, radius: 8.0.into() },
+            icon: p.muted,
+            placeholder: p.faint,
+            value: p.text,
+            selection: p.selection,
+        });
+    col.push(field).into()
 }
 
 /// Security files changed outside Iceberg (auth.status "integrity", at_rest strict mode): what each one is, and the
@@ -489,13 +554,16 @@ A file that was altered or copied from another wallet is set aside (renamed .rej
 
 const ADMIN_TIP: &str = "Sign a one-time message: no transaction, no fee. Admin cannot approve payments; those need the wallet password.";
 const WALLET_TIP: &str = "Pick a wallet and enter its password. Each payment asks again. Phone wallets unlock from the phone first.";
+/// The same on a chain without phone wallets.
+const WALLET_TIP_NO_PHONE: &str = "Pick a wallet and enter its password. Each payment asks again.";
 
 /// The account's wallets, one row each.
 fn wallets(app: &App, p: Pal, max_h: f32) -> El<'_> {
     let pay = &app.pay;
     let list = pay.status.as_ref().map(|s| model::arr(s, &["wallets"])).unwrap_or(&[]);
     let title = text(if list.is_empty() { "Wallets".to_owned() } else { format!("Wallets · {}", list.len()) }).size(14.5).font(UI_SEMIBOLD).color(p.muted);
-    let mut col = column![container(row![title, help(p, WALLET_TIP)].spacing(8).align_y(Alignment::Center)).height(LIST_HEAD_H - 12.0).center_y(LIST_HEAD_H - 12.0)].spacing(12);
+    let tip = if app.auth.chain().phone { WALLET_TIP } else { WALLET_TIP_NO_PHONE };
+    let mut col = column![container(row![title, help(p, tip)].spacing(8).align_y(Alignment::Center)).height(LIST_HEAD_H - 12.0).center_y(LIST_HEAD_H - 12.0)].spacing(12);
     if pay.status.is_none() || list.is_empty() {
         let msg = if pay.status.is_some() {
             "No wallets yet. Log in as the admin to create one."
@@ -508,6 +576,7 @@ fn wallets(app: &App, p: Pal, max_h: f32) -> El<'_> {
         return col.into();
     }
     let figures = pay.overview.as_ref().map(|o| model::arr(o, &["wallets"])).unwrap_or(&[]);
+    let unit = app.auth.chain().native;
     // Many wallets scroll inside the panel instead of running off its bottom edge.
     let mut rows = column![].spacing(ROW_GAP).padding(Padding { right: SCROLL_GUTTER, ..Padding::ZERO });
     let qr = crate::phone::qr(app, Kind::Unlock);
@@ -523,7 +592,7 @@ fn wallets(app: &App, p: Pal, max_h: f32) -> El<'_> {
     for wl in list {
         let id = model::s(wl, &["id"]);
         let fig = figures.iter().find(|f| id.is_some() && model::s(f, &["id"]) == id);
-        rows = rows.push(wallet_row(app, p, wl, fig));
+        rows = rows.push(wallet_row(app, p, wl, fig, &unit));
     }
     let scroll = iced::widget::scrollable(rows)
         .direction(iced::widget::scrollable::Direction::Vertical(iced::widget::scrollable::Scrollbar::new().width(4).scroller_width(4)))
@@ -539,7 +608,7 @@ fn wallets(app: &App, p: Pal, max_h: f32) -> El<'_> {
 
 /// One wallet: name, lock state and balance; address and last payment; today's spend against its daily limit.
 /// Clicking it chooses it, and the chosen one shows its password field and Log In in place.
-fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>) -> El<'a> {
+fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>, unit: &str) -> El<'a> {
     let pay = &app.pay;
     let label = model::s(wl, &["label"]).unwrap_or("?").to_owned();
     let ready = wl.get("has_contract").and_then(Value::as_bool) == Some(true);
@@ -559,9 +628,10 @@ fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>) -
         }
     };
     let balance: El = match fig.and_then(|f| num(f, "balance_eth")) {
-        Some(b) => row![text(eth(b)).size(20).color(p.text), text("ETH").size(12).color(p.faint)].spacing(5).align_y(Alignment::End).into(),
+        Some(b) => row![text(eth(b)).size(20).color(p.text), text(unit.to_owned()).size(12).color(p.faint)].spacing(5).align_y(Alignment::End).into(),
         None if fig.is_some_and(|f| f.get("error").is_some()) || overview_failed(app) => text("balance unavailable").size(12).color(p.faint).into(),
-        None if app.pay.overview.is_none() && model::s(wl, &["wallet"]).is_some() => text("reading…").size(12).color(p.faint).into(),
+        // Balances are read for a logged-in account only (payment::refresh): logged out on Starknet none will come.
+        None if app.pay.overview.is_none() && app.auth.account().is_some() && model::s(wl, &["wallet"]).is_some() => text("reading…").size(12).color(p.faint).into(),
         None => text("").size(12).into(),
     };
     let top = row![text(model::safe(&label)).size(15).font(UI_SEMIBOLD).color(p.text), state, space::horizontal(), balance].spacing(10).align_y(Alignment::Center);
@@ -606,8 +676,8 @@ fn wallet_row<'a>(app: &'a App, p: Pal, wl: &'a Value, fig: Option<&'a Value>) -
     if let Some(f) = fig {
         let spent = num(f, "spent_today_eth").unwrap_or(0.0);
         let (frac, words) = match num(f, "daily_eth") {
-            Some(d) if d > 0.0 => ((spent / d) as f32, format!("{} of {} ETH spent today", eth(spent), eth(d))),
-            _ => (0.0, if spent > 0.0 { format!("{} ETH spent today · no daily limit", eth(spent)) } else { "No daily limit set".to_owned() }),
+            Some(d) if d > 0.0 => ((spent / d) as f32, format!("{} of {} {unit} spent today", eth(spent), eth(d))),
+            _ => (0.0, if spent > 0.0 { format!("{} {unit} spent today · no daily limit", eth(spent)) } else { "No daily limit set".to_owned() }),
         };
         let bar_c = if frac > 1.0 { p.warn } else { p.accent };
         info = info.push(row![bar(p, frac, bar_c), text(words).size(12).color(p.muted)].spacing(12).align_y(Alignment::Center));
@@ -742,13 +812,14 @@ pub fn loader(app: &App) -> El<'_> {
         _ => "Checking the password…".to_owned(),
     };
     let home = app.auth.account().filter(|_| app.auth.role().is_none() && app.auth.token.is_none());
+    let chain_home = home.is_none() && app.auth.role().is_none() && app.auth.token.is_none() && !app.auth.chain().pc_accounts;
     let view = iced::widget::responsive(move |size| {
         let mut layers = stack![].width(Length::Fill).height(Length::Fill);
         if reveal < 1.0 {
             if gate {
                 layers = layers.push(crate::view::login::surge(app, size, surge));
-            } else if let Some((addr, label)) = home {
-                layers = layers.push(home_at(app, addr, label, size));
+            } else if home.is_some() || chain_home {
+                layers = layers.push(home_at(app, home, size));
             }
         }
         if reveal > 0.0 {

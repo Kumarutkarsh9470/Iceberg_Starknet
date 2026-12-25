@@ -27,3 +27,23 @@ def test_the_login_message_hashes_as_starknet_js_hashes_it(starknet_chain):
     assert TypedData.from_dict(td).message_hash(ACCOUNT) == STARKNET_JS_HASH
     other = auth_starknet.typed_data(0xDEADBEEF1234567890ABCDEF12345679, "2026-12-25 10:00:00 UTC")
     assert TypedData.from_dict(other).message_hash(ACCOUNT) != STARKNET_JS_HASH      # the nonce is signed
+
+
+def test_auth_status_names_what_the_chain_offers(tmp_path, monkeypatch):
+    from core import chain
+    from iceberg_engine import auth
+    monkeypatch.setenv("ICEBERG_SESSION_ROOT", str(tmp_path))             # no real wallet data is read
+    monkeypatch.delenv("POLICY_WALLET_RPC_URL", raising=False)
+    previous = chain.active()
+    try:
+        chain.set_active("ethereum-sepolia")
+        eth = auth.chain_public()
+        assert (eth["native"], eth["owner_wallet"], eth["address_chars"], eth["login_rpc"]) == ("ETH", "MetaMask", 42, None)
+        assert eth["phone"] is True and eth["pc_accounts"] is True and "private" in eth["capabilities"]
+        assert (eth["short_name"], eth["network_id"], eth["contract"]) == ("Sepolia", "11155111", "PolicyWallet")
+        chain.set_active("starknet-sepolia")
+        sn = auth.status()["chain"]
+        assert sn["key"] == "starknet-sepolia" and sn["login_rpc"]["host"] is None
+        assert (sn["short_name"], sn["network_id"], sn["contract"]) == ("Starknet Sepolia", "SN_SEPOLIA", "IcebergAccount")
+    finally:
+        chain.set_active(previous.key)

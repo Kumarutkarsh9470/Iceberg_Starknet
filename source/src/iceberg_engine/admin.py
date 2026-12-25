@@ -444,6 +444,7 @@ def op_list(params: dict, event) -> dict:
         "rpc_host": _rpc_host(), "rpc": _rpc_view(), "can_deploy": _bytecode() is not None,
         "deploy_problem": None if _bytecode() is not None else _artifact()[1],
         "chains": [{"id": k, "label": v} for k, v in CHAINS.items()],
+        "features": list(ADMIN_FEATURES),
         "min_password": config.MIN_PASSWORD_LEN, "max_session_days": MAX_SESSION_DAYS,
         # owner actions still waiting for MetaMask: the UI resumes waiting on them after a restart of its view
         "actions": [{**a.public(), "id": a.meta.get("id"), "action": a.meta.get("action")} for a in BRIDGE.open_actions()
@@ -1890,6 +1891,12 @@ OPS = {
     "admin.chain.cancel": op_chain_cancel,
     "admin.chain.details": op_chain_details,
 }
+
+
+# What the admin page offers for a PolicyWallet (admin.list "features"): ETH for the session key's gas, private
+# payments, owner withdrawals and token transfers, the IcebergNFT collection. Swaps and lending show when the chain
+# has them.
+ADMIN_FEATURES = ("session_gas", "private", "withdraw", "send_token", "nft")
 
 
 def _on_chain(name: str, ethereum_op):

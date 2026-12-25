@@ -50,6 +50,7 @@ PROFILES_DIR = "profiles"          # one folder per PolicyWallet under root(); s
 ACTIVE_FILE = "active.json"        # names the profile the agent signs with
 RPC_FILE = "rpc.json"              # RPC URL saved before accounts had their own: still the fallback, never written now
 RPC_DIR = "rpc"                    # one RPC file per account address (under root(); may hold an API key)
+LOGIN_RPC_FILE = "login.json"      # in RPC_DIR: the RPC the last admin login was checked through (Starknet)
 
 import json
 
@@ -183,7 +184,20 @@ def rpc_url() -> str:
 
 def save_rpc_url(url: str | None) -> None:
     """Save (or with None, forget) the RPC URL. The file may hold an API key: owner-only where the OS allows."""
-    path = _own_rpc_file() or root() / RPC_FILE      # nobody logged in (tests, CLI): the old shared file
+    _write_rpc(_own_rpc_file() or root() / RPC_FILE, url)      # nobody logged in (tests, CLI): the old shared file
+
+
+def login_rpc_url() -> str | None:
+    """The RPC the last admin login was checked through, on a chain whose logins are checked through an RPC
+    (Starknet: the admin's account contract says whether a signature is its own). None when there is none."""
+    return _read_rpc(root() / RPC_DIR / LOGIN_RPC_FILE)
+
+
+def save_login_rpc_url(url: str | None) -> None:
+    _write_rpc(root() / RPC_DIR / LOGIN_RPC_FILE, url)
+
+
+def _write_rpc(path: Path, url: str | None) -> None:
     if url is None:
         path.unlink(missing_ok=True)
         return

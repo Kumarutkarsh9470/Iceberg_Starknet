@@ -618,7 +618,7 @@ def status() -> dict:
            "admin_via": ("phone" if phone_channel() else "browser") if r == "admin" else None,
            "phone_online": phone_online() if r == "admin" else None,
            "can_change_password": r == "admin" and password_change_allowed(),
-           "ended": None}
+           "ended": None, "chain": chain_public()}
     if r is None and _A.ended:      # why the admin login ended on its own ("phone", "idle"): reported once
         out["ended"], _A.ended = _A.ended, None
     if r == "session":
@@ -639,6 +639,25 @@ def status() -> dict:
 
 def op_status(params: dict, event) -> dict:
     return status()
+
+
+def chain_public() -> dict:
+    """What the app shows and offers on this process's chain (auth.status "chain"): its name and native asset, the
+    wallet app the owner signs in, an address's length, what the agent may do here, which sign-in ways exist here
+    (from the ops this chain refuses: auth_starknet.UNAVAILABLE), and on Starknet the RPC a login is checked through."""
+    c = _chain.active()
+    refused: dict = {}
+    login_rpc, network_id = None, str(c.cedar_chain_id)
+    if c.is_starknet:
+        from . import auth_starknet
+        from starknet_wallet.policy import KNOWN_CHAINS
+        refused, login_rpc, network_id = auth_starknet.UNAVAILABLE, auth_starknet.login_rpc_view(), KNOWN_CHAINS[c.key]
+    return {"key": c.key, "family": c.family, "name": c.name, "short_name": c.short_name, "network_id": network_id,
+            "native": c.native_symbol, "owner_wallet": c.owner_wallet, "contract": c.wallet_contract,
+            "address_chars": 2 + c.hex_digits,
+            "capabilities": sorted(c.capabilities),
+            "phone": "auth.admin.phone.begin" not in refused, "pc_accounts": "auth.account.login" not in refused,
+            "login_rpc": login_rpc}
 
 
 # ---------------------------------------------------------------- the admin's address book

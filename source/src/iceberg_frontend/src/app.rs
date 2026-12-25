@@ -1485,7 +1485,7 @@ impl App {
             Message::Shortcut(s) => match s {
                 Shortcut::Run => self.run(),
                 Shortcut::New => self.update(Message::NewRequest),
-                Shortcut::Tab(i) => match crate::auth::pages(self.auth.role()).get(i) {
+                Shortcut::Tab(i) => match crate::auth::pages(&self.auth).get(i) {
                     Some(p) => self.nav(*p),
                     None => Task::none(),
                 },
@@ -1595,7 +1595,7 @@ impl App {
         let unpair = crate::phone::cancel(self);
         let first = match self.auth.role() {
             Some(crate::auth::Role::Admin) => Page::Login,   // the admin home (W13); wallets open from there
-            _ => crate::auth::pages(self.auth.role())[0],
+            _ => crate::auth::pages(&self.auth)[0],
         };
         let open = self.nav(first);
         Task::batch([open, self.load_role(), unpair])

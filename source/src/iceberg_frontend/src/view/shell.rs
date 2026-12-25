@@ -98,7 +98,7 @@ fn rail_button<'a>(p: Pal, i: Icon, label: &str, selected: bool, msg: Option<Mes
 /// The pages the sidebar lists for the current role, with their names (Query is part of Home).
 fn page_labels(app: &App) -> Vec<(Page, &'static str)> {
     let admin = app.auth.role() == Some(crate::auth::Role::Admin);
-    crate::auth::pages(app.auth.role())
+    crate::auth::pages(&app.auth)
         .iter()
         .filter_map(|&pg| {
             let label = match pg {
@@ -117,9 +117,11 @@ fn page_labels(app: &App) -> Vec<(Page, &'static str)> {
         .collect()
 }
 
-/// Wallet card at the foot of the sidebar: PolicyWallet balance and what is left today, from `pw.status`.
+/// Wallet card at the foot of the sidebar: the wallet contract's balance and what is left today, from `pw.status`.
 fn wallet_card(app: &App) -> Option<El<'_>> {
     let p = app.pal;
+    let net = app.auth.chain();
+    let unit = &net.native;
     let w = app.pay.status.as_ref()?.get("wallet").filter(|w| w.is_object())?;
     let g = |k: &str| model::s(w, &[k]).map(model::safe).unwrap_or_else(|| "?".into());
     let body = column![
@@ -127,8 +129,8 @@ fn wallet_card(app: &App) -> Option<El<'_>> {
             border: iced::Border { color: p.border, width: 1.0, radius: theme::RADIUS.into() },
             ..container::Style::default()
         }),
-        text(format!("PolicyWallet · {} ETH", g("balance_eth"))).size(13.5).font(UI_SEMIBOLD).color(p.text),
-        text(format!("{} of {} ETH left today.\nEvery payment is approved on Home.", g("remaining_today_eth"), g("daily_eth")))
+        text(format!("{} · {} {unit}", net.contract, g("balance_eth"))).size(13.5).font(UI_SEMIBOLD).color(p.text),
+        text(format!("{} of {} {unit} left today.\nEvery payment is approved on Home.", g("remaining_today_eth"), g("daily_eth")))
             .size(11.5)
             .color(p.muted)
             .align_x(iced::alignment::Horizontal::Center),
@@ -172,7 +174,7 @@ pub fn sidebar(app: &App) -> El<'_> {
     col = col.push(container(text("Pages").size(12).color(p.faint)).padding(Padding { top: 16.0, bottom: 6.0, left: 10.0, right: 0.0 }));
     let in_home = |pg: Page| matches!(pg, Page::Run | Page::Query);
     let mut more = false;
-    for &pg in crate::auth::pages(app.auth.role()) {
+    for &pg in crate::auth::pages(&app.auth) {
         if pg == Page::Query {
             continue;
         }

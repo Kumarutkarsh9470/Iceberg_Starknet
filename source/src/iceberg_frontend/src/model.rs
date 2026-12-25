@@ -50,6 +50,86 @@ pub fn show(v: &Value) -> String {
     }
 }
 
+// ---------------------------------------------------------------- the chain
+
+/// The chain the engine runs on, as `auth.status` "chain" says (engine: auth.chain_public). Until the engine has
+/// answered, and for an engine that does not say, the Ethereum Sepolia values apply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chain {
+    pub key: String,
+    /// "ethereum" | "starknet"
+    pub family: String,
+    /// "Ethereum Sepolia", "Starknet Sepolia"; `short` as in "Sepolia testnet"; `network` its id ("11155111").
+    pub name: String,
+    pub short: String,
+    pub network: String,
+    /// The native asset ("ETH", "STRK"): the unit of every `*_eth` amount the engine sends.
+    pub native: String,
+    /// The wallet app the owner signs in ("MetaMask", "Argent X or Braavos").
+    pub owner_wallet: String,
+    /// The on-chain wallet's contract ("PolicyWallet", "IcebergAccount").
+    pub contract: String,
+    /// An address's length as the engine writes it (42, 66).
+    pub address_chars: usize,
+    /// Signing in from a phone, local PC accounts and private payments exist on this chain.
+    pub phone: bool,
+    pub pc_accounts: bool,
+    pub private: bool,
+    /// Starknet: the RPC an admin login is checked through (its host; None when one must be chosen) and the presets.
+    pub login_rpc: Option<LoginRpc>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginRpc {
+    pub host: Option<String>,
+    /// (id, label)
+    pub presets: Vec<(String, String)>,
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Chain {
+            key: "ethereum-sepolia".into(), family: "ethereum".into(), contract: "PolicyWallet".into(), name: "Ethereum Sepolia".into(), short: "Sepolia".into(), network: "11155111".into(),
+            native: "ETH".into(), owner_wallet: "MetaMask".into(), address_chars: 42, phone: true, pc_accounts: true, private: true,
+            login_rpc: None,
+        }
+    }
+}
+
+impl Chain {
+    /// From `auth.status` (its "chain" object); a missing field keeps the default's.
+    pub fn from_status(st: &Value) -> Chain {
+        let d = Chain::default();
+        let Some(c) = st.get("chain").filter(|c| c.is_object()) else { return d };
+        let text = |k: &str, or: String| s(c, &[k]).map(safe).unwrap_or(or);
+        let flag = |k: &str, or: bool| c.get(k).and_then(Value::as_bool).unwrap_or(or);
+        let login_rpc = c.get("login_rpc").filter(|l| l.is_object()).map(|l| LoginRpc {
+            host: s(l, &["host"]).map(safe),
+            presets: arr(l, &["presets"]).iter().filter_map(|p| Some((s(p, &["id"])?.to_owned(), safe(s(p, &["label"])?)))).collect(),
+        });
+        Chain {
+            private: c.get("capabilities").and_then(Value::as_array).map_or(d.private, |caps| caps.iter().any(|x| x.as_str() == Some("private"))),
+            address_chars: c.get("address_chars").and_then(Value::as_u64).map_or(d.address_chars, |n| n as usize),
+            phone: flag("phone", d.phone),
+            pc_accounts: flag("pc_accounts", d.pc_accounts),
+            key: text("key", d.key),
+            family: text("family", d.family),
+            contract: text("contract", d.contract),
+            name: text("name", d.name),
+            short: text("short_name", d.short),
+            network: text("network_id", d.network),
+            native: text("native", d.native),
+            owner_wallet: text("owner_wallet", d.owner_wallet),
+            login_rpc,
+        }
+    }
+
+    /// "Sepolia testnet", "Starknet Sepolia testnet" (page footers).
+    pub fn testnet(&self) -> String {
+        format!("{} testnet", self.short)
+    }
+}
+
 // ---------------------------------------------------------------- verdicts
 
 #[derive(Debug, Clone)]
@@ -390,13 +470,20 @@ pub fn one_line(text: &str, max: usize) -> String {
 
 // ---------------------------------------------------------------- formatting
 
-/// (prefix, middle, suffix) of an address, so the parts people compare stand out.
+/// (prefix, middle, suffix) of an address, so the parts people compare stand out: an Ethereum address (0x + 40
+/// hex) or a Starknet one as the engine writes it (0x + 64 hex).
 pub fn addr_parts(addr: &str) -> Option<(&str, &str, &str)> {
-    if addr.len() == 42 && addr.starts_with("0x") && addr.is_ascii() {
-        Some((&addr[..6], &addr[6..38], &addr[38..]))
+    if is_address(addr) {
+        let n = addr.len();
+        Some((&addr[..6], &addr[6..n - 4], &addr[n - 4..]))
     } else {
         None
     }
+}
+
+/// 0x and 40 (Ethereum) or 64 (Starknet, the engine's form) hex digits.
+pub fn is_address(a: &str) -> bool {
+    (a.len() == 42 || a.len() == 66) && a.starts_with("0x") && a[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// Seconds since the Unix epoch for an ISO-8601 UTC timestamp such as `2026-11-25T07:53:51.378+00:00`.
@@ -535,6 +622,7 @@ pub fn human_bytes(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn unix_to_iso_inverts_iso_to_unix() {
@@ -608,6 +696,37 @@ mod tests {
         assert_eq!(mask_secrets(addr), addr);
         assert_eq!(mask_secrets(&format!("{key}ab")), format!("{key}ab"));
         assert_eq!(clipboard("x\u{202E}y"), "x⟨U+202E⟩y");
+    }
+
+    #[test]
+    fn chain_from_status() {
+        assert_eq!(Chain::from_status(&json!({"role": "user"})), Chain::default());
+        assert_eq!(Chain::default().testnet(), "Sepolia testnet");
+        let st = json!({"chain": {
+            "key": "starknet-sepolia", "family": "starknet", "name": "Starknet Sepolia", "short_name": "Starknet Sepolia",
+            "network_id": "SN_SEPOLIA", "native": "STRK", "contract": "IcebergAccount", "owner_wallet": "Argent X or Braavos", "address_chars": 66,
+            "capabilities": ["send_native", "session_keys"], "phone": false, "pc_accounts": false,
+            "login_rpc": {"host": null, "presets": [{"id": "lava", "label": "Lava"}, {"id": 3, "label": "bad"}]}}});
+        let c = Chain::from_status(&st);
+        assert_eq!((c.native.as_str(), c.owner_wallet.as_str(), c.address_chars), ("STRK", "Argent X or Braavos", 66));
+        assert_eq!((c.phone, c.pc_accounts, c.private), (false, false, false));
+        assert_eq!(c.testnet(), "Starknet Sepolia testnet");
+        assert_eq!((c.network.as_str(), c.family.as_str(), c.contract.as_str()), ("SN_SEPOLIA", "starknet", "IcebergAccount"));
+        assert_eq!(c.login_rpc, Some(LoginRpc { host: None, presets: vec![("lava".into(), "Lava".into())] }));
+        // A field the engine leaves out keeps the Ethereum default.
+        let part = Chain::from_status(&json!({"chain": {"native": "STRK"}}));
+        assert_eq!((part.native.as_str(), part.address_chars, part.phone, part.private), ("STRK", 42, true, true));
+    }
+
+    #[test]
+    fn addresses_of_both_chains() {
+        let eth = "0x52908400098527886E0F7030069857D2E4169EE7";
+        let sn = format!("0x{}", "0123456789abcdef".repeat(4));
+        assert_eq!(addr_parts(eth), Some(("0x5290", "8400098527886E0F7030069857D2E416", "9EE7")));
+        let (a, b, c) = addr_parts(&sn).unwrap();
+        assert_eq!((a, c, a.len() + b.len() + c.len()), ("0x0123", "cdef", 66));
+        assert!(addr_parts("0x1234").is_none() && addr_parts(&format!("0x{}", "g".repeat(40))).is_none());
+        assert!(addr_parts(&format!("0x{}", "a".repeat(63))).is_none());
     }
 
     #[test]

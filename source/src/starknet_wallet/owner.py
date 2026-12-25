@@ -43,7 +43,7 @@ ADDRESS_BOUND = 2 ** 251 - 256     # Starknet's address domain (core.chain.STARK
 # the delay (power_adding() decides).
 POWER_REMOVING = frozenset({"pause", "revoke_session", "remove_recipient", "lower_token_limits", "lower_fee_limits"})
 POWER_ADDING = frozenset({"set_session", "add_recipient", "set_token_limits", "set_fee_limits", "unpause",
-                          "set_guardian"})
+                          "set_guardian", "owner_call"})
 
 
 class OwnerCallError(ValueError):
@@ -194,6 +194,16 @@ def owner_call(account: int, name: str, *args: int) -> OwnerCall:
         if isinstance(e, OwnerCallError):
             raise
         raise OwnerCallError(f"Wrong arguments for {name}.") from None
+
+
+def owner_transfer(account: int, token: int, to: int, amount: int) -> OwnerCall:
+    """owner_call(token, transfer, [to, amount]) on the account: the owner moves `amount` of `token` out of the
+    account, outside the session's limits and allowlist. It adds power: queued while the account has a delay."""
+    if type(amount) is not int or not 0 < amount < U256:
+        raise OwnerCallError("The amount is out of range.")
+    inner = (_address(to, "The recipient"), *split_u256(amount))
+    return OwnerCall(_address(account, "The account"), "owner_call",
+                     (_address(token, "The token"), get_selector_from_name("transfer"), len(inner), *inner))
 
 
 def power_adding(call: OwnerCall, current_delay: int) -> bool:

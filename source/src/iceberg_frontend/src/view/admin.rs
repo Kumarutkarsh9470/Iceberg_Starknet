@@ -60,7 +60,7 @@ fn body<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         intro(
             p,
             "Admin",
-            "Wallets the agent can pay from; one is active. On-chain changes open in MetaMask."
+            &format!("Wallets the agent can pay from; one is active. On-chain changes open in {}.", app.auth.chain().owner_wallet)
         ),
         space::horizontal(),
         action(
@@ -72,7 +72,10 @@ fn body<'a>(app: &'a App, list: &'a Value) -> El<'a> {
     .spacing(12)
     .align_y(Alignment::Center);
     let mut col = column![head].spacing(GRID_GAP);
-    col = col.push(phone_channel(app));
+    // MetaMask on the phone or in this browser, and the PC account's password: only where both exist.
+    if app.auth.chain().phone {
+        col = col.push(phone_channel(app));
+    }
     // Top: the wallet list and the network side by side (both page-wide settings). Below, at full width: the
     // selected wallet. A side column here left a long empty strip next to the wallet's cards.
     let current = app.admin.current();
@@ -236,8 +239,9 @@ fn short(a: &str) -> String {
     if a.len() > 14 { format!("{}…{}", &a[..8], &a[a.len() - 4..]) } else { a.to_owned() }
 }
 
-fn eth(v: Option<&str>) -> String {
-    v.map(|x| format!("{x} ETH")).unwrap_or_else(|| "—".into())
+/// An amount of the chain's native asset (`unit`: "ETH", "STRK"), as the engine wrote it.
+fn eth(v: Option<&str>, unit: &str) -> String {
+    v.map(|x| format!("{x} {unit}")).unwrap_or_else(|| "—".into())
 }
 
 fn is_zero(a: &str) -> bool {
@@ -259,14 +263,15 @@ fn pending<'a>(app: &'a App, act: &'a Value) -> El<'a> {
     let p = app.ink();
     let state = model::s(act, &["state"]).unwrap_or("waiting");
     let title = model::s(act, &["title"]).unwrap_or("owner action");
-    // Signed by MetaMask on the admin's phone (the admin logged in from it), or in this computer's browser.
+    // Signed by the owner's wallet app on the admin's phone (the admin logged in from it), or in this computer's browser.
     let phone = model::s(act, &["via"]) == Some("phone");
+    let wallet = app.auth.chain().owner_wallet;
     let line = match (state, phone) {
         ("waiting", true) if app.auth.phone_offline() => "Phone page closed. Reopen it or this is discarded.".to_owned(),
-        ("waiting", true) => "Waiting for the phone: open the Iceberg page in MetaMask.".to_owned(),
-        ("opened", true) => "On the phone: check and confirm in MetaMask.".to_owned(),
-        ("waiting", false) => "Opened in your browser: check and confirm in MetaMask.".to_owned(),
-        ("opened", false) => "The page is open; waiting for MetaMask.".to_owned(),
+        ("waiting", true) => format!("Waiting for the phone: open the Iceberg page in {wallet}."),
+        ("opened", true) => format!("On the phone: check and confirm in {wallet}."),
+        ("waiting", false) => format!("Opened in your browser: check and confirm in {wallet}."),
+        ("opened", false) => format!("The page is open; waiting for {wallet}."),
         ("sent", _) => "Sent. Waiting to be mined.".to_owned(),
         (other, _) => other.to_owned(),
     };
@@ -344,6 +349,8 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         "own" => ("chosen here", p.ok),
         "shared" => ("older shared file", p.muted),
         "env" => ("from POLICY_WALLET_RPC_URL", p.muted),
+        // Starknet has no default provider: nothing is read until one is chosen.
+        "none" => ("not chosen yet", p.warn),
         _ => ("default: public provider", p.muted),
     };
     // Presets as a dropdown (label -> id); picking the current one does nothing.
@@ -384,8 +391,10 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
     if rpc.get("external").and_then(Value::as_bool) == Some(true) {
         let env_host = model::s(&rpc, &["env_host"]).unwrap_or("?");
         let how = origin_note(origin, model::s(&rpc, &["reset_to"]).unwrap_or("default"), env_host);
+        // The RPC Handler (a local Ethereum light client) exists for Ethereum only.
+        let local = if app.auth.chain().family == "ethereum" { " To keep reads on this computer, run an RPC Handler on 127.0.0.1:8000 and choose its preset." } else { "" };
         col = col.push(warn_line(p, format!(
-            "A remote RPC: its operator sees your addresses, balances and IP. To keep reads on this computer, run an RPC Handler on 127.0.0.1:8000 and choose its preset. {how}"
+            "A remote RPC: its operator sees your addresses, balances and IP.{local} {how}"
         ).trim_end().to_owned()));
         col = col.push(note(p, "API keys in URLs stay on this computer; only the host is shown."));
     }
@@ -454,9 +463,10 @@ fn network<'a>(app: &'a App, list: &'a Value) -> El<'a> {
 
 // ---------------------------------------------------------------- wallet list
 
-fn chain_name(list: &Value, id: Option<u64>) -> String {
-    let Some(id) = id else { return "—".into() };
-    model::arr(list, &["chains"]).iter().find(|c| c.get("id").and_then(Value::as_u64) == Some(id)).and_then(|c| model::s(c, &["label"])).map(str::to_owned).unwrap_or_else(|| id.to_string())
+/// A wallet's network by its chain id (a number on Ethereum, a string on Starknet), as admin.list "chains" names it.
+fn chain_name(list: &Value, id: Option<&Value>) -> String {
+    let Some(id) = id.filter(|i| !i.is_null()) else { return "—".into() };
+    model::arr(list, &["chains"]).iter().find(|c| c.get("id") == Some(id)).and_then(|c| model::s(c, &["label"])).map(str::to_owned).unwrap_or_else(|| model::show(id))
 }
 
 fn wallets<'a>(app: &'a App, list: &'a Value) -> El<'a> {
@@ -469,7 +479,7 @@ fn wallets<'a>(app: &'a App, list: &'a Value) -> El<'a> {
         let active = w.get("active").and_then(Value::as_bool) == Some(true);
         let frozen = w.get("frozen_offchain").and_then(Value::as_bool) == Some(true);
         let contract = model::s(w, &["wallet"]).map(short).unwrap_or_else(|| "no contract".into());
-        let sub = format!("{contract} · {}", chain_name(list, w.get("chain_id").and_then(Value::as_u64)));
+        let sub = format!("{contract} · {}", chain_name(list, w.get("chain_id")));
         let mut r = row![
             column![
                 text(model::safe(model::s(w, &["label"]).unwrap_or(&id))).size(SIZE_M).font(UI_SEMIBOLD).color(p.text),
@@ -569,7 +579,7 @@ fn detail<'a>(app: &'a App, list: &'a Value, st: &'a Value) -> El<'a> {
     let prof = st.get("profile").cloned().unwrap_or(Value::Null);
     let active = prof.get("active").and_then(Value::as_bool) == Some(true);
     let label = model::safe(model::s(&prof, &["label"]).unwrap_or("?"));
-    let chain_id = prof.get("chain_id").and_then(Value::as_u64);
+    let chain_id = prof.get("chain_id");
 
     let mut head = row![
         text(label).size(SIZE_L).font(theme::SANS_SEMIBOLD).color(p.text),
@@ -604,7 +614,8 @@ fn detail<'a>(app: &'a App, list: &'a Value, st: &'a Value) -> El<'a> {
     {
         col = col.push(warn_line(
             p,
-            format!("The RPC ({}) is on chain {}, but this wallet is set up for {}. Point POLICY_WALLET_RPC_URL at the right network.", model::s(st, &["rpc_host"]).unwrap_or("?"), c.get("chain_id").map(model::show).unwrap_or_default(), chain_name(list, chain_id)),
+            format!("The RPC ({}) is on chain {}, but this wallet is set up for {}. {}", model::s(st, &["rpc_host"]).unwrap_or("?"), c.get("chain_id").map(model::show).unwrap_or_default(), chain_name(list, chain_id),
+                if app.auth.chain().family == "ethereum" { "Point POLICY_WALLET_RPC_URL at the right network." } else { "Choose an RPC on that network in Network." }),
         ));
     }
     if model::s(st, &["profile", "wallet"]).is_none() || app.admin.setup_open {
@@ -622,17 +633,22 @@ fn detail<'a>(app: &'a App, list: &'a Value, st: &'a Value) -> El<'a> {
         left = left.push(contract(app, list, st, chain));
     }
     left = left.push(freeze(app, st, chain)).push(recipients(app, st));
+    if app.admin.has("fee_caps") || app.admin.has("timelock") {
+        left = left.push(account_rules(app, st, chain));
+    }
     let right = column![session(app, st, chain), funds(app, st, chain)].spacing(GRID_GAP).width(Length::FillPortion(1));
     col = col.push(row![left, right].spacing(GRID_GAP));
     if let Some(d) = app.admin.details_shown() {
         col = col.push(onchain(app, d));
     }
-    col.push(private(app, st, chain))
-        .push(session_book(app, st))
-        .push(tokens(app, st, chain))
-        .push(lending(app, st))
-        .push(nft_collection(app, st))
-        .into()
+    if app.admin.has("private") {
+        col = col.push(private(app, st, chain));
+    }
+    col = col.push(session_book(app, st)).push(tokens(app, st, chain)).push(lending(app, st));
+    if app.admin.has("nft") {
+        col = col.push(nft_collection(app, st));
+    }
+    col.into()
 }
 
 /// Per-transaction and daily boxes for one Aave token, in the setup form (`setup`) or the Lending section.
@@ -832,6 +848,8 @@ fn nft_collection<'a>(app: &'a App, st: &'a Value) -> El<'a> {
 
 fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
+    let net = app.auth.chain();
+    let unit = net.native.clone();
     let wallet = model::s(st, &["profile", "wallet"]);
     let can_deploy = list.get("can_deploy").and_then(Value::as_bool) == Some(true);
     let mut col = column![].spacing(8);
@@ -853,7 +871,7 @@ fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a 
             let mono = |v: String| text(v).size(SIZE_S).font(MONO).color(p.text);
             col = col
                 .push(kv(p, "owner", mono(owner)))
-                .push(kv(p, "balance", mono(eth(chain.and_then(|c| model::s(c, &["balance_eth"]))))))
+                .push(kv(p, "balance", mono(eth(chain.and_then(|c| model::s(c, &["balance_eth"])), &unit))))
                 .push(kv(p, "state", mono(state.to_owned())))
                 .push(row![space::horizontal(), if loading { text("reading…").size(SIZE_S).color(p.faint).into() } else { toggle }]);
         }
@@ -865,7 +883,7 @@ fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a 
     }
     col = col.push(
         row![
-            input(app, "existing PolicyWallet 0x…", Input::Existing, Length::Fill).font(MONO),
+            input(app, &format!("existing {} 0x…", net.contract), Input::Existing, Length::Fill).font(MONO),
             action("use", local_msg(app, Msg::UseWallet, !app.admin.v(Input::Existing).trim().is_empty()), theme::secondary(p)),
         ]
         .spacing(8)
@@ -882,19 +900,22 @@ fn contract<'a>(app: &'a App, list: &'a Value, st: &'a Value, chain: Option<&'a 
     section(p, "Contract", Some(tag), col)
 }
 
-/// Deploy + session key and limits + recipients + funds + gas: one constructor call, one MetaMask confirmation.
+/// Deploy + session key and limits + recipients + funds (+ gas on Ethereum, fee caps on Starknet): one transaction,
+/// one confirmation in the owner's wallet app.
 fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
     let p = app.ink();
-    let mut col = column![overline(p, "set up in one MetaMask transaction")].spacing(10);
-    // One card, one asset at a time: ETH first, then each token of this chain's list. Every asset keeps what was
-    // typed for it; a ✓ in the list marks the ones that will get limits. Token limits go into the same deploy.
-    let mut assets: Vec<String> = vec!["ETH".to_owned()];
+    let net = app.auth.chain();
+    let unit = net.native.clone();
+    let mut col = column![overline(p, &format!("set up in one {} transaction", net.owner_wallet))].spacing(10);
+    // One card, one asset at a time: the native asset first, then each token of this chain's list. Every asset keeps
+    // what was typed for it; a ✓ in the list marks the ones that will get limits. Token limits go into the same deploy.
+    let mut assets: Vec<String> = vec![unit.clone()];
     if let Some(st) = app.admin.current() {
         assets.extend(model::arr(st, &["setup_tokens"]).iter().filter_map(|t| model::s(t, &["symbol"])).map(str::to_owned));
     }
-    let shown = if assets.contains(&app.admin.setup_asset) { app.admin.setup_asset.clone() } else { "ETH".to_owned() };
-    let limits: El = if shown == "ETH" {
-        row![boxed(p, "per payment", input(app, "0.01", Input::PerTx, 110)), boxed(p, "per day", input(app, "0.05", Input::Daily, 110)), text("ETH").size(SIZE_S).color(p.muted)]
+    let shown = if assets.contains(&app.admin.setup_asset) { app.admin.setup_asset.clone() } else { unit.clone() };
+    let limits: El = if shown == unit {
+        row![boxed(p, "per payment", input(app, "0.01", Input::PerTx, 110)), boxed(p, "per day", input(app, "0.05", Input::Daily, 110)), text(unit.clone()).size(SIZE_S).color(p.muted)]
             .spacing(8)
             .align_y(Alignment::End)
             .into()
@@ -912,7 +933,7 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
         .into()
     };
     // The dropdown says which tokens still need values, which are off (0 and 0) and which are on.
-    let marked: Vec<String> = assets.iter().map(|a| if a == "ETH" { a.clone() } else { token_label(&app.admin.setup_tokens, a) }).collect();
+    let marked: Vec<String> = assets.iter().map(|a| if *a == unit { a.clone() } else { token_label(&app.admin.setup_tokens, a) }).collect();
     let missing = crate::admin::unset(&app.admin.setup_tokens, &crate::admin::setup_token_symbols(app));
     let current = marked[assets.iter().position(|a| *a == shown).unwrap_or(0)].clone();
     let by_label = assets.clone();
@@ -988,18 +1009,24 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
         .spacing(8)
         .align_y(Alignment::Center),
     ));
-    col = col.push(field(
-        p,
-        "send",
-        row![
-            input(app, "ETH", Input::Fund, 90),
-            text("ETH to the wallet ·").size(SIZE_S).color(p.muted),
-            input(app, "ETH", Input::Gas, 90),
-            text("ETH to the session key for gas").size(SIZE_S).color(p.muted),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ));
+    let mut send = row![input(app, &unit, Input::Fund, 90), text(format!("{unit} to the wallet")).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center);
+    if app.admin.has("session_gas") {
+        send = send.push(text("·").size(SIZE_S).color(p.muted)).push(input(app, &unit, Input::Gas, 90)).push(text(format!("{unit} to the session key for gas")).size(SIZE_S).color(p.muted));
+    }
+    col = col.push(field(p, "send", send));
+    if app.admin.has("fee_caps") {
+        col = col.push(field(
+            p,
+            "network fees",
+            row![
+                boxed(p, "per transaction", input(app, "1", Input::FeePerTx, 90)),
+                boxed(p, "per day", input(app, "10", Input::FeeDaily, 90)),
+                text(format!("{unit}, paid by the account itself")).size(SIZE_S).color(p.muted),
+            ]
+            .spacing(8)
+            .align_y(Alignment::End),
+        ));
+    }
     if app.admin.selected_has_phone() {
         col = col.push(field(
             p,
@@ -1036,13 +1063,14 @@ fn setup<'a>(app: &'a App, can_deploy: bool, replacing: bool) -> El<'a> {
     col = col.push(buttons);
     col = col.push(note(
         p,
-        "One transaction deploys, sets the limits, allows the ticked contacts (public on-chain) and funds the wallet. MetaMask shows the total.",
+        &format!("One transaction deploys, sets the limits, allows the ticked contacts (public on-chain) and funds the wallet. {} shows it before you confirm.", net.owner_wallet),
     ));
     container(col).padding(Padding::from([12, 14])).width(Length::Fill).style(move |_| theme::card(p)).into()
 }
 
 fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
+    let unit = app.auth.chain().native;
     let key = model::s(st, &["profile", "session_address"]).unwrap_or("");
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
     let on_chain = chain.filter(|c| c.get("session_key").is_some());
@@ -1054,7 +1082,7 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         match on_chain {
             Some(_) if unset => "not set".into(),
             Some(c) if k == "session_expires_at" => model::s(c, &[k]).unwrap_or("?").to_owned(),
-            Some(c) => eth(model::s(c, &[k])),
+            Some(c) => eth(model::s(c, &[k]), &unit),
             None => "—".into(),
         }
     };
@@ -1076,15 +1104,16 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         col = col.push(warn_line(p, "Session key mismatch: set the session again.".into()));
     }
 
-    // What the key may spend: ETH, then every token of this chain's list, each with what the contract holds now.
+    // What the key may spend: the native asset, then every token of this chain's list, each with what the contract
+    // holds now.
     let info = chain.and_then(|c| c.get("tokens")).filter(|t| t.is_object());
     let token_support = info.and_then(|t| t.get("token_support")).and_then(Value::as_bool);
     let rows = info.map(|t| model::arr(t, &["tokens"]).to_vec()).unwrap_or_default();
     col = col.push(
         column![
             row![space().width(KEY_W), cell("Signer".into(), p.faint), cell("Contract".into(), p.faint)].spacing(8),
-            table_row("per payment", eth(model::s(st, &["policy", "per_tx"])), from_chain("per_tx_eth")),
-            table_row("per day", eth(model::s(st, &["policy", "daily"])), from_chain("daily_eth")),
+            table_row("per payment", eth(model::s(st, &["policy", "per_tx"]), &unit), from_chain("per_tx_eth")),
+            table_row("per day", eth(model::s(st, &["policy", "daily"]), &unit), from_chain("daily_eth")),
             table_row("left today", "".into(), from_chain("remaining_today_eth")),
             table_row("valid until", model::s(st, &["policy", "session_expires_at"]).unwrap_or("—").to_owned(), from_chain("session_expires_at")),
         ]
@@ -1117,13 +1146,13 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
 
     // One editor; the dropdown picks which asset's boxes are shown. Everything typed (ETH, every token, swaps) is
     // sent together by one button, as one owner transaction.
-    let mut assets = vec!["ETH".to_owned()];
+    let mut assets = vec![unit.clone()];
     if token_support == Some(true) {
         assets.extend(rows.iter().filter_map(|t| model::s(t, &["symbol"])).map(str::to_owned));
     }
     let drafts = &app.admin.limits_tokens;
-    let shown = if assets.contains(&app.admin.limits_asset) { app.admin.limits_asset.clone() } else { "ETH".to_owned() };
-    let marked: Vec<String> = assets.iter().map(|a| if a == "ETH" { a.clone() } else { token_label(drafts, a) }).collect();
+    let shown = if assets.contains(&app.admin.limits_asset) { app.admin.limits_asset.clone() } else { unit.clone() };
+    let marked: Vec<String> = assets.iter().map(|a| if *a == unit { a.clone() } else { token_label(drafts, a) }).collect();
     let current = marked[assets.iter().position(|a| *a == shown).unwrap_or(0)].clone();
     let picker = pick_list(marked, Some(current), |l: String| m(Msg::LimitsAsset(l.split(" · ").next().unwrap_or("").to_owned())))
         .text_size(SIZE_S)
@@ -1131,10 +1160,10 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         .width(150)
         .style(theme::picker(p))
         .menu_style(theme::picker_menu(p));
-    let fields: El = if shown == "ETH" {
+    let fields: El = if shown == unit {
         row![
-            boxed(p, "per payment (ETH)", input(app, "0.01", Input::PerTx, 110)),
-            boxed(p, "per day (ETH)", input(app, "0.05", Input::Daily, 110)),
+            boxed(p, &format!("per payment ({unit})"), input(app, "0.01", Input::PerTx, 110)),
+            boxed(p, &format!("per day ({unit})"), input(app, "0.05", Input::Daily, 110)),
             boxed(
                 p,
                 "session lasts",
@@ -1203,6 +1232,97 @@ fn session<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> 
         "One transaction sends only what changed. A token at 0 and 0 cannot be spent. Raises are queued when an owner delay is set.",
     ));
     section(p, "Session key and limits", Some(tag), col)
+}
+
+/// An IcebergAccount's own rules (admin.list features "fee_caps", "timelock"): the network fees the account may pay
+/// for the session key, the owner delay, and the changes this app queued behind it, run once due or cancelled.
+fn account_rules<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
+    let p = app.ink();
+    let unit = app.auth.chain().native;
+    let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
+    let mono = |v: String| text(v).size(SIZE_S).font(MONO).color(p.text);
+    let mut col = column![].spacing(10);
+    if app.admin.has("fee_caps") {
+        let fee = |k: &str| eth(chain.and_then(|c| model::s(c, &[k])), &unit);
+        col = col
+            .push(overline(p, "network fees (paid by the account)"))
+            .push(kv(p, "caps", mono(format!("{} per transaction · {} per day", fee("fee_per_tx"), fee("fee_daily")))))
+            .push(kv(p, "spent today", mono(fee("fee_spent_today"))))
+            .push(
+                row![
+                    boxed(p, &format!("per transaction ({unit})"), input(app, "1", Input::FeePerTx, 100)),
+                    boxed(p, &format!("per day ({unit})"), input(app, "10", Input::FeeDaily, 100)),
+                    space::horizontal(),
+                    action("set fee caps", owner_msg(app, Owner::FeeCaps, has_wallet), theme::secondary(p)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::End),
+            );
+    }
+    let queued = model::arr(st, &["queued"]);
+    if app.admin.has("timelock") {
+        let delay = chain.and_then(|c| c.get("delay")).and_then(Value::as_u64);
+        let said = match delay {
+            Some(0) => "none: owner changes run at once".to_owned(),
+            Some(s) => format!("{} before a change that adds power can run", period(s)),
+            None => "—".to_owned(),
+        };
+        col = col.push(space().height(2)).push(overline(p, "owner delay")).push(kv(p, "delay", mono(said))).push(
+            row![
+                input(app, "0", Input::Delay, 64),
+                pick_list(&DurationUnit::ALL[..], Some(app.admin.delay_unit), |u| m(Msg::DelayUnit(u)))
+                    .text_size(SIZE_S)
+                    .padding(theme::INPUT_PAD)
+                    .width(96)
+                    .style(theme::picker(p))
+                    .menu_style(theme::picker_menu(p)),
+                space::horizontal(),
+                action("change delay", owner_msg(app, Owner::Delay, has_wallet), theme::secondary(p)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+        if !queued.is_empty() {
+            col = col.push(space().height(2)).push(overline(p, "queued changes"));
+        }
+        for q in queued {
+            let Some(id) = u(q, "id") else { continue };
+            let state = model::s(q, &["state"]);
+            let tag = match state {
+                Some("due") => chip(p, "due", p.ok),
+                Some("waiting") => chip(p, "waiting", p.warn),
+                Some("ran") => chip(p, "already ran", p.muted),
+                Some("cancelled") => chip(p, "cancelled", p.faint),
+                Some("unknown") => chip(p, "not on the account", p.danger),
+                _ => chip(p, "state not read", p.faint),
+            };
+            let when = model::s(q, &["eta_at"]).map(|t| format!("can run after {t}")).unwrap_or_default();
+            col = col.push(
+                row![
+                    text(format!("#{id}")).size(SIZE_S).font(MONO).color(p.muted).width(40),
+                    column![
+                        text(model::safe(model::s(q, &["title"]).unwrap_or("queued change"))).size(SIZE_S).color(p.text),
+                        text(when).size(SIZE_XS).color(p.faint),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    tag,
+                    small(p, "run", owner_msg(app, Owner::RunQueued(id), state == Some("due"))),
+                    small(p, "cancel", owner_msg(app, Owner::CancelQueued(id), matches!(state, Some("due" | "waiting")))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        // queued_count counts every change ever queued (ran and cancelled ones too): the on-chain details list them all.
+    }
+    col = col.push(note(
+        p,
+        "Raising a fee cap or shortening the delay waits out the current delay; lowering a cap or lengthening the delay runs at once.",
+    ));
+    let waiting = queued.iter().filter(|q| matches!(model::s(q, &["state"]), Some("due" | "waiting"))).count();
+    let tag: El = if waiting > 0 { pill(&format!("{waiting} queued"), p.warn) } else { text("owner only").size(SIZE_S).color(p.faint).into() };
+    section(p, "Account rules", Some(tag), col)
 }
 
 fn asset_row<'a>(p: Pal, name: &str, body: El<'a>) -> El<'a> {
@@ -1339,13 +1459,14 @@ fn session_book<'a>(app: &'a App, st: &'a Value) -> El<'a> {
 
 fn private<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
+    let unit = app.auth.chain().native;
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
     let vault = chain.and_then(|c| model::s(c, &["vault"]));
     let mut col = column![].spacing(10);
     let current: El = match vault {
         Some(v) => {
             let note = chain.and_then(|c| model::s(c, &["vault_note_eth"])).map(|n| format!("· {n} ETH per note ")).unwrap_or_default();
-            row![address(p, v, SIZE_S), text(format!("{note}· {} per day", eth(chain.and_then(|c| model::s(c, &["vault_daily_eth"]))))).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center).into()
+            row![address(p, v, SIZE_S), text(format!("{note}· {} per day", eth(chain.and_then(|c| model::s(c, &["vault_daily_eth"])), &unit))).size(SIZE_S).color(p.muted)].spacing(8).align_y(Alignment::Center).into()
         }
         None => text(if chain.is_some() { "off" } else { "—" }).size(SIZE_S).color(p.muted).into(),
     };
@@ -1480,20 +1601,26 @@ fn freeze<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
 
 fn funds<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
+    let net = app.auth.chain();
+    let unit = net.native.clone();
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
     let head = |label: &str, v: Option<&str>| -> El<'a> {
-        row![text(label.to_owned()).size(SIZE_S).color(p.faint), space::horizontal(), text(eth(v)).size(SIZE_S).font(MONO).color(p.text)].align_y(Alignment::Center).into()
+        row![text(label.to_owned()).size(SIZE_S).color(p.faint), space::horizontal(), text(eth(v, &unit)).size(SIZE_S).font(MONO).color(p.text)].align_y(Alignment::Center).into()
     };
-    let col = column![
+    let mut col = column![
         head("Wallet", chain.and_then(|c| model::s(c, &["balance_eth"]))),
-        row![input(app, "ETH", Input::Fund, Length::Fill), action("fund wallet", owner_msg(app, Owner::Fund, has_wallet), theme::secondary(p))].spacing(8).align_y(Alignment::Center),
-        space().height(2),
-        head("Session key gas", chain.and_then(|c| model::s(c, &["session_gas_eth"]))),
-        row![input(app, "ETH", Input::Gas, Length::Fill), action("send gas", owner_msg(app, Owner::Gas, true), theme::secondary(p))].spacing(8).align_y(Alignment::Center),
-        note(p, "Sent from your MetaMask account."),
+        row![input(app, &unit, Input::Fund, Length::Fill), action("fund wallet", owner_msg(app, Owner::Fund, has_wallet), theme::secondary(p))].spacing(8).align_y(Alignment::Center),
     ]
     .spacing(8);
-    section(p, "Funds", Some(text("from MetaMask").size(SIZE_S).color(p.faint).into()), col)
+    // Ethereum: the session key pays its own gas. An IcebergAccount pays its fees itself, within its fee caps.
+    if app.admin.has("session_gas") {
+        col = col
+            .push(space().height(2))
+            .push(head("Session key gas", chain.and_then(|c| model::s(c, &["session_gas_eth"]))))
+            .push(row![input(app, &unit, Input::Gas, Length::Fill), action("send gas", owner_msg(app, Owner::Gas, true), theme::secondary(p))].spacing(8).align_y(Alignment::Center));
+    }
+    col = col.push(note(p, &format!("Sent from your {} account.", net.owner_wallet)));
+    section(p, "Funds", Some(text(format!("from {}", net.owner_wallet)).size(SIZE_S).color(p.faint).into()), col)
 }
 
 // ---------------------------------------------------------------- tokens & swaps
@@ -1503,14 +1630,22 @@ fn funds<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
 fn tokens<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
     let p = app.ink();
     let has_wallet = model::s(st, &["profile", "wallet"]).is_some();
+    let net = app.auth.chain();
+    let unit = net.native.clone();
+    let yours = format!("to 0x… (empty: your {} account)", net.owner_wallet);
     let info = chain.and_then(|c| c.get("tokens")).filter(|t| t.is_object());
-    let withdraw = row![
-        input(app, "ETH", Input::WithdrawAmount, 100),
-        input(app, "to 0x… (empty: your MetaMask account)", Input::WithdrawTo, Length::Fill).font(MONO),
-        action("withdraw ETH", owner_msg(app, Owner::Withdraw, has_wallet), theme::secondary(p)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
+    let withdraw: El = if app.admin.has("withdraw") {
+        row![
+            input(app, &unit, Input::WithdrawAmount, 100),
+            input(app, &yours, Input::WithdrawTo, Length::Fill).font(MONO),
+            action(&format!("withdraw {unit}"), owner_msg(app, Owner::Withdraw, has_wallet), theme::secondary(p)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        space().height(0).into()
+    };
     let Some(info) = info else {
         let why = if chain.is_none() { "on-chain state unavailable" } else { "this app has no token list for this chain" };
         let col = column![text(why).size(SIZE_S).color(p.muted), withdraw].spacing(10);
@@ -1520,7 +1655,7 @@ fn tokens<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
         Some(false) => {
             let col = column![
                 warn_line(p, "This contract predates tokens and swaps.".into()),
-                note(p, "Deploy a new contract and move the ETH to use tokens."),
+                note(p, &format!("Deploy a new contract and move the {unit} to use tokens.")),
                 withdraw,
             ]
             .spacing(10);
@@ -1550,23 +1685,24 @@ fn tokens<'a>(app: &'a App, st: &'a Value, chain: Option<&'a Value>) -> El<'a> {
         picker = picker.push(sized(text(model::safe(&sym)).size(SIZE_S), theme::BTN_H_S, theme::BTN_PX_S).on_press_maybe(local_msg(app, Msg::Token(sym), !on)).style(theme::tab(p, on)));
     }
     let free = !current.is_empty();
-    col = col.push(space().height(4)).push(field(p, "token", picker));
-    col = col.push(field(
-        p,
-        "send",
-        row![
-            input(app, "amount", Input::TokenAmount, 100),
-            input(app, "to 0x… (empty: your MetaMask account)", Input::TokenTo, Length::Fill).font(MONO),
-            action(&format!("send {}", model::safe(&current)), owner_msg(app, Owner::SendToken, has_wallet && free), theme::secondary(p)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    ));
-    col = col.push(space().height(4)).push(field(p, "withdraw", withdraw));
-    col = col.push(note(
-        p,
-        "Owner transfers via MetaMask: session limits don't apply.",
-    ));
+    if app.admin.has("send_token") {
+        col = col.push(space().height(4)).push(field(p, "token", picker));
+        col = col.push(field(
+            p,
+            "send",
+            row![
+                input(app, "amount", Input::TokenAmount, 100),
+                input(app, &yours, Input::TokenTo, Length::Fill).font(MONO),
+                action(&format!("send {}", model::safe(&current)), owner_msg(app, Owner::SendToken, has_wallet && free), theme::secondary(p)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ));
+    }
+    if app.admin.has("withdraw") {
+        col = col.push(space().height(4)).push(field(p, "withdraw", withdraw));
+    }
+    col = col.push(note(p, &format!("Owner transfers via {}: session limits don't apply.", net.owner_wallet)));
     section(p, "Balances & withdraw", None, col)
 }
 
@@ -1604,6 +1740,7 @@ fn u(v: &Value, k: &str) -> Option<u64> {
 /// The contract's exact state at one block, as the engine read it. Read only: every change is an owner action.
 fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
     let p = app.ink();
+    let unit = app.auth.chain().native;
     let loading = d.loading(app.generation);
     let mut col = column![].spacing(10);
     if let Some(e) = &d.error {
@@ -1640,9 +1777,20 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
         None => chip(p, "no local build to compare", p.faint),
     };
     col = col.push(field(p, "address", mono_copy(p, model::s(v, &["wallet"]).unwrap_or("?"))));
-    col = col.push(field(p, "code", row![line(p, format!("{} bytes", u(&code, "size").unwrap_or(0))), build].spacing(10).align_y(Alignment::Center)));
-    col = col.push(field(p, "code hash", mono_copy(p, model::s(&code, &["hash"]).unwrap_or("?"))));
-    col = col.push(field(p, "balance", line(p, eth(model::s(v, &["balance_eth"])))));
+    // Ethereum: the bytecode at the address (its size and keccak). Starknet: the account's class hash.
+    let class = model::s(&code, &["kind"]) == Some("class");
+    let what = match u(&code, "size") {
+        Some(n) => format!("{n} bytes"),
+        None if class => "Cairo class".to_owned(),
+        None => "—".to_owned(),
+    };
+    col = col.push(field(p, "code", row![line(p, what), build].spacing(10).align_y(Alignment::Center)));
+    col = col.push(field(p, if class { "class hash" } else { "code hash" }, mono_copy(p, model::s(&code, &["hash"]).unwrap_or("?"))));
+    col = col.push(field(p, "balance", line(p, eth(model::s(v, &["balance_eth"]), &unit))));
+    for b in model::arr(v, &["balances"]).iter().filter(|b| model::s(b, &["symbol"]) != Some(unit.as_str())) {
+        let sym = model::safe(model::s(b, &["symbol"]).unwrap_or("?"));
+        col = col.push(field(p, "", line(p, format!("{} {sym}", model::s(b, &["amount"]).unwrap_or("?")))));
+    }
 
     // control
     let owner = model::s(v, &["owner"]).unwrap_or("?");
@@ -1676,30 +1824,84 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
                 "valid until",
                 row![line(p, model::s(s, &["expires_at"]).unwrap_or("?").to_owned()), if expired { chip(p, "expired", p.warn) } else { chip(p, "valid", p.ok) }].spacing(10).align_y(Alignment::Center),
             ));
-            col = col.push(field(p, "limits", line(p, format!("{} per payment · {} per day", eth(model::s(s, &["per_tx_eth"])), eth(model::s(s, &["daily_eth"]))))));
-            col = col.push(field(p, "today (UTC)", line(p, format!("{} spent · {} left", eth(model::s(s, &["spent_today_eth"])), eth(model::s(s, &["remaining_today_eth"]))))));
+            col = col.push(field(p, "limits", line(p, format!("{} per payment · {} per day", eth(model::s(s, &["per_tx_eth"]), &unit), eth(model::s(s, &["daily_eth"]), &unit)))));
+            col = col.push(field(p, "today (UTC)", line(p, format!("{} spent · {} left", eth(model::s(s, &["spent_today_eth"]), &unit), eth(model::s(s, &["remaining_today_eth"]), &unit)))));
         }
     }
 
-    // private vault
-    col = col.push(space().height(4)).push(overline(p, "private vault"));
-    match v.get("vault").filter(|x| x.is_object()) {
-        None => col = col.push(line(p, "off".into())),
-        Some(x) => {
-            col = col.push(field(p, "vault", mono_copy(p, model::s(x, &["address"]).unwrap_or("?"))));
-            col = col.push(field(
-                p,
-                "per day",
-                line(p, format!("{} · {} spent today · {} left", eth(model::s(x, &["daily_eth"])), eth(model::s(x, &["spent_today_eth"])), eth(model::s(x, &["remaining_today_eth"])))),
-            ));
+    // IcebergAccount: each token's limits, the network fees it may pay, the owner delay and the queued changes.
+    let tokens = model::arr(v, &["tokens"]);
+    if !tokens.is_empty() {
+        col = col.push(space().height(4)).push(overline(p, "token limits"));
+        for t in tokens {
+            let sym = model::safe(model::s(t, &["symbol"]).unwrap_or("?"));
+            let per = model::s(t, &["per_tx"]).unwrap_or("?");
+            let shown = if per == "0" {
+                "not allowed".to_owned()
+            } else {
+                format!("{per} per payment · {} per day · {} spent today", model::s(t, &["daily"]).unwrap_or("?"), model::s(t, &["spent_today"]).unwrap_or("?"))
+            };
+            col = col.push(field(p, &sym, line(p, shown)));
+        }
+    }
+    if let Some(f) = v.get("fees").filter(|f| f.is_object()) {
+        col = col.push(space().height(4)).push(overline(p, "network fees (paid by the account)"));
+        col = col.push(field(p, "caps", line(p, format!("{} per transaction · {} per day", eth(model::s(f, &["per_tx"]), &unit), eth(model::s(f, &["daily"]), &unit)))));
+        col = col.push(field(p, "today (UTC)", line(p, format!("{} spent", eth(model::s(f, &["spent_today"]), &unit)))));
+    }
+    if let Some(delay) = u(v, "delay") {
+        col = col.push(space().height(4)).push(overline(p, "owner delay"));
+        col = col.push(field(p, "delay", line(p, if delay == 0 { "none: owner changes run at once".to_owned() } else { format!("{} before a change that adds power can run", period(delay)) })));
+        let queued = model::arr(v, &["queued"]);
+        for q in queued {
+            let state = if q.get("executed").and_then(Value::as_bool) == Some(true) {
+                chip(p, "ran", p.muted)
+            } else if q.get("cancelled").and_then(Value::as_bool) == Some(true) {
+                chip(p, "cancelled", p.faint)
+            } else {
+                chip(p, "waiting or due", p.warn)
+            };
+            let title = model::s(q, &["title"]).map(model::safe).unwrap_or_else(|| "queued outside this app".into());
+            col = col.push(
+                row![
+                    text(format!("#{}", u(q, "id").unwrap_or(0))).size(SIZE_S).font(MONO).color(p.muted).width(48),
+                    line(p, format!("{title} · after {}", model::s(q, &["eta_at"]).unwrap_or("?"))),
+                    space::horizontal(),
+                    state,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            );
+        }
+        let count = u(v, "queued_count").unwrap_or(0);
+        if (queued.len() as u64) < count {
+            col = col.push(note(p, &format!("showing the newest {} of {count} queued changes", queued.len())));
         }
     }
 
-    // subscriptions (mandates)
+    // private vault (PolicyWallet)
+    if let Some(vault) = v.get("vault") {
+        col = col.push(space().height(4)).push(overline(p, "private vault"));
+        match vault.as_object().map(|_| vault) {
+            None => col = col.push(line(p, "off".into())),
+            Some(x) => {
+                col = col.push(field(p, "vault", mono_copy(p, model::s(x, &["address"]).unwrap_or("?"))));
+                col = col.push(field(
+                    p,
+                    "per day",
+                    line(p, format!("{} · {} spent today · {} left", eth(model::s(x, &["daily_eth"]), &unit), eth(model::s(x, &["spent_today_eth"]), &unit), eth(model::s(x, &["remaining_today_eth"]), &unit))),
+                ));
+            }
+        }
+    }
+
+    // subscriptions (mandates, PolicyWallet)
     let ms = v.get("mandates").cloned().unwrap_or(Value::Null);
     let count = u(&ms, "count").unwrap_or(0);
-    col = col.push(space().height(4)).push(overline(p, "subscriptions"));
-    col = col.push(line(p, format!("{count} created · {} active", u(&ms, "active").unwrap_or(0))));
+    if v.get("mandates").is_some() {
+        col = col.push(space().height(4)).push(overline(p, "subscriptions"));
+        col = col.push(line(p, format!("{count} created · {} active", u(&ms, "active").unwrap_or(0))));
+    }
     let items = model::arr(&ms, &["items"]);
     for it in items.iter().rev().take(MANDATES_SHOWN) {
         let state = if it.get("cancelled").and_then(Value::as_bool) == Some(true) {
@@ -1713,7 +1915,7 @@ fn onchain<'a>(app: &'a App, d: &'a crate::admin::Details) -> El<'a> {
         };
         let terms = format!(
             "{} every {} · {}/{} paid · next {}",
-            eth(model::s(it, &["amount_eth"])),
+            eth(model::s(it, &["amount_eth"]), &unit),
             period(u(it, "period_s").unwrap_or(0)),
             u(it, "paid").unwrap_or(0),
             u(it, "total").unwrap_or(0),

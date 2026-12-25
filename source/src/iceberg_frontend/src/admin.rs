@@ -58,6 +58,11 @@ pub enum Input {
     SbAddress,
     /// Daily mint cap typed for the NFT collection (a whole number; 0 turns minting off).
     NftCap,
+    /// IcebergAccount (admin.list features "fee_caps", "timelock"): the network fee caps, in the native asset, and the
+    /// owner delay, a whole number of `Admin::delay_unit`.
+    FeePerTx,
+    FeeDaily,
+    Delay,
     /// Lending: the health-factor floor (setup form and the Lending section) and the test-token faucet amount.
     LendFloor,
     FaucetAmount,
@@ -69,11 +74,16 @@ impl Input {
     }
 }
 
+/// A network a new wallet can be created on (admin.list "chains"). Its id is the engine's, as JSON: a number on
+/// Ethereum (11155111), a string on Starknet ("SN_SEPOLIA").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainOpt {
-    pub id: u64,
+    pub id: Value,
     pub label: String,
 }
+
+/// What the admin page offers when the engine does not say (admin.list "features"): an Ethereum PolicyWallet's.
+pub const ETHEREUM_FEATURES: &[&str] = &["session_gas", "private", "withdraw", "send_token", "nft"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DurationUnit {
@@ -91,6 +101,15 @@ impl DurationUnit {
             DurationUnit::Hours => "hours",
             DurationUnit::Days => "days",
         }
+    }
+}
+
+/// Seconds in one `u`.
+pub fn unit_seconds(u: DurationUnit) -> u64 {
+    match u {
+        DurationUnit::Minutes => 60,
+        DurationUnit::Hours => 3_600,
+        DurationUnit::Days => 86_400,
     }
 }
 
@@ -128,6 +147,11 @@ pub enum Owner {
     SendToken,
     /// Owner execute(): ETH out of the wallet, e.g. to migrate to a new contract.
     Withdraw,
+    /// IcebergAccount: the network fee caps, the owner delay, and running or cancelling a queued change (its id).
+    FeeCaps,
+    Delay,
+    RunQueued(u64),
+    CancelQueued(u64),
     /// Deploy the IcebergNFT collection the session key mints into (always to the owner's account).
     NftDeploy,
     /// Point the recorded collection's minter at the current session key (after the key changed).
@@ -149,6 +173,8 @@ pub enum Msg {
     Input(Input, String),
     Chain(ChainOpt),
     DurationUnit(DurationUnit),
+    /// The unit the owner delay is typed in.
+    DelayUnit(DurationUnit),
     ToggleCreate,
     Create,
     Activate,
@@ -208,6 +234,7 @@ impl std::fmt::Debug for Msg {
             Msg::Select(id) => write!(f, "Select({id})"),
             Msg::Chain(c) => write!(f, "Chain({})", c.id),
             Msg::DurationUnit(u) => write!(f, "DurationUnit({})", u.as_str()),
+            Msg::DelayUnit(u) => write!(f, "DelayUnit({})", u.as_str()),
             Msg::Owner(o) => write!(f, "Owner({o:?})"),
             Msg::SetupOpen(b) => write!(f, "SetupOpen({b})"),
             Msg::SetupRecipient(a) => write!(f, "SetupRecipient({a})"),
@@ -287,6 +314,7 @@ pub struct Admin {
     pub confirm_delete: bool,
     pub chain: Option<ChainOpt>,
     pub duration_unit: DurationUnit,
+    pub delay_unit: DurationUnit,
     fields: HashMap<Input, String>,
     filled_for: Option<String>,
     /// The owner action waiting for MetaMask, as the engine last reported it.
@@ -304,9 +332,10 @@ pub struct Admin {
     pub token: Option<String>,
     /// Token limits typed in the setup form: symbol -> (per payment, per day), in token units.
     pub setup_tokens: std::collections::BTreeMap<String, (String, String)>,
-    /// Asset shown in the setup form's limits row ("ETH" or a token symbol).
+    /// Asset shown in the setup form's limits row: a token symbol, or the native asset's ("" also means the native
+    /// one: on Starknet "ETH" is a token, not the native asset).
     pub setup_asset: String,
-    /// Asset the session card's limits editor shows ("ETH" or a token symbol).
+    /// Asset the session card's limits editor shows (as `setup_asset`).
     pub limits_asset: String,
     /// Token limits drafted in the session card: symbol -> (per payment, per day); starts from the contract.
     pub limits_tokens: std::collections::BTreeMap<String, (String, String)>,
@@ -342,6 +371,7 @@ impl Admin {
             confirm_delete: false,
             chain: None,
             duration_unit: DurationUnit::Days,
+            delay_unit: DurationUnit::Hours,
             fields,
             filled_for: None,
             action: None,
@@ -352,8 +382,8 @@ impl Admin {
             setup_skip: std::collections::BTreeSet::new(),
             token: None,
             setup_tokens: std::collections::BTreeMap::new(),
-            setup_asset: "ETH".to_owned(),
-            limits_asset: "ETH".to_owned(),
+            setup_asset: String::new(),
+            limits_asset: String::new(),
             limits_tokens: std::collections::BTreeMap::new(),
             swaps_on: false,
             swap_pairs: std::collections::BTreeSet::new(),
@@ -362,6 +392,14 @@ impl Admin {
             setup_lending_on: false,
             setup_lend: std::collections::BTreeMap::new(),
             lend_limits: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The admin page offers `feature` for this chain's wallet (admin.list "features").
+    pub fn has(&self, feature: &str) -> bool {
+        match self.list.as_ref().and_then(|l| l.get("features")).and_then(Value::as_array) {
+            Some(f) => f.iter().any(|x| x.as_str() == Some(feature)),
+            None => ETHEREUM_FEATURES.contains(&feature),
         }
     }
 
@@ -385,7 +423,7 @@ impl Admin {
     pub fn chains(&self) -> Vec<ChainOpt> {
         self.list
             .as_ref()
-            .map(|l| model::arr(l, &["chains"]).iter().filter_map(|c| Some(ChainOpt { id: c.get("id")?.as_u64()?, label: model::s(c, &["label"])?.to_owned() })).collect())
+            .map(|l| model::arr(l, &["chains"]).iter().filter_map(|c| Some(ChainOpt { id: model::get(c, &["id"])?.clone(), label: model::s(c, &["label"])?.to_owned() })).collect())
             .unwrap_or_default()
     }
 
@@ -491,6 +529,10 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             a.duration_unit = u;
             Task::none()
         }
+        Msg::DelayUnit(u) => {
+            a.delay_unit = u;
+            Task::none()
+        }
         Msg::Token(t) => {
             a.token = Some(t);
             Task::none()
@@ -514,7 +556,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 return Task::none();
             }
             let a = &mut app.admin;
-            let params = json!({"label": a.take(Input::Label), "password": a.v(Input::Password), "chain_id": a.chain.as_ref().map(|c| c.id)});
+            let params = json!({"label": a.take(Input::Label), "password": a.v(Input::Password), "chain_id": a.chain.as_ref().map(|c| c.id.clone())});
             // The password is in the request now; the form does not keep it (on an error it is typed again).
             a.set(Input::Password, "");
             a.set(Input::Password2, "");
@@ -787,8 +829,16 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
             let mut args = json!({
                 "per_tx": a.take(Input::PerTx), "daily": a.take(Input::Daily),
                 "duration": duration, "unit": a.duration_unit.as_str(),
-                "recipients": recipients, "fund": a.take(Input::Fund), "gas": a.take(Input::Gas),
+                "recipients": recipients, "fund": a.take(Input::Fund),
             });
+            // Only what this chain's wallet has: gas for the session key (Ethereum), network fee caps (Starknet).
+            if a.has("session_gas") {
+                args["gas"] = json!(a.take(Input::Gas));
+            }
+            if a.has("fee_caps") {
+                args["fee_per_tx"] = json!(a.take(Input::FeePerTx));
+                args["fee_daily"] = json!(a.take(Input::FeeDaily));
+            }
             if a.selected_has_phone() {
                 args["guardian_gas"] = json!(a.take(Input::GuardianGas));
             }
@@ -849,6 +899,16 @@ fn begin(app: &mut App, o: Owner) -> Task<Message> {
         Owner::Gas => ("gas", json!({"amount": a.take(Input::Gas)})),
         Owner::SendToken => ("send_token", json!({"symbol": token_symbol(app), "amount": a.take(Input::TokenAmount), "to": a.take(Input::TokenTo)})),
         Owner::Withdraw => ("withdraw", json!({"amount": a.take(Input::WithdrawAmount), "to": a.take(Input::WithdrawTo)})),
+        Owner::FeeCaps => ("fee_limits", json!({"per_tx": a.take(Input::FeePerTx), "daily": a.take(Input::FeeDaily)})),
+        Owner::Delay => {
+            let Some(seconds) = a.take(Input::Delay).parse::<u64>().ok().and_then(|n| n.checked_mul(unit_seconds(a.delay_unit))) else {
+                app.toast(Tone::Warn, "Owner delay: a whole number (0 removes it).");
+                return Task::none();
+            };
+            ("delay", json!({"seconds": seconds}))
+        }
+        Owner::RunQueued(id) => ("run_queued", json!({"queued_id": id})),
+        Owner::CancelQueued(id) => ("cancel_queued", json!({"queued_id": id})),
         Owner::NftDeploy => ("nft_deploy", json!({})),
         Owner::NftMinter => ("nft_minter", json!({})),
         Owner::NftCap => {
@@ -913,9 +973,15 @@ fn finish(app: &mut App, v: &Value) -> Task<Message> {
         if matches!(model::s(v, &["action"]), Some("nft_deploy") | Some("nft_minter") | Some("nft_cap")) {
             app.toast(Tone::Ok, "NFT collection recorded after reading its owner and minter on-chain");
         } else {
-            app.toast(Tone::Ok, "New PolicyWallet recorded after reading its owner on-chain");
+            app.toast(Tone::Ok, format!("New {} recorded after reading its owner on-chain", app.auth.chain().contract));
             app.admin.setup_open = false;
         }
+    }
+    // Changes the account holds behind its owner delay (IcebergAccount): when each can run.
+    for q in model::arr(v, &["queued"]) {
+        let what = model::s(q, &["title"]).unwrap_or("A change");
+        let when = model::s(q, &["eta_at"]).map(|t| format!(" It can run after {t}.")).unwrap_or_default();
+        app.toast(Tone::Info, format!("Queued: {what}.{when}"));
     }
     if let Some(e) = model::s(v, &["record_error"]) {
         app.toast(Tone::Danger, format!("Not recorded: {e}"));
@@ -1102,7 +1168,24 @@ fn prefill(a: &mut Admin, st: &Value) {
     let pol = |k: &str| model::s(st, &["policy", k]).unwrap_or("").to_owned();
     a.set(Input::PerTx, pol("per_tx"));
     a.set(Input::Daily, pol("daily"));
-    a.limits_asset = "ETH".to_owned();
+    a.limits_asset = String::new();
+    // IcebergAccount: the fee caps and the delay as the account has them; before a deploy, the engine's defaults.
+    let chain = st.get("chain").filter(|c| c.is_object());
+    let defaults = a.list.as_ref().and_then(|l| l.get("fee_defaults")).cloned().unwrap_or(Value::Null);
+    let fee = |k: &str, d: &str| chain.and_then(|c| model::s(c, &[k])).or_else(|| model::s(&defaults, &[d])).unwrap_or("").to_owned();
+    let (per, day) = (fee("fee_per_tx", "per_tx"), fee("fee_daily", "daily"));
+    a.set(Input::FeePerTx, per);
+    a.set(Input::FeeDaily, day);
+    if let Some(d) = chain.and_then(|c| c.get("delay")).and_then(Value::as_u64) {
+        // Shown in the largest unit it is a whole number of; a delay that is not whole minutes leaves the box empty.
+        match DurationUnit::ALL.iter().rev().find(|u| d % unit_seconds(**u) == 0) {
+            Some(u) => {
+                a.delay_unit = *u;
+                a.set(Input::Delay, (d / unit_seconds(*u)).to_string());
+            }
+            None => a.set(Input::Delay, ""),
+        }
+    }
     // The session card starts from the contract: each token's limits (0 and 0 when it is off) and the swap settings.
     let info = st.get("chain").and_then(|c| c.get("tokens")).filter(|t| t.get("token_support").and_then(Value::as_bool) == Some(true));
     a.limits_tokens = info
@@ -1149,4 +1232,40 @@ fn prefill(a: &mut Admin, st: &Value) {
     a.set(Input::VaultDaily, model::s(&chain, &["vault_daily_eth"]).filter(|d| *d != "0").unwrap_or(""));
     let g = model::s(&chain, &["guardian"]).filter(|g| g.trim_start_matches("0x").chars().any(|c| c != '0')).unwrap_or("");
     a.set(Input::Guardian, g);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn features_default_to_a_policywallets_and_follow_the_engine() {
+        let mut a = Admin::new();
+        assert!(a.has("session_gas") && a.has("nft") && !a.has("fee_caps"));
+        a.list = Some(json!({"features": ["withdraw", "send_token", "fee_caps", "timelock"]}));
+        assert!(a.has("fee_caps") && a.has("timelock") && !a.has("session_gas") && !a.has("private") && !a.has("nft"));
+    }
+
+    #[test]
+    fn chain_ids_of_both_chains_are_kept_as_the_engine_wrote_them() {
+        let mut a = Admin::new();
+        a.list = Some(json!({"chains": [{"id": 11155111, "label": "Sepolia"}, {"id": "SN_SEPOLIA", "label": "Starknet Sepolia"}, {"label": "no id"}]}));
+        let ids: Vec<Value> = a.chains().into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![json!(11155111), json!("SN_SEPOLIA")]);
+    }
+
+    #[test]
+    fn the_account_rules_are_prefilled_from_the_account_or_the_defaults() {
+        let mut a = Admin::new();
+        a.list = Some(json!({"fee_defaults": {"per_tx": "1", "daily": "10", "unit": "STRK"}}));
+        prefill(&mut a, &json!({"policy": {}}));
+        assert_eq!((a.v(Input::FeePerTx), a.v(Input::FeeDaily)), ("1", "10"));
+        prefill(&mut a, &json!({"policy": {}, "chain": {"fee_per_tx": "2", "fee_daily": "20", "delay": 7200}}));
+        assert_eq!((a.v(Input::FeePerTx), a.v(Input::FeeDaily), a.v(Input::Delay), a.delay_unit), ("2", "20", "2", DurationUnit::Hours));
+        prefill(&mut a, &json!({"policy": {}, "chain": {"delay": 90}}));
+        assert_eq!(a.v(Input::Delay), "");   // not whole minutes: typed again rather than rounded
+        prefill(&mut a, &json!({"policy": {}, "chain": {"delay": 172800}}));
+        assert_eq!((a.v(Input::Delay), a.delay_unit), ("2", DurationUnit::Days));
+        assert_eq!(a.limits_asset, "");   // the native asset, whatever it is called on this chain
+    }
 }

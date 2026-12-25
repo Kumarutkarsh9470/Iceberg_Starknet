@@ -115,3 +115,15 @@ def test_read_state_decodes_one_batched_request():
     assert r.blocks == ["latest"]
     owner.read_state(r, ACCOUNT, {"STRK": STRK}, block={"block_number": 7})   # every read at the block named
     assert r.blocks[-1] == {"block_number": 7}
+
+
+def test_an_owner_transfer_is_an_owner_call_to_the_tokens_transfer():
+    c = owner.owner_transfer(ACCOUNT, STRK, OTHER, 2 ** 128 + 5)
+    assert (c.to, c.entrypoint) == (ACCOUNT, "owner_call")
+    assert c.calldata == (STRK, get_selector_from_name("transfer"), 3, OTHER, 5, 1)
+    assert owner.power_adding(c, 60)                                       # timelocked, as the contract says
+    for bad in (0, 2 ** 256, -1, True):
+        with pytest.raises(owner.OwnerCallError):
+            owner.owner_transfer(ACCOUNT, STRK, OTHER, bad)
+    with pytest.raises(owner.OwnerCallError):
+        owner.owner_transfer(ACCOUNT, STRK, 0, 1)

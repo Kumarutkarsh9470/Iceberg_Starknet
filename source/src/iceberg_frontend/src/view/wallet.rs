@@ -237,16 +237,17 @@ fn logged_in(app: &App) -> El<'_> {
     let mut col = column![head].spacing(18);
     // States that stop payments: red when nothing can be paid, amber when the admin has to act.
     let mut states = row![].spacing(6).align_y(Alignment::Center);
+    let unit = app.auth.chain().native;
     match w {
         Some(w) => {
-            col = col.push(row![text(g("balance_eth")).size(SIZE_BALANCE).font(SANS).color(p.text), text("ETH").size(SIZE_L).color(p.muted)].spacing(8).align_y(Alignment::End));
+            col = col.push(row![text(g("balance_eth")).size(SIZE_BALANCE).font(SANS).color(p.text), text(unit.clone()).size(SIZE_L).color(p.muted)].spacing(8).align_y(Alignment::End));
             let per_tx = g("per_tx_eth");
             let daily = g("daily_eth");
             let left = g("remaining_today_eth");
             let spent = num(&daily).zip(num(&left)).map(|(d, l)| (d - l).max(0.0));
             let mut meters = row![
-                meter(p, "Per payment", format!("{per_tx} ETH"), None, "Max for a single send".to_owned()),
-                meter(p, "Today", match spent { Some(s) => format!("{} / {daily} ETH", same_places(s, &daily)), None => format!("{daily} ETH") }, spent.zip(num(&daily)).filter(|(_, d)| *d > 0.0).map(|(s, d)| s / d), format!("{left} ETH left today")),
+                meter(p, "Per payment", format!("{per_tx} {unit}"), None, "Max for a single send".to_owned()),
+                meter(p, "Today", match spent { Some(s) => format!("{} / {daily} {unit}", same_places(s, &daily)), None => format!("{daily} {unit}") }, spent.zip(num(&daily)).filter(|(_, d)| *d > 0.0).map(|(s, d)| s / d), format!("{left} {unit} left today")),
             ]
             .spacing(20);
             if w.get("private_enabled").and_then(Value::as_bool) == Some(true) {
@@ -431,7 +432,7 @@ fn payments(app: &App) -> El<'_> {
         // `amount` names the asset ("5 USDC", "0.01 ETH -> 24.9 USDC"); older rows only have amount_eth.
         let amount = match model::s(r, &["amount"]) {
             Some(a) => model::safe(a).replace("->", "→"),
-            None => format!("{} ETH", model::s(r, &["amount_eth"]).unwrap_or("?")),
+            None => format!("{} {}", model::s(r, &["amount_eth"]).unwrap_or("?"), app.auth.chain().native),
         };
         let status = model::s(r, &["status"]).unwrap_or("");
         let (label, c) = match status {

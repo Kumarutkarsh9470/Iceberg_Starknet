@@ -21,7 +21,9 @@ pub const CHOSEN_EDGE_A: f32 = 0.45;
 // Login page, the only page while logged out: log in as the admin (a MetaMask signature, auth.rs: on the phone
 // by QR code, or in this computer's browser) or to one
 // session (a wallet's name and its session-key password, wallet::login). Nothing else is reachable until then:
-// the engine refuses every other op (src/iceberg_engine/auth.py).
+// the engine refuses every other op (src/iceberg_engine/auth.py). On a chain without PC accounts (Starknet) the
+// logged-out screen is the account home without an account (view::account::chain_home): the wallets' session login
+// and the admin's sign-in with Argent X or Braavos in this computer's browser.
 
 use iced::widget::{button, column, container, row, space, stack, text, text_input};
 use iced::{Alignment, Length, Padding};
@@ -45,6 +47,9 @@ pub fn view(app: &App) -> El<'_> {
     if app.auth.role() == Some(Role::Admin) || app.auth.account().is_some() {
         // The signed-in screens still use the page frame (restyled below).
         return pane(p, centered(app, "login", move || body(app)), true);
+    }
+    if !app.auth.chain().pc_accounts {
+        return crate::view::account::chain_home(app);
     }
     surface(app)
 }
@@ -259,16 +264,19 @@ fn gate_fg(app: &App, size: iced::Size, p: Pal, lift: f32) -> El<'_> {
     let tight = iced::Font { weight: iced::font::Weight::Normal, ..crate::theme::SANS };
     let head_blue = if p.dark { p.a(HEAD_BLUE) } else { p.accent };
     let h = size.height.max(auth_ui::DESIGN_H);
-    let page = stack![
+    let mut page = stack![
         at(x0, y(85.0), brand(p, 44.0, 22.0, 44.0, crate::theme::SANS_SEMIBOLD)),
         at(x0, y(223.0), text("You see the tip.").size(60).font(tight).color(p.text)),
         at(0.0, y(305.0), auth_ui::waterline(p, x0 + 621.0)),
         at(x0, y(317.0), text("We guard the rest.").size(60).font(tight).color(head_blue)),
-        at(x0, y(419.0), form),
-        at(x0, (h - 43.0 - lift).max(0.0), footer(p, "Sepolia testnet", 470.0)),
     ]
     .width(Length::Fill)
     .height(h);
+    // The form and the network belong to the chain the engine runs on: shown once auth.status has said which (a chain
+    // without PC accounts gets view::account::chain_home instead of this form).
+    if app.auth.status.is_some() {
+        page = page.push(at(x0, y(419.0), form)).push(at(x0, (h - 43.0 - lift).max(0.0), footer(p, &app.auth.chain().testnet(), 470.0)));
+    }
     page.into()
 }
 
@@ -283,6 +291,8 @@ fn admin_home(app: &App) -> El<'_> {
     use crate::payment::Msg as PMsg;
     use serde_json::Value;
     let p = app.ink();
+    let chain = app.auth.chain();
+    let unit = chain.native.as_str();
     let admin_addr = app.auth.status.as_ref().and_then(|s| crate::model::s(s, &["admin"])).map(short_addr).unwrap_or_else(|| "admin".to_owned());
     let name = app.auth.account().map(|(_, l)| crate::model::safe(l)).unwrap_or_else(|| "admin".to_owned());
     let profiles = app.admin.list.as_ref().map(|l| crate::model::arr(l, &["profiles"])).unwrap_or(&[]);
@@ -322,12 +332,12 @@ fn admin_home(app: &App) -> El<'_> {
         None
     };
     let tiles = row![
-        stat_tile(p, "Across wallets", if read_any { fmt_eth(total) } else { "—".into() }, "ETH", None, None),
+        stat_tile(p, "Across wallets", if read_any { fmt_eth(total) } else { "—".into() }, unit, None, None),
         stat_tile(
             p,
             &format!("Spent today · {c_label}"),
             c_spent.map(fmt_eth).unwrap_or_else(|| "—".into()),
-            &c_daily.map(|d| format!("/ {} ETH", fmt_eth(d))).unwrap_or_default(),
+            &c_daily.map(|d| format!("/ {} {unit}", fmt_eth(d))).unwrap_or_default(),
             c_spent.zip(c_daily).map(|(s, d)| if d > 0.0 { (s / d) as f32 } else { 0.0 }),
             None,
         ),
@@ -347,7 +357,7 @@ fn admin_home(app: &App) -> El<'_> {
     if app.admin.list.is_none() {
         table = table.push(text("loading wallets…").size(SIZE_S).color(p.muted));
     } else if profiles.is_empty() {
-        table = table.push(text("No wallets for this MetaMask account yet. Open Admin to create one.").size(SIZE_S).color(p.muted));
+        table = table.push(text(format!("No wallets for this {} account yet. Open Admin to create one.", chain.owner_wallet)).size(SIZE_S).color(p.muted));
     }
     for w in profiles {
         let id = crate::model::s(w, &["id"]).unwrap_or("").to_owned();
@@ -378,7 +388,7 @@ fn admin_home(app: &App) -> El<'_> {
         .align_y(Alignment::Center)
         .width(Length::FillPortion(4));
         let balance = text(match num(f, "balance_eth") {
-            Some(b) => format!("{} ETH", fmt_eth(b)),
+            Some(b) => format!("{} {unit}", fmt_eth(b)),
             None if f.and_then(|x| x.get("error")).is_some() => "unreadable".into(),
             None => "—".into(),
         })
@@ -478,7 +488,7 @@ fn admin_home(app: &App) -> El<'_> {
         row![
             text(format!("Good to see you, {name}")).size(GREETING).color(p.text),
             space::horizontal(),
-            action("disconnect MetaMask", (app.ready() && !app.auth.busy).then_some(Message::Auth(Msg::Logout)), theme::ghost(p)),
+            action(&format!("disconnect {}", chain.owner_wallet), (app.ready() && !app.auth.busy).then_some(Message::Auth(Msg::Logout)), theme::ghost(p)),
         ]
         .align_y(Alignment::Center),
         text(format!("Admin {admin_addr}. Your wallets:")).size(SIZE_M).color(p.muted),
@@ -582,7 +592,7 @@ fn create_fg(app: &App, size: iced::Size, p: Pal, lift: f32) -> El<'_> {
         at(x0, y(235.0), text("account").size(76).font(light).color(if p.dark { p.a(HEAD_BLUE) } else { p.accent }).line_height(iced::widget::text::LineHeight::Absolute(84.0.into()))),
         at(x0, y(347.0), text("Scan with MetaMask on your phone.").size(19).color(if p.dark { p.a(iced::Color { r: 234.0 / 255.0, g: 242.0 / 255.0, b: 246.0 / 255.0, a: 0.88 }) } else { p.text })),
         at(x0, y(409.0), row![qr, container(steps).width(260)].spacing(44).align_y(Alignment::Start)),
-        at(x0, (h - 43.0 - lift).max(0.0), footer(p, "Sepolia testnet · 11155111", 443.0)),
+        at(x0, (h - 43.0 - lift).max(0.0), footer(p, &format!("{} · {}", app.auth.chain().testnet(), app.auth.chain().network), 443.0)),
     ]
     .width(Length::Fill)
     .height(h)
@@ -603,10 +613,13 @@ fn admin_signin(app: &App) -> El<'_> {
     let a = &app.auth;
     let who = a.account().map(|(_, l)| format!("Account · {}", crate::model::safe(l))).unwrap_or_else(|| "Admin sign-in".into());
     let chip = status_chip(p, p.ok, who);
+    let chain = a.chain();
     let intro_text = if a.by_phone {
-        "Scan in MetaMask on your phone and sign the one-time message."
+        "Scan in MetaMask on your phone and sign the one-time message.".to_owned()
+    } else if chain.phone {
+        "Sign the one-time message in the browser's MetaMask (no transaction).".to_owned()
     } else {
-        "Sign the one-time message in the browser's MetaMask (no transaction)."
+        format!("Sign the one-time message in {} in the browser (no transaction).", chain.owner_wallet)
     };
     let mut card = column![].align_x(Alignment::Center).width(Length::Fill);
     if a.by_phone {
@@ -671,7 +684,7 @@ fn admin_signin(app: &App) -> El<'_> {
         crate::widget::gap(30.0),
         card,
         crate::widget::gap(14.0),
-        text("Plain HTTP on the local network: use one you trust.").size(12).color(p.faint).width(480),
+        text(if chain.phone { "Plain HTTP on the local network: use one you trust." } else { "The page is served by this computer (127.0.0.1) only." }).size(12).color(p.faint).width(480),
     ]
     .width(501);
     stack![
