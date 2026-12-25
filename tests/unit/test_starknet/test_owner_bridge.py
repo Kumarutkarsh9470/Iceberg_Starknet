@@ -86,3 +86,39 @@ def test_the_starknet_page_asks_the_injected_wallet_for_exactly_these_calls(brid
                               "calldata": ["0x1", "0x2"]}]
     assert data["chainHex"] == "0x534e5f5345504f4c4941" and data["owner"] == OWNER and data["deploy"] is True
     assert bridge.get(a.token).state == "opened"
+
+
+LOGIN = {"starknet": True, "message": "Iceberg admin login.", "typed_data": {"primaryType": "Login"}, "accounts": [],
+         "chainId": "SN_SEPOLIA", "chain_name": "Starknet Sepolia"}
+
+
+def test_a_starknet_login_reports_the_wallets_signature_and_the_account(bridge):
+    a = bridge.register("Log in as admin", [], dict(LOGIN), {"action": "login"})
+    assert bridge.open_logins() == [a] and bridge.open_actions() == []
+    for body in [{"state": "signed", "account": OWNER},                                    # no signature
+                 {"state": "signed", "signature": "0x1", "account": OWNER},               # not a list
+                 {"state": "signed", "signature": [], "account": OWNER},
+                 {"state": "signed", "signature": ["0x1"] * 33, "account": OWNER},
+                 {"state": "signed", "signature": ["0xzz"], "account": OWNER},
+                 {"state": "signed", "signature": ["0x1"]},                               # no account
+                 {"state": "signed", "signature": ["0x1"], "account": OWNER, "hash": "0x1"},
+                 {"state": "opened", "signature": ["0x1"]}]:
+        assert bridge.report(a.token, body)[0] == 400, body
+    assert bridge.report(a.token, {"state": "sent", "hash": "0x1"})[0] == 409            # a login sends nothing
+    assert bridge.get(a.token).signature is None
+    assert bridge.report(a.token, {"state": "signed", "signature": ["0x01", "0xABC"],
+                                   "account": OWNER[:2] + OWNER[3:]}) == (200, "ok")
+    a = bridge.get(a.token)
+    assert a.state == "signed" and a.account == OWNER
+    assert a.signature == ["0x" + "0" * 63 + "1", "0x" + "0" * 61 + "abc"]
+    assert bridge.report(a.token, {"state": "signed", "signature": ["0x2"], "account": OWNER})[0] == 409
+
+
+def test_the_login_page_shows_the_message_and_carries_the_typed_data(bridge):
+    a = bridge.register("Log in as admin", [], {**LOGIN, "message": "Sign <this>"}, {"action": "login"})
+    status, headers, page = _get(bridge.url(a.token))
+    assert status == 200 and "Sign &lt;this&gt;" in page and "wallet_signTypedData" in page
+    assert "window.ethereum" not in page and "personal_sign" not in page
+    data = json.loads(page.split("const A = ", 1)[1].split(";\n", 1)[0])
+    assert data == {"typedData": {"primaryType": "Login"}, "accounts": [], "chainHex": "0x534e5f5345504f4c4941",
+                    "chainName": "Starknet Sepolia"}

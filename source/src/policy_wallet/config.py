@@ -128,7 +128,7 @@ def ensure_home() -> None:
 # Set by the engine (iceberg_engine/auth.py): () -> the account address whose RPC applies now, or None. Each account
 # has its own RPC choice, so one account's setting (and its API key) never changes what another account uses.
 rpc_scope = lambda: None   # noqa: E731
-_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
+_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}|0x[0-9a-f]{64}")   # an Ethereum account, or a Starknet one (canonical form)
 
 
 def _own_rpc_file() -> Path | None:

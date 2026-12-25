@@ -36,6 +36,10 @@ const wallet = { name: "Stub Wallet", async request(r) {
   if (r.type === "wallet_requestAccounts") return [s.account];
   if (r.type === "wallet_requestChainId") return chains.length > 1 ? chains.shift() : chains[0];
   if (r.type === "wallet_switchStarknetChain") return true;
+  if (r.type === "wallet_signTypedData") {
+    if (s.reject) { const e = new Error("User abort"); e.code = 113; throw e; }
+    return ["12345", "0xabc"];
+  }
   if (r.type === "wallet_addInvokeTransaction") {
     if (s.reject) { const e = new Error("User abort"); e.code = 113; throw e; }
     return { transaction_hash: "0xabc" };
@@ -58,9 +62,16 @@ vm.runInContext(script, context);
 """
 
 
-def run(tmp_path, *, account=OWNER, chains=(SEPOLIA,), inject=("starknet_argentX",), reject=False, deploy=False):
+TYPED = {"primaryType": "Login", "message": {"nonce": "0x1"}}
+
+
+def run(tmp_path, *, account=OWNER, chains=(SEPOLIA,), inject=("starknet_argentX",), reject=False, deploy=False,
+        login=False, allowed=()):
     tx = {"starknet": True, "chainId": "SN_SEPOLIA", "chain_name": "Starknet Sepolia", "owner": OWNER,
           "deploy": deploy, "expected": None, "calls": CALLS}
+    if login:
+        tx = {"starknet": True, "chainId": "SN_SEPOLIA", "chain_name": "Starknet Sepolia", "message": "m",
+              "typed_data": TYPED, "accounts": list(allowed)}
     bridge = Bridge()
     page = _page(bridge.register("Pause the account", ["x"], tx, {}), "n0nce")
     bridge._server.shutdown()
@@ -118,3 +129,17 @@ def test_without_a_wallet_the_page_says_so_and_reports_nothing(tmp_path):
     assert out["buttons"] == [] and out["reports"] == [] and "No Starknet wallet was found" in out["msg"]
     two = run(tmp_path, inject=("starknet_argentX", "starknet"))      # one extension under two names: one button
     assert two["buttons"] == ["send with Stub Wallet"]
+
+
+def test_the_login_page_signs_the_typed_data_and_reports_the_signature(tmp_path):
+    out = run(tmp_path, login=True)
+    assert out["buttons"] == ["sign with Stub Wallet"]
+    assert [r["type"] for r in out["requests"]] == ["wallet_requestAccounts", "wallet_requestChainId",
+                                                    "wallet_signTypedData"]
+    assert out["requests"][-1]["params"] == TYPED
+    assert out["reports"] == [{"state": "signed", "signature": [hex(12345), "0xabc"], "account": OWNER}]
+    refused = run(tmp_path, login=True, reject=True)
+    assert refused["reports"] == [{"state": "opened", "error": "Rejected in the wallet. You are not logged in."}]
+    wrong = run(tmp_path, login=True, allowed=("0x" + "7" * 63,))
+    assert "wallet_signTypedData" not in [r["type"] for r in wrong["requests"]]
+    assert "cannot log in" in wrong["reports"][0]["error"]

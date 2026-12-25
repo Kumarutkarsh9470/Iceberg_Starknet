@@ -28,7 +28,11 @@ An admin logged in by phone stays logged in only while that phone's page keeps a
 closed page ends the login like a logout, and owner transactions not yet sent and unaccepted rule changes are dropped.
 
 The role is checked here for every op (ROLE_OPS), so a UI bug cannot reach an op of the other role. Logging in as
-one logs the other out. Nothing here leaves the machine: the signature is checked locally (no RPC).
+one logs the other out. On Ethereum nothing here leaves the machine: the signature is checked locally (no RPC).
+
+On Starknet (core.chain) the admin signs SNIP-12 typed data in Argent X or Braavos on this computer, and the engine
+asks the admin's account contract through the RPC whether the signature is its own (auth_starknet.py, which also says
+what that trusts). The phone channel and local PC accounts are Ethereum-only in this version.
 """
 
 import secrets
@@ -37,6 +41,7 @@ import time
 from datetime import datetime, timezone
 
 import at_rest
+from core import chain as _chain
 
 from . import EngineError, _str
 
@@ -66,7 +71,8 @@ class _State:
     def __init__(self):
         self.lock = threading.RLock()
         self.account: str | None = None    # checksummed address of the logged-in local PC account (memory-only)
-        self.admin: str | None = None      # checksummed address of the logged-in admin
+        self.admin: str | None = None      # the logged-in admin: checksummed on Ethereum, 0x + 64 lowercase hex on
+                                           # Starknet (core.chain canonical form)
         self.phone_kid: str | None = None  # the admin logged in from a phone: that ticket's id (phone_bridge)
         self.login_kid: str | None = None  # the phone ticket the login signature itself came from (None: browser)
         self.admin_seen = 0.0              # time.monotonic() of the admin's last op (idle timeout)
@@ -180,6 +186,9 @@ def _message(nonce: str) -> str:
 
 
 def op_admin_begin(params: dict, event) -> dict:
+    if _chain.active().is_starknet:
+        from . import auth_starknet
+        return auth_starknet.op_admin_begin(params, event)
     from .admin import _open
     from .owner_bridge import BRIDGE
     via = params.get("via", "browser")
@@ -267,6 +276,15 @@ def verify(message: str, signature: str) -> str:
         raise EngineError("refused", "The signature could not be read.") from None
 
 
+def _verify_login(a) -> str:
+    """The account that signed login action `a`: recovered locally (Ethereum), or accepted by its own account contract
+    through the RPC (Starknet, auth_starknet.verify)."""
+    if a.tx.get("starknet"):
+        from . import auth_starknet
+        return auth_starknet.verify(a)
+    return verify(a.meta["message"], a.signature)
+
+
 def op_admin_wait(params: dict, event) -> dict:
     """Blocks until the login page reports. On a valid signature: logged in as admin, as the account that signed."""
     from .owner_bridge import BRIDGE
@@ -291,7 +309,7 @@ def op_admin_wait(params: dict, event) -> dict:
         return out
     a.meta["used"] = True                    # one signature, one login
     try:
-        who = verify(a.meta["message"], a.signature)
+        who = _verify_login(a)
         if a.account and a.account.lower() != who.lower():
             raise EngineError("refused", "The signature is not from the connected account.")
         if _A.account and _A.account.lower() != who.lower():
@@ -301,6 +319,9 @@ def op_admin_wait(params: dict, event) -> dict:
             _A.admin, _A.admin_seen = who, time.monotonic()
             _A.phone_kid = _phone_ticket_of(a.token) if a.meta.get("via") == "phone" else None
             _A.login_kid = _A.phone_kid
+        if a.tx.get("starknet"):
+            from . import auth_starknet
+            auth_starknet.after_login(a)
     finally:
         a.meta["settled"] = True             # from here the phone ticket lives only if it is _A.phone_kid
     return {**out, "logged_in": True, "auth": status()}
@@ -675,3 +696,18 @@ OPS = {
     "admin.book.add": op_book_add,
     "admin.book.remove": op_book_remove,
 }
+
+
+def _on_chain(name: str, op):
+    """`name` as this process's chain runs it: what Starknet lacks here is refused by name (auth_starknet)."""
+    def run(params: dict, event) -> dict:
+        if _chain.active().is_starknet:
+            from . import auth_starknet
+            if name in auth_starknet.UNAVAILABLE:
+                return auth_starknet.unavailable(auth_starknet.UNAVAILABLE[name])(params, event)
+        return op(params, event)
+    run.__name__, run.__doc__ = op.__name__, op.__doc__
+    return run
+
+
+OPS = {name: _on_chain(name, fn) for name, fn in OPS.items()}
