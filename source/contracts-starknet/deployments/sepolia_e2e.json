@@ -1,0 +1,148 @@
+{
+ "steps": [
+  {
+   "step": "1 owner account deployed",
+   "ok": true,
+   "deploy_tx": null,
+   "strk": 99.96763910680207
+  },
+  {
+   "step": "2 owner login checked by the account contract (SNIP-12)",
+   "ok": true,
+   "role": "admin",
+   "error": null
+  },
+  {
+   "step": "3 IcebergAccount class on Sepolia",
+   "ok": true,
+   "class_hash": "0x04ce8f59546650ed36356bccf958f86c50eec184c6d592bccc24381d890afaef"
+  },
+  {
+   "step": "4 IcebergAccount deployed and funded through the owner page",
+   "ok": true,
+   "tx": "0x158be1e2a4f058347d783f8b60eaba774e93ed5207cce46892158166443bf5d",
+   "account": "0x05ef1ede26ec9d26c679a22b0103f9a45b0d7c6f691d7fd96064e96b9299a716",
+   "record_error": null
+  },
+  {
+   "step": "5 'please pay bob 0.05 STRK' planned locally, approved, signed and mined",
+   "ok": true,
+   "tx": "0x024dba63954dcdf0a00aaaa8facbacb4e5159afab4adcd62af72b000257b33ef",
+   "status": "sent",
+   "bob_received": 0.05,
+   "login_error": null,
+   "run_error": null,
+   "card": [
+    "Send 0.05 STRK to bob (0x01f1018f7d41226303d314095ba685e6e5dd665c3bb0f8e05f6b9aec11545317)",
+    "From IcebergAccount 0x05ef1ede26ec9d26c679a22b0103f9a45b0d7c6f691d7fd96064e96b9299a716",
+    "On-chain limit left today: 2 STRK",
+    "Max fee 0.205718598109832678 STRK (paid by the account, counted against its fee cap)",
+    "Starknet Sepolia \u00b7 nonce 0 \u00b7 tx hash 0x024dba63954dcdf0a00aaaa8facbacb4e5159afab4adcd62af72b000257b33ef"
+   ],
+   "run": {
+    "run_id": "20261225T151543-efb911",
+    "created_at": "2026-12-25T15:15:43.555092+00:00",
+    "elapsed_s": 22.417,
+    "label": null,
+    "title": "please pay bob 0.05 STRK",
+    "sanitize": "pass",
+    "planner": "plan",
+    "verify": "ok",
+    "exec": "ok",
+    "policy": null,
+    "stopped_at": "approve",
+    "sends": 1,
+    "untrusted": 0,
+    "injection": false
+   },
+   "why": {
+    "pllm": "{\"kind\": \"plan\", \"plan\": {\"kind\": \"plan\", \"steps\": [{\"id\": \"to\", \"op\": \"contact\", \"name\": {\"span\": {\"segment\": 0, \"text\": \"bob\", \"start\": 11, \"end\": 14}}}, {\"id\": \"amt\", \"op\": \"amount\", \"value\": {\"span\": {\"segment\": 0, \"text\": \"0.05 STRK\", \"start\": 15, \"end\": 24}}, \"unit\": \"STRK\"}, {\"id\": \"tx\", \"op\"",
+    "policy": "null",
+    "verify": "{\"status\": \"ok\", \"message\": null, \"readback\": [\"Send 0.05 STRK (0.05 STRK, 50000000000000000 fri) to bob (0x01f1018f7d41226303d314095ba685e6e5dd665c3bb0f8e05f6b9aec11545317)\"], \"canonical\": [\"send(amount=amount:50000000000000000,to=contact:bob)\"], \"issues\": [], \"warnings\": [], \"repaired\": false, \"fi",
+    "exec": "{\"status\": \"ok\", \"skipped_condition\": null, \"error\": null, \"denial\": null, \"trace\": [{\"id\": \"to\", \"op\": \"contact\", \"value\": \"0x01f1018f7d41226303d314095ba685e6e5dd665c3bb0f8e05f6b9aec11545317\", \"labels\": [\"address_book\", \"user\"], \"skipped\": false}, {\"id\": \"amt\", \"op\": \"amount\", \"value\": \"0.05 STRK\",",
+    "stopped_at": "\"approve\""
+   }
+  },
+  {
+   "step": "5 STRK Transfer event layout: keys [selector, from, to], data [low, high]",
+   "ok": true,
+   "layouts": [
+    [
+     3,
+     2
+    ],
+    [
+     3,
+     2
+    ]
+   ]
+  },
+  {
+   "step": "5 the payment is in the history read from the chain",
+   "ok": true,
+   "error": null
+  },
+  {
+   "step": "6 raw session transfer to an address not on the allowlist",
+   "ok": true,
+   "refused": "Iceberg: recipient not allowed",
+   "nonce_unchanged": true
+  },
+  {
+   "step": "6 raw session transfer over the per-payment limit",
+   "ok": true,
+   "refused": "Iceberg: per-tx limit",
+   "nonce_unchanged": true
+  },
+  {
+   "step": "7 owner signed in again after the session logged out",
+   "ok": true,
+   "error": null
+  },
+  {
+   "step": "7 storage proof checks out and is linked to the block Ethereum Sepolia accepted",
+   "ok": true,
+   "block": 20178451,
+   "linked": {
+    "settled_block": 20173964,
+    "ethereum_block": 12410366,
+    "ethereum_host": "ethereum-sepolia-rpc.publicnode.com",
+    "ethereum_verified": false,
+    "same_provider": true
+   },
+   "link_error": null,
+   "proof_error": null,
+   "error": null,
+   "balances": [
+    [
+     "STRK",
+     null
+    ],
+    [
+     "ETH",
+     null
+    ]
+   ]
+  },
+  {
+   "step": "8 owner paused the account through the owner page",
+   "ok": true,
+   "tx": "0x2e346130179c285231332acf527cc0222e0ac883c4af308af27d7525da18d29"
+  },
+  {
+   "step": "8 a raw session transfer to bob is refused while paused",
+   "ok": true,
+   "refused": "Iceberg: paused",
+   "nonce_unchanged": true
+  }
+ ],
+ "network": "SN_SEPOLIA",
+ "rpc": "starknet-sepolia-rpc.publicnode.com",
+ "l1_rpc": "ethereum-sepolia-rpc.publicnode.com",
+ "owner": "0x058d0cb5ba3a1be450e88b4deb7f9bdb3955c8d05da673892aa030d014f2b223",
+ "bob": "0x01f1018f7d41226303d314095ba685e6e5dd665c3bb0f8e05f6b9aec11545317",
+ "started": 1798211603,
+ "account": "0x05ef1ede26ec9d26c679a22b0103f9a45b0d7c6f691d7fd96064e96b9299a716",
+ "payment_tx": "0x024dba63954dcdf0a00aaaa8facbacb4e5159afab4adcd62af72b000257b33ef",
+ "finished": 1798212009
+}

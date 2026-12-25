@@ -56,7 +56,7 @@ The rules are in [`source/contracts-starknet/README.md`](../source/contracts-sta
 - started from the starknet-agentic Agent Account (MIT, commit `c05a273`, see `source/contracts-starknet/NOTICE`).
 
 Tests: 105 snforge tests (99 unit, 6 fuzz × 256 runs), `scripts/devnet_check.py` (11 checks on devnet), and the
-engine's devnet suites (`tests/unit/test_starknet`, 222 tests against starknet-devnet 0.12.0).
+engine's devnet suites (`tests/unit/test_starknet`, 224 tests against starknet-devnet 0.12.0).
 
 ## 4. Verified reads
 
@@ -121,7 +121,8 @@ new pair of accounts.
 | 7. one allowed payment with a large tip (≤ 5 STRK) | refused in validation (`fee per-tx cap`) | executed: 2.85 STRK in fees for a 2 STRK payment |
 
 Results: `tests/benchmarks/starknet/results/onchain_compare.json` (commit `43c1909`, starknet-devnet 0.12.0,
-devnet gas prices). Notes:
+devnet gas prices). It was rerun with the Scarb 2.22.0 build of the same source (`onchain_compare_4b67782.json`), and
+every scenario gave the same outcome and the same amounts. Notes:
 
 - This benchmark is ours. The Agent Account was built for a different job (a session for any one contract, with a
   token spending limit), and it does bound theft to its daily limit. The comparison shows only what an injected
@@ -164,7 +165,48 @@ signer), and the attack suites S1–S7 were not run on Starknet.
 
 ## 7. Sepolia deployment
 
-Pending: the throwaway owner account has not been funded yet.
+`source/contracts-starknet/scripts/sepolia_e2e.py` ran on Starknet Sepolia on 2026-12-25 (Starknet 0.14.4, PublicNode
+RPC for Starknet and for Ethereum Sepolia). Everything went through the engine's own ops, as the owner page and the
+session page call them. The owner was a throwaway OpenZeppelin account funded with test STRK; its key stays in a
+file outside the repository. **13 of 13 steps passed.** Results: `source/contracts-starknet/deployments/sepolia_e2e.json`.
+
+| | |
+|---|---|
+| IcebergAccount class (Scarb 2.22.0, Sierra 1.10.0) | `0x04ce8f59546650ed36356bccf958f86c50eec184c6d592bccc24381d890afaef` |
+| Owner account (throwaway) | `0x058d0cb5ba3a1be450e88b4deb7f9bdb3955c8d05da673892aa030d014f2b223` |
+| IcebergAccount | `0x05ef1ede26ec9d26c679a22b0103f9a45b0d7c6f691d7fd96064e96b9299a716` |
+| Deployed and funded (3 STRK) in one owner transaction | `0x158be1e2a4f058347d783f8b60eaba774e93ed5207cce46892158166443bf5d` |
+| "please pay bob 0.05 STRK", paid by the session key | `0x024dba63954dcdf0a00aaaa8facbacb4e5159afab4adcd62af72b000257b33ef` |
+| Paused by the owner | `0x2e346130179c285231332acf527cc0222e0ac883c4af308af27d7525da18d29` |
+
+What each step showed:
+
+1. The owner account was deployed (in an earlier run that stopped at the declaration; the next item explains why).
+2. The owner signed in to the engine with SNIP-12 typed data. The engine asked the owner's account contract whether
+   the signature is its own.
+3. The class was declared. Sepolia accepts only Sierra 1.10.0: the first attempt, built with Scarb 2.14.0
+   (Sierra 1.7.0), was refused. The contract is now built with Scarb 2.22.0 (same source, new class hash).
+4. The owner page built one transaction that deploys the account through the Universal Deployer and funds it. Limits:
+   1 STRK per payment, 2 STRK a day, bob on the allowlist, fee caps 0.5 STRK per transaction and 2 STRK a day.
+5. The session typed "please pay bob 0.05 STRK". It went through the whole pipeline (Prompt Guard, the local planner
+   on Ollama, the verifier, Cedar) to an approval card in 22.4 s. The card showed the recipient, the account, the
+   2 STRK left today and a maximum fee of 0.206 STRK. It was approved with the session password and mined; bob
+   received 0.05 STRK. The STRK `Transfer` event layout the history reader expects (keys: selector, from, to; data:
+   low, high) was checked on the real token, and the payment appears in the history read from the chain.
+6. The session key was decrypted from the wallet's keystore, as an attacker holding it would, and used for raw
+   transfers. The account refused one to an address not on the allowlist (`Iceberg: recipient not allowed`) and one
+   over the per-payment limit (`Iceberg: per-tx limit`) in `__validate__`. The nonce did not move and no fee was paid.
+7. The owner signed in again and ran the verified read. The account's settings and balances were checked against a
+   storage proof at block 20178451, and that block was linked through its parents to block 20173964, the block whose
+   state the Starknet core contract on Ethereum Sepolia accepted (read at Ethereum block 12410366). Caveat: the
+   Ethereum read came from a public RPC, not a locally verified one (`ethereum_verified: false`), and from the same
+   provider as the Starknet reads (`same_provider: true`). So this run shows the checks work on real data. It does
+   not show independence from the provider.
+8. The owner paused the account from the owner page. A raw session transfer to bob, which is allowed otherwise, was
+   then refused (`Iceberg: paused`).
+
+Cost in test STRK: the owner account spent 20.57 STRK (3 to fund the account, about 17.6 in fees, mostly the
+declaration). The IcebergAccount spent 0.05 STRK on the payment and about 0.07 STRK in fees.
 
 ## 8. Reproduce
 
@@ -196,6 +238,8 @@ python source/contracts-starknet/scripts/sepolia_e2e.py --owner-file <dir>/accou
 - Private payments (PrivateVault), NFT minting and swaps exist on the Ethereum path only; on Starknet they are
   refused by name.
 - The admin page's proof section was compiled and unit-tested but not looked at on screen.
+- On Sepolia the verified read's Ethereum side came from a public RPC (the same provider as the Starknet reads), not
+  from a local light-client-verified RPC; the link was not checked against an independent source.
 - `docs/components.md` and `docs/failure_analysis.md` still describe the Ethereum build.
 - The two Starknet weaknesses found by the benchmark (§6) are open: whole-balance plans for vague amounts, and the
   secret scan refusing "wallet address 0x…" on Starknet.

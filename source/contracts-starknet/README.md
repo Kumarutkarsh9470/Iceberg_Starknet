@@ -135,6 +135,10 @@ The admin panel deploys this class through the Universal Deployer in the owner's
 (`src/iceberg_engine/admin_starknet.py`). The class must be declared on the network first, once per network: the
 panel checks that and refuses to build a deployment of an undeclared class.
 
+This class is declared on Starknet Sepolia. On 2026-12-25 `scripts/sepolia_e2e.py` used it for a deployment, a
+payment, raw session-key refusals, a verified read and a pause, with a throwaway owner account (13 of 13 steps
+passed). The run is recorded in `deployments/sepolia_e2e.json` and described in `docs/starknet.md` §7.
+
 ## Files
 
 - `src/account.cairo`: the account

@@ -123,7 +123,7 @@ stays behind the same chain interface.
 - IcebergAccount: 105 snforge tests (99 unit, 6 fuzz × 256 runs). A devnet check of 11 protocol-level properties:
   deployment through the Universal Deployer, refusals in validation, a revert that keeps the charged fee bound,
   actual fee below the bound.
-- Engine: 222 Starknet tests against starknet-devnet 0.12.0 (owner page, login, deployment, session payments
+- Engine: 224 Starknet tests against starknet-devnet 0.12.0 (owner page, login, deployment, session payments
   through the whole agent graph, refusals, verified-read plumbing), the full unit suite (5,450 passed) and the
   validation suite (1,551 passed).
 - Verified reads: 28 tests on real Sepolia data (real block hashes, a real header chain, a real proof whose
@@ -168,7 +168,20 @@ limit, which it enforces. The comparison shows what an injected agent can still 
 
 ### 5.4 Starknet Sepolia, end to end
 
-PENDING: the run with a throwaway owner account.
+On 2026-12-25 we ran the whole path on Starknet Sepolia with a throwaway owner account, through the engine's own
+operations (details and transaction hashes in `docs/starknet.md` §7). All 13 steps passed:
+
+- The owner signed in with SNIP-12 typed data, checked by the owner's account contract.
+- The IcebergAccount class was declared (`0x04ce8f59…afaef`, Cairo 2.22). Sepolia accepts only Sierra 1.10.0 and
+  refused our first build (Sierra 1.7.0).
+- The account was deployed and funded in one owner transaction.
+- "please pay bob 0.05 STRK" went from the typed request to an approval card in 22.4 s through the local models and
+  checks, then was approved, signed by the session key and mined.
+- With the decrypted session key, an attacker's raw transfers were refused in `__validate__`: an address not on the
+  allowlist and an amount over the per-payment limit. No fee was paid.
+- The owner's verified read checked a storage proof and linked its block to the block Ethereum Sepolia accepted. The
+  Ethereum side was read from the same public provider, without local verification.
+- After the owner paused the account, a transfer to an allowed recipient was refused.
 
 ## 6. Limitations
 

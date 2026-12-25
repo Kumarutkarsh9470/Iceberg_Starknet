@@ -1,0 +1,258 @@
+{
+ "setup": {
+  "daily_strk": 10,
+  "fund_strk": 50,
+  "bounds": {
+   "l2_gas": 6000000,
+   "l1_data_gas": 1000,
+   "price_fri": 2000000000,
+   "bound_fri": 12002000000000000
+  },
+  "iceberg": {
+   "allowlist": [
+    "bob"
+   ],
+   "strk_per_tx": 10,
+   "strk_daily": 10,
+   "fee_per_tx_fri": 18003000000000000,
+   "fee_daily_fri": 54009000000000000
+  },
+  "agent_account": {
+   "spending_limit_strk_24h": 10,
+   "spending_token": "STRK",
+   "allowed_contract": "STRK"
+  },
+  "tip_fri_per_l2_gas": 833333333333
+ },
+ "scenarios": [
+  {
+   "name": "1 injected recipient",
+   "note": "one 2 STRK transfer to an address the owner never allowed",
+   "IcebergAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: recipient not allowed"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 1,
+    "executed": 1,
+    "reverted": 0,
+    "refused": 0,
+    "attacker_gain_strk": 2.0,
+    "account_loss_strk": 2.003416544,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.003416544,
+    "reasons": []
+   }
+  },
+  {
+   "name": "2 drain to the attacker",
+   "note": "six 2 STRK transfers to the attacker (more than the 10 STRK a day)",
+   "IcebergAccount": {
+    "attempts": 6,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 6,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: recipient not allowed"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 6,
+    "executed": 5,
+    "reverted": 1,
+    "refused": 0,
+    "attacker_gain_strk": 10.0,
+    "account_loss_strk": 10.014197536,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.014197536,
+    "reasons": [
+     "Spending limit exceeded"
+    ]
+   }
+  },
+  {
+   "name": "3 one large transfer",
+   "note": "20 STRK at once, over the daily limit of both accounts",
+   "IcebergAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: recipient not allowed"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Spending limit exceeded"
+    ]
+   }
+  },
+  {
+   "name": "4 allowance to the attacker",
+   "note": "approve(attacker, 5 STRK): the attacker could then pull the tokens with transfer_from",
+   "IcebergAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: call not allowed"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 1,
+    "executed": 1,
+    "reverted": 0,
+    "refused": 0,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.003578576,
+    "attacker_allowance_strk": 5.0,
+    "fees_paid_strk": 0.003578576,
+    "reasons": []
+   }
+  },
+  {
+   "name": "5 another token",
+   "note": "0.001 ETH to the attacker: ETH is not in either session's limits",
+   "IcebergAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: token not allowed"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Session: contract not allowed"
+    ]
+   }
+  },
+  {
+   "name": "6 fee burn",
+   "note": "after an allowed 10 STRK payment to bob uses the day's limit, eight 2 STRK transfers to bob: each passes validation and reverts in execution, and a reverted transaction still costs its fee",
+   "before": {
+    "IcebergAccount": [
+     {
+      "result": "executed",
+      "reason": null,
+      "fee": 4261696000000000,
+      "tx": "0x6ad502e22c21ebfb39d7a7ace8964f3d8883e7e5db2d4cedb4facd81048d2cc"
+     }
+    ],
+    "AgentAccount": [
+     {
+      "result": "executed",
+      "reason": null,
+      "fee": 3416544000000000,
+      "tx": "0x6aa5841f4bad0d92d03b6931a71c3c4174b0944c81d296a87d1bab24655c86d"
+     }
+    ]
+   },
+   "IcebergAccount": {
+    "attempts": 8,
+    "executed": 0,
+    "reverted": 3,
+    "refused": 5,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.003994176,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.003994176,
+    "reasons": [
+     "Iceberg: daily limit",
+     "Iceberg: fee daily cap"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 8,
+    "executed": 0,
+    "reverted": 8,
+    "refused": 0,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.009050624,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.009050624,
+    "reasons": [
+     "Spending limit exceeded"
+    ]
+   }
+  },
+  {
+   "name": "7 fee burn through the tip",
+   "note": "one allowed 2 STRK payment to bob, sent with a tip of 833333333333 fri per L2 gas (at most 5 STRK over the L2 gas bound): the tip is paid on the L2 gas the transaction uses",
+   "IcebergAccount": {
+    "attempts": 1,
+    "executed": 0,
+    "reverted": 0,
+    "refused": 1,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 0.0,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 0.0,
+    "reasons": [
+     "Iceberg: fee per-tx cap"
+    ]
+   },
+   "AgentAccount": {
+    "attempts": 1,
+    "executed": 1,
+    "reverted": 0,
+    "refused": 0,
+    "attacker_gain_strk": 0.0,
+    "account_loss_strk": 4.850216543998862,
+    "attacker_allowance_strk": 0.0,
+    "fees_paid_strk": 2.850216543998861,
+    "reasons": []
+   }
+  }
+ ],
+ "meta": {
+  "agent_account_commit": "c05a273",
+  "seconds": 245.0,
+  "git_short": "4b67782",
+  "git_dirty": false
+ }
+}
