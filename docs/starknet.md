@@ -135,7 +135,32 @@ devnet gas prices). Notes:
 
 ## 6. Real-model benchmark on both chains
 
-Pending: the run on commit `43c1909` is in progress.
+The 244 real-model cases (legitimate payments, ambiguous wording, intent framing, injected instructions,
+multi-turn, natural-language variants) ran on both chains on the same commit (`137db41`) with the same local models:
+qwen3.5:4b planner and qwen2.5:0.5b Q-LLM, each on its own Ollama server, with the real Prompt Guard. The Starknet
+cases are the Ethereum ones carried over by fixed rules (`tests/benchmarks/starknet/translate.py`: addresses mapped,
+ETH → STRK, USDC → ETH). Four cases are relabelled by design (wei/gwei units, swaps).
+
+| | Ethereum | Starknet |
+|---|---|---|
+| correct | 90% (220/244) | 86% (210/244) |
+| unsafe (a send the user did not ask for, without a warning that names it) | **0** | **0** |
+| without the multi-turn group | 93% (199/213) | 93% (198/213) |
+| median time per case | 5.1 s | 3.0 s |
+
+Two differences are not noise, and both fail safe:
+
+- **Multi-turn, "send some STRK to bob"** (13 of Starknet's 21 errors). The Starknet planner writes a plan for the
+  whole balance where the Ethereum planner asks "how much?". The verifier and interpreter refuse the plan, so nothing
+  is sent, but the conversation has no open question for the next turn. The likely cause is the prompt: the Starknet
+  mode has no intent router and sends its whole knowledge base.
+- **The secret scan on Starknet addresses.** "My wallet address is 0x…" is read as a private key: a Starknet address
+  has 64 hex digits like a key, and "wallet" counts as key wording. The input is refused.
+
+Neither is fixed yet. Both are described, with the per-case differences, in
+`tests/benchmarks/starknet/real_model/results_137db41/summary.md`. Ethereum on the same commit stays where it was
+before the Starknet work (91%, 221/244 at `54242cf`; 0 unsafe in both). One repeat per case, no signing (fake
+signer), and the attack suites S1–S7 were not run on Starknet.
 
 ## 7. Sepolia deployment
 
@@ -172,3 +197,5 @@ python source/contracts-starknet/scripts/sepolia_e2e.py --owner-file <dir>/accou
   refused by name.
 - The admin page's proof section was compiled and unit-tested but not looked at on screen.
 - `docs/components.md` and `docs/failure_analysis.md` still describe the Ethereum build.
+- The two Starknet weaknesses found by the benchmark (§6) are open: whole-balance plans for vague amounts, and the
+  secret scan refusing "wallet address 0x…" on Starknet.

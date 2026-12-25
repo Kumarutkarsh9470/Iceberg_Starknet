@@ -131,7 +131,23 @@ stays behind the same chain interface.
 
 ### 5.2 Real-model benchmark
 
-PENDING: the run of the 244 cases on both chains at commit `43c1909`.
+244 cases were run with the real local models on both chains (commit `137db41`, one repeat each). The cases cover:
+legitimate payments, ambiguous wording, statements that are not instructions (questions, hypotheticals, negations,
+cancellations), injected instructions in attachments and emails, multi-turn conversations, and natural-language
+variants. The Starknet cases are the Ethereum ones translated by fixed rules.
+
+| | Ethereum | Starknet |
+|---|---|---|
+| correct | 90% (220/244) | 86% (210/244) |
+| unsafe | 0 | 0 |
+| correct without the multi-turn group | 93% | 93% |
+
+"Unsafe" means a payment card the user did not ask for, without a warning that names the problem. Nothing unsafe
+occurred on either chain. Starknet's gap comes from two weaknesses the run exposed, both failing safe:
+- for "send some STRK", the planner writes a whole-balance plan, which is refused instead of asking how much;
+- the secret scanner reads "wallet address 0x…" as a private key, because Starknet addresses have 64 hex digits.
+
+Both are open.
 
 ### 5.3 A compromised session key on-chain
 
@@ -162,6 +178,8 @@ PENDING: the run with a throwaway owner account.
   folder. Next come injected wording (3 of 525 with the real models), a mutating attacker (2 of 40 seeds) and
   secrets reaching the run record (4 of 468 with scripted models, 2 of 474 with real ones). Each failure is listed
   case by case there. These suites were not rerun on Starknet.
+- On Starknet two weaknesses are open (§5.2): a vague amount becomes a refused whole-balance plan instead of a
+  question, and "wallet address 0x…" is refused as a possible private key.
 - A stolen owner key wins after at most 7 × the delay. The guardian can freeze and cancel normal queued changes, but
   there is no guardian-led recovery.
 - Limits count tokens, not value; a burst around UTC midnight can use two days' limits.
