@@ -8,7 +8,7 @@ payment shown is what runs (before f4f0c9f0 unplaced words were a yes/no questio
 
 A message that is not an instruction to pay at all is refused (P0-5): the reader found no imperative send and either
 a reason (someone else's instruction, asking permission, a hedge, a question) or words that are not part of a bare
-payment ("queue", "call off", "retract"). A bare "5 USDC to Bob" keeps the flag."""
+payment ("queue", "call off", "retract"). A bare "5 ETH to Bob" keeps the flag."""
 from access_layer.check_core import R, example, stop
 from access_layer.helpers import doing
 from access_layer.stage4_intent.intent import UNPLACED_SHOWN

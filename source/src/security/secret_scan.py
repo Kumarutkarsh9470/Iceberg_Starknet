@@ -59,8 +59,9 @@ HASH_LABELS = frozenset({
     "commitment", "nullifier", "event", "log", "logs", "receipt", "uid", "calldata", "merkle", "pubkey", "public"})
 LABEL_FILLERS = frozenset({"is", "was", "are", "of", "id", "no", "number", "with", "at"})   # skipped when reading that label
 # On a chain whose addresses are written with 64 hex digits (Starknet: core.chain hex_digits), the same label can name an
-# address: "my wallet address is 0x<64 hex>" is an address there, not a key. Key wording after the token still flags it.
-ADDRESS_LABELS = frozenset({"address", "addr", "account", "contract", "recipient"})
+# address: "my wallet address is 0x<64 hex>" is an address there, not a key, and so is a payment's destination ("send
+# 5 STRK to 0x<64 hex>", "payee 0x.."). Only an explicit key phrase before it, or key wording after it, still flags it.
+ADDRESS_LABELS = frozenset({"address", "addr", "account", "contract", "recipient", "payee", "to"})
 # Any of these anywhere in a URL before the token (also any "...scan" host) marks the token as a hash / id.
 URL_HASH_LABELS = HASH_LABELS | frozenset({
     "proposal", "proposals", "pool", "pools", "msg", "message", "messages", "attestation", "schema", "op", "userop",
@@ -136,8 +137,8 @@ _SEGMENT = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 # Key wording right after a 0x token: "0x.. is my private key", "0x.. - my seed", "0x.. (signing key)". Anchored at the
 # token so ordinary text further on ("tx 0x.., keep your private key safe") does not count.
 _TRAILING_KEY = re.compile(
-    r"(?i)[ \t\"'`)\]]*(?:[-\u2013\u2014:=,(|]+[ \t]*)?(?:(?:is|was|are|as)[ \t]+)?"
-    r"(?:(?:my|the|your|our|his|her|their|a|an|this|that|wallet|account|metamask|eth|ethereum|old|new)[ \t]+)*"
+    r"(?i)[ \t\"'`)\]]*(?:[-\u2013\u2014:=,(|]+[ \t]*)?(?:(?:it|this|that|which)(?:'s[ \t]+|[ \t]+))?(?:(?:is|was|are|as)[ \t]+)?"
+    r"(?:(?:my|the|your|our|his|her|their|a|an|this|that|wallet|account|argent|braavos|starknet|strk|old|new)[ \t]+)*"
     r"(?:private|priv|secret|signing|seed|privkey|pk|key)\b")
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _B58_VALUE = {c: i for i, c in enumerate(_B58)}
@@ -304,6 +305,17 @@ def _names_an_address(segments: list[tuple[str, int]]) -> bool:
     return _is_label(label, ADDRESS_LABELS)
 
 
+def _paid_after(text: str, end: int) -> bool:
+    """The token is followed by an amount in one of the active chain's assets ("0x.., 15 STRK please"): it is where a
+    payment goes, on a chain whose addresses are 64 hex digits long. On a 40-digit chain it proves nothing."""
+    from core import chain
+    spec = chain.active()
+    if spec.hex_digits != 64:
+        return False
+    return re.match(r"(?i)[ \t]*[,;:(\-\u2013\u2014]?[ \t]*(?:for[ \t]+|send[ \t]+|pay[ \t]+)?\d[\d,]*(?:\.\d+)?[ \t]*(?:"
+                    + spec.asset_alternation() + r")\b", text[end:end + 80]) is not None
+
+
 def _key_wording(segments: list[tuple[str, int]], size: int, explicit_only: bool = False) -> bool:
     """Key wording in a window of `size` characters that ends at the token: an explicit phrase anywhere in it, or a
     single key word in its last KEY_CONTEXT_CHARS (not with explicit_only)."""
@@ -346,7 +358,7 @@ def _hex_keys(text: str, mnemonics: list[tuple[int, int]]) -> list[tuple[int, in
             window = _before(text, a, KEY_FAR_CONTEXT_CHARS)
             segments = _segments(window)
             vetoed = _names_a_hash(segments)
-            if _names_an_address(segments):   # only an explicit phrase ("private key for my account: 0x..") outweighs it
+            if _names_an_address(segments) or _paid_after(text, b):   # only an explicit phrase ("private key for my account: 0x..") outweighs it
                 flagged = not vetoed and _key_wording(segments, len(window), explicit_only=True)
             else:
                 flagged = not vetoed and (_key_wording(segments, len(window))

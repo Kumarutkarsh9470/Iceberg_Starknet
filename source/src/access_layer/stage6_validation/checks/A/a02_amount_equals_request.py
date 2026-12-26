@@ -71,7 +71,7 @@ def check(c, results):
     else:
         res = _merge(found, "each amount equals the one it cites in your words, in base units") if (it["amounts"] or found) else R("NA", "no amount in your words")
         if it["allocation_issue"]:
-            found.append(R("CLARIFY", f"{it['allocation_issue']}", "ALLOCATION_UNCLEAR", "Which amount goes to whom? Please write it as, for example, '20 USDC to Bob and 30 USDC to Alice'.",
+            found.append(R("CLARIFY", f"{it['allocation_issue']}", "ALLOCATION_UNCLEAR", "Which amount goes to whom? Please write it as, for example, '20 ETH to Bob and 30 ETH to Alice'.",
                         ask={"slot": "restate"}))
             res = _merge(found, "")
     amb = [a for a in it["amounts"] if a.get("ambiguous")]

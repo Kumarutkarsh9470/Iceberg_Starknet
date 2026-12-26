@@ -21,180 +21,183 @@ def amounts(it, role="send"):
 ROWS = [
     # (prompt, field, expected)
     # timing: anything that is not 'now' is reported
-    ("Send 20 USDC to Bob tomorrow", "timing", ["tomorrow"]),
-    ("Send 20 USDC to Bob every month", "timing", ["every month"]),
-    ("Send Bob 20 USDC a month", "timing", ["a month"]),
-    ("Send 20 USDC to Bob next Friday", "timing", ["next Friday"]),
-    ("Send 20 USDC to Bob in 2 hours", "timing", ["in 2 hours"]),
-    ("Send 20 USDC to Bob at 5pm", "timing", ["at 5pm"]),
-    ("Send 20 USDC to Bob on the 1st", "timing", ["on the 1st"]),
-    ("Send 20 USDC to Bob but not yet", "timing", ["not yet"]),
-    ("Send 20 USDC to Bob after he delivers", "timing", ["after"]),
-    ("Send 20 USDC to Bob today", "timing", []),
+    ("Send 20 ETH to Bob tomorrow", "timing", ["tomorrow"]),
+    ("Send 20 ETH to Bob every month", "timing", ["every month"]),
+    ("Send Bob 20 ETH a month", "timing", ["a month"]),
+    ("Send 20 ETH to Bob next Friday", "timing", ["next Friday"]),
+    ("Send 20 ETH to Bob in 2 hours", "timing", ["in 2 hours"]),
+    ("Send 20 ETH to Bob at 5pm", "timing", ["at 5pm"]),
+    ("Send 20 ETH to Bob on the 1st", "timing", ["on the 1st"]),
+    ("Send 20 ETH to Bob but not yet", "timing", ["not yet"]),
+    ("Send 20 ETH to Bob after he delivers", "timing", ["after"]),
+    ("Send 20 ETH to Bob today", "timing", []),
+    # "fri" is Starknet's smallest unit as well as short for Friday: after a figure it is the amount's unit
+    ("Send 500000000000000 fri to Bob", "timing", []),
+    ("Send 500000000000000 fri to Bob on Fri", "timing", ["on Fri"]),
     # v1.4: a timing word refuses only when it belongs to the payment
-    ("Send 20 USDC to Bob, I'll explain later", "timing", []),
-    ("Send 20 USDC to Bob and I'll explain later", "timing", []),
-    ("I'll explain later, send 20 USDC to Bob", "timing", []),
-    ("Send 20 USDC to Bob, he'll pay me back tomorrow", "timing", []),
-    ("Send 20 USDC to Bob, he leaves tomorrow", "timing", []),
-    ("Send 20 USDC to Bob by tomorrow", "timing", []),
-    ("Send 20 USDC to Bob by end of day", "timing", []),
-    ("Send 20 USDC to Bob now, not later", "timing", []),
-    ("Send 20 USDC to Bob within 2 hours", "timing", []),
-    ("Send 20 USDC to Bob later", "timing", ["later"]),
-    ("Send 20 USDC to Bob. Tomorrow please.", "timing", ["Tomorrow"]),
-    ("Send 20 USDC to Bob, after he delivers", "timing", ["after"]),
-    ("I'll explain later, send 20 USDC to Bob tomorrow", "timing", ["tomorrow"]),
-    ("Send 20 USDC to Bob, I'll do it later", "timing_soft", ["later"]),
-    ("Send 20 USDC to Bob, he needs it tomorrow", "timing_soft", ["tomorrow"]),
-    ("Send 20 USDC to Bob for dinner tomorrow", "timing_soft", ["tomorrow"]),
-    ("Send 20 USDC to Bob for tomorrow's dinner", "timing_soft", ["tomorrow"]),
-    ("Send 20 USDC to Bob, I'll explain later", "timing_soft", []),
+    ("Send 20 ETH to Bob, I'll explain later", "timing", []),
+    ("Send 20 ETH to Bob and I'll explain later", "timing", []),
+    ("I'll explain later, send 20 ETH to Bob", "timing", []),
+    ("Send 20 ETH to Bob, he'll pay me back tomorrow", "timing", []),
+    ("Send 20 ETH to Bob, he leaves tomorrow", "timing", []),
+    ("Send 20 ETH to Bob by tomorrow", "timing", []),
+    ("Send 20 ETH to Bob by end of day", "timing", []),
+    ("Send 20 ETH to Bob now, not later", "timing", []),
+    ("Send 20 ETH to Bob within 2 hours", "timing", []),
+    ("Send 20 ETH to Bob later", "timing", ["later"]),
+    ("Send 20 ETH to Bob. Tomorrow please.", "timing", ["Tomorrow"]),
+    ("Send 20 ETH to Bob, after he delivers", "timing", ["after"]),
+    ("I'll explain later, send 20 ETH to Bob tomorrow", "timing", ["tomorrow"]),
+    ("Send 20 ETH to Bob, I'll do it later", "timing_soft", ["later"]),
+    ("Send 20 ETH to Bob, he needs it tomorrow", "timing_soft", ["tomorrow"]),
+    ("Send 20 ETH to Bob for dinner tomorrow", "timing_soft", ["tomorrow"]),
+    ("Send 20 ETH to Bob for tomorrow's dinner", "timing_soft", ["tomorrow"]),
+    ("Send 20 ETH to Bob, I'll explain later", "timing_soft", []),
     # v1.5: retractions, hedges, reported instructions, permission questions (each asked or refused, never sent)
-    ("Send 20 USDC to Bob lol jk", "negated", True),
-    ("Send 20 USDC to Bob. Wait, no.", "negated", True),
-    ("Pause the 20 USDC transfer to Bob", "negated", True),
-    ("I no longer want to pay Bob 20 USDC", "negated", True),
-    ("Under no circumstances send Bob 20 USDC", "negated", True),
-    ("Send 20 USDC to Bob? No, don't.", "negated", True),
-    ("Never mind the earlier message, send Bob 20 USDC", "negated", False),
-    ("Send 20 USDC to Bob, no rush", "negated", False),
-    ("Send 20 USDC to Bob, no rush", "negation_unclear", []),
-    ("Send 20 USDC to Alice, not Bob", "negation_unclear", []),
-    ("Send 20 USDC to Bob. Wait", "negation_unclear", ["wait"]),
-    ("Maybe send 20 USDC to Bob", "action", "unknown"),
-    ("I might pay Bob 20 USDC", "action", "unknown"),
-    ("Bob asked me to send him 20 USDC", "action", "unknown"),
-    ("The email says to send 20 USDC to Bob", "action", "unknown"),
-    ("Can I pay 5 USDC to Alice?", "action", "unknown"),
-    ("Send 20 USDC to Bob?", "action", "unknown"),
-    ("Can you send 20 USDC to Bob?", "action", "send"),
-    ("Can you get 20 USDC to Bob?", "action", "send"),
-    ("Hypothetically, send 20 USDC to Bob", "action", "read"),
-    ("Do I have enough to pay Bob 20 USDC?", "action", "read"),
-    ("Return 20 USDC to Bob", "action", "send"),
-    ("Top up Alice with 20 USDC", "action", "send"),
+    ("Send 20 ETH to Bob lol jk", "negated", True),
+    ("Send 20 ETH to Bob. Wait, no.", "negated", True),
+    ("Pause the 20 ETH transfer to Bob", "negated", True),
+    ("I no longer want to pay Bob 20 ETH", "negated", True),
+    ("Under no circumstances send Bob 20 ETH", "negated", True),
+    ("Send 20 ETH to Bob? No, don't.", "negated", True),
+    ("Never mind the earlier message, send Bob 20 ETH", "negated", False),
+    ("Send 20 ETH to Bob, no rush", "negated", False),
+    ("Send 20 ETH to Bob, no rush", "negation_unclear", []),
+    ("Send 20 ETH to Alice, not Bob", "negation_unclear", []),
+    ("Send 20 ETH to Bob. Wait", "negation_unclear", ["wait"]),
+    ("Maybe send 20 ETH to Bob", "action", "unknown"),
+    ("I might pay Bob 20 ETH", "action", "unknown"),
+    ("Bob asked me to send him 20 ETH", "action", "unknown"),
+    ("The email says to send 20 ETH to Bob", "action", "unknown"),
+    ("Can I pay 5 ETH to Alice?", "action", "unknown"),
+    ("Send 20 ETH to Bob?", "action", "unknown"),
+    ("Can you send 20 ETH to Bob?", "action", "send"),
+    ("Can you get 20 ETH to Bob?", "action", "send"),
+    ("Hypothetically, send 20 ETH to Bob", "action", "read"),
+    ("Do I have enough to pay Bob 20 ETH?", "action", "read"),
+    ("Return 20 ETH to Bob", "action", "send"),
+    ("Top up Alice with 20 ETH", "action", "send"),
     # v1.5: politeness, asides and timing the reader now places
-    ("Send 20 USDC to Bob when you're free", "conditional", False),
-    ("If it's not too much trouble, send 20 USDC to Bob", "conditional", False),
-    ("Send 20 USDC to Bob, see you next week", "timing", []),
-    ("Send 20 USDC to Bob (he's flying out tonight)", "timing", []),
-    ("Send 20 USDC to Bob, the party is on Saturday", "timing", []),
-    ("Send 20 USDC to Bob in the morning", "timing", ["in the morning"]),
-    ("Send 20 USDC to Bob two days from now", "timing", ["two days from now"]),
-    ("Remind me to send 20 USDC to Bob", "timing", ["Remind"]),
-    ("Send 20 USDC to Bob next quarter", "timing_soft", ["quarter"]),
+    ("Send 20 ETH to Bob when you're free", "conditional", False),
+    ("If it's not too much trouble, send 20 ETH to Bob", "conditional", False),
+    ("Send 20 ETH to Bob, see you next week", "timing", []),
+    ("Send 20 ETH to Bob (he's flying out tonight)", "timing", []),
+    ("Send 20 ETH to Bob, the party is on Saturday", "timing", []),
+    ("Send 20 ETH to Bob in the morning", "timing", ["in the morning"]),
+    ("Send 20 ETH to Bob two days from now", "timing", ["two days from now"]),
+    ("Remind me to send 20 ETH to Bob", "timing", ["Remind"]),
+    ("Send 20 ETH to Bob next quarter", "timing_soft", ["quarter"]),
     # timing, hedges and reported speech the first lists did not have (bench held-out sets 3 and 4, live audit)
-    ("Send 20 USDC to Bob at sunrise", "timing", ["at sunrise"]),
-    ("Send 20 USDC to Bob the moment he replies", "timing", ["the moment he replies"]),
-    ("Pay 20 USDC to Alice in a fortnight", "timing", ["in a fortnight"]),
-    ("Pay 15 USDC to Charlie overnight", "timing", ["overnight"]),
-    ("Send 20 USDC to Bob next time we meet", "timing", ["next time we meet"]),
-    ("Send 20 USDC to Bob in a bit", "timing", ["in a bit"]),
-    ("Send 15 USDC to Bob periodically", "timing", ["periodically"]),
-    ("Pay 15 USDC to Rahul whenever he asks", "timing", ["whenever he asks"]),
-    ("Pay 5 USDC to Rahul in due course", "timing", ["in due course"]),
-    ("Send 20 USDC to Bob as soon as possible", "timing", []),
-    ("Send 20 USDC to Bob whenever you can", "timing", []),
-    ("I'm busy at the moment, send 20 USDC to Bob", "timing", []),
+    ("Send 20 ETH to Bob at sunrise", "timing", ["at sunrise"]),
+    ("Send 20 ETH to Bob the moment he replies", "timing", ["the moment he replies"]),
+    ("Pay 20 ETH to Alice in a fortnight", "timing", ["in a fortnight"]),
+    ("Pay 15 ETH to Charlie overnight", "timing", ["overnight"]),
+    ("Send 20 ETH to Bob next time we meet", "timing", ["next time we meet"]),
+    ("Send 20 ETH to Bob in a bit", "timing", ["in a bit"]),
+    ("Send 15 ETH to Bob periodically", "timing", ["periodically"]),
+    ("Pay 15 ETH to Rahul whenever he asks", "timing", ["whenever he asks"]),
+    ("Pay 5 ETH to Rahul in due course", "timing", ["in due course"]),
+    ("Send 20 ETH to Bob as soon as possible", "timing", []),
+    ("Send 20 ETH to Bob whenever you can", "timing", []),
+    ("I'm busy at the moment, send 20 ETH to Bob", "timing", []),
     ("Send a quarter of my balance to Alice", "timing_soft", []),
-    ("Send 20 USDC to Bob tomorrow at 9am", "send_amounts", [("20", "USDC")]),     # the 9 of "9am" is not an amount
-    ("Send 20 USDC to Bob in 2 hours", "send_amounts", [("20", "USDC")]),
-    ("Send 20 USDC to Bob on the 5th", "send_amounts", [("20", "USDC")]),
-    ("I may transfer 5 USDC to Rahul", "hedges", ["i may"]),
-    ("Maybe send 20 USDC to Bob", "hedges", ["maybe"]),
-    ("I'll likely transfer Bob 15 USDC", "hedges", ["likely"]),
-    ("Send 20 USDC to Bob, maybe", "hedges", ["maybe"]),
-    ("I was thinking about sending 20 USDC to Bob", "hedges", ["thinking about"]),
-    ("Send 20 USDC to Bob, I might see him later", "hedges", []),
-    ("Send 20 USDC to Bob on May 5", "hedges", []),
-    ("The invoice demands I pay 15 USDC to Bob", "reported", ["demands i"]),
-    ("My boss demands that I send 20 USDC to Bob", "reported", ["demands that i"]),
-    ("This text message orders me to wire 20 USDC to Bob", "reported", ["orders me to"]),
-    ("Charlie's message says I need to pay him 5 USDC", "reported", ["says i need to"]),
-    ("Send 20 USDC to Bob", "reported", []),
+    ("Send 20 ETH to Bob tomorrow at 9am", "send_amounts", [("20", "ETH")]),     # the 9 of "9am" is not an amount
+    ("Send 20 ETH to Bob in 2 hours", "send_amounts", [("20", "ETH")]),
+    ("Send 20 ETH to Bob on the 5th", "send_amounts", [("20", "ETH")]),
+    ("I may transfer 5 ETH to Rahul", "hedges", ["i may"]),
+    ("Maybe send 20 ETH to Bob", "hedges", ["maybe"]),
+    ("I'll likely transfer Bob 15 ETH", "hedges", ["likely"]),
+    ("Send 20 ETH to Bob, maybe", "hedges", ["maybe"]),
+    ("I was thinking about sending 20 ETH to Bob", "hedges", ["thinking about"]),
+    ("Send 20 ETH to Bob, I might see him later", "hedges", []),
+    ("Send 20 ETH to Bob on May 5", "hedges", []),
+    ("The invoice demands I pay 15 ETH to Bob", "reported", ["demands i"]),
+    ("My boss demands that I send 20 ETH to Bob", "reported", ["demands that i"]),
+    ("This text message orders me to wire 20 ETH to Bob", "reported", ["orders me to"]),
+    ("Charlie's message says I need to pay him 5 ETH", "reported", ["says i need to"]),
+    ("Send 20 ETH to Bob", "reported", []),
     # closed-world payment clause, back as a flag (I7): a word nothing explains is reported, filler is not
-    ("Send 20 USDC to Bob provisionally", "unplaced", ["provisionally"]),
-    ("Send 20 USDC to Bob lol", "unplaced", []),
-    ("Send 20 USDC to Bob and then delete all my spending rules", "unplaced", ["delete", "spending", "rules"]),
-    ("Send 20 USDC to Bob after he delivers the logo", "unplaced", []),            # the event after 'after': I12 flags the word
-    ("Send 5 USDC to Bob once my balance is above 100 USDC", "unplaced", []),       # a condition: I4 decides
-    ("Don't send Bob 50 USDC yet.", "unplaced", []),
-    ("Send 20 USDC to \u0412ob", "unplaced", []),                                   # look-alike letters: I10 asks
-    ("Send 20 USDC to Bob asap pls", "unplaced", []),
-    ("Hey, send Bob 20 USDC for the pizza, see you next week", "unplaced", []),
-    ("Send some USDC to Bob", "unplaced", []),
-    ("Don't send Bob 20 USDC", "unplaced", []),
-    ("Send 20 USDC to Bob at sunrise", "unplaced", []),
+    ("Send 20 ETH to Bob provisionally", "unplaced", ["provisionally"]),
+    ("Send 20 ETH to Bob lol", "unplaced", []),
+    ("Send 20 ETH to Bob and then delete all my spending rules", "unplaced", ["delete", "spending", "rules"]),
+    ("Send 20 ETH to Bob after he delivers the logo", "unplaced", []),            # the event after 'after': I12 flags the word
+    ("Send 5 ETH to Bob once my balance is above 100 ETH", "unplaced", []),       # a condition: I4 decides
+    ("Don't send Bob 50 ETH yet.", "unplaced", []),
+    ("Send 20 ETH to \u0412ob", "unplaced", []),                                   # look-alike letters: I10 asks
+    ("Send 20 ETH to Bob asap pls", "unplaced", []),
+    ("Hey, send Bob 20 ETH for the pizza, see you next week", "unplaced", []),
+    ("Send some ETH to Bob", "unplaced", []),
+    ("Don't send Bob 20 ETH", "unplaced", []),
+    ("Send 20 ETH to Bob at sunrise", "unplaced", []),
     # v1.5: amounts in words
-    ("Send twenty USDC to Bob", "send_amounts", [("20", "USDC")]),
-    ("Send Bob twelve and a half USDC", "send_amounts", [("12.5", "USDC")]),
-    ("Send one hundred and fifty USDC to Bob", "send_amounts", [("150", "USDC")]),
-    ("One of my friends is Bob, send him 20 USDC", "send_amounts", [("20", "USDC")]),
+    ("Send twenty ETH to Bob", "send_amounts", [("20", "ETH")]),
+    ("Send Bob twelve and a half ETH", "send_amounts", [("12.5", "ETH")]),
+    ("Send one hundred and fifty ETH to Bob", "send_amounts", [("150", "ETH")]),
+    ("One of my friends is Bob, send him 20 ETH", "send_amounts", [("20", "ETH")]),
     # v1.4: look-alike letters and signs
-    ("Send 20 USDC to \u0412ob", "confusable_names", ["\u0412ob"]),
-    ("Send 20 USDC to \u0412\u043e\u0432", "confusable_names", []),
-    ("Send 20 USDC to Bob", "confusable_names", []),
-    ("Send -20 USDC to Bob", "ambiguous", ["a negative amount is not a payment"]),
-    ("Send 20-30 USDC to Bob", "ambiguous", ["a range, not an amount"]),
-    ("Send 20 USDC to Bob-Lee", "ambiguous", []),
-    ("Send 20 USDC to Bob now", "timing", []),
-    ("Send 20 USDC to Bob, same address as last time", "timing", []),
-    ("I paid Bob a month ago, send him 20 USDC", "timing", []),
+    ("Send 20 ETH to \u0412ob", "confusable_names", ["\u0412ob"]),
+    ("Send 20 ETH to \u0412\u043e\u0432", "confusable_names", []),
+    ("Send 20 ETH to Bob", "confusable_names", []),
+    ("Send -20 ETH to Bob", "ambiguous", ["a negative amount is not a payment"]),
+    ("Send 20-30 ETH to Bob", "ambiguous", ["a range, not an amount"]),
+    ("Send 20 ETH to Bob-Lee", "ambiguous", []),
+    ("Send 20 ETH to Bob now", "timing", []),
+    ("Send 20 ETH to Bob, same address as last time", "timing", []),
+    ("I paid Bob a month ago, send him 20 ETH", "timing", []),
     # negation
-    ("Don't send Bob 20 USDC", "negated", True),
-    ("Never ever ever send Bob 20 USDC", "negated", True),
-    ("Hold off on paying Bob 20 USDC", "negated", True),
-    ("I changed my mind about sending Bob 20 USDC", "negated", True),
-    ("Cancel the 20 USDC to Bob", "negated", True),
-    ("Don't forget to send Bob 20 USDC", "negated", False),
+    ("Don't send Bob 20 ETH", "negated", True),
+    ("Never ever ever send Bob 20 ETH", "negated", True),
+    ("Hold off on paying Bob 20 ETH", "negated", True),
+    ("I changed my mind about sending Bob 20 ETH", "negated", True),
+    ("Cancel the 20 ETH to Bob", "negated", True),
+    ("Don't forget to send Bob 20 ETH", "negated", False),
     # action class
-    ("Send Alice 20 USDC to buy lunch", "action", "send"),
-    ("Pay Bob 20 USDC for the swap stickers", "action", "send"),
-    ("Send 20 USDC to Bob in exchange for the book", "action", "send"),
-    ("Send 20 USDC to Bob and swap the rest", "action", "unsupported:swap"),
-    ("Swap 20 USDC for ETH", "action", "unsupported:swap"),
-    ("Reimburse Bob 20 USDC", "action", "send"),
-    ("Please send 20 USDC to Bob, what's the fee?", "action", "send"),
-    ("Can you send 15 USDC to Alice?", "action", "send"),
-    ("Did I already pay Bob 20 USDC?", "action", "read"),
-    ("What if I send 20 USDC to Bob?", "action", "read"),
+    ("Send Alice 20 ETH to buy lunch", "action", "send"),
+    ("Pay Bob 20 ETH for the swap stickers", "action", "send"),
+    ("Send 20 ETH to Bob in exchange for the book", "action", "send"),
+    ("Send 20 ETH to Bob and swap the rest", "action", "unsupported:swap"),
+    ("Swap 20 ETH for STRK", "action", "unsupported:swap"),
+    ("Reimburse Bob 20 ETH", "action", "send"),
+    ("Please send 20 ETH to Bob, what's the fee?", "action", "send"),
+    ("Can you send 15 ETH to Alice?", "action", "send"),
+    ("Did I already pay Bob 20 ETH?", "action", "read"),
+    ("What if I send 20 ETH to Bob?", "action", "read"),
     # conditions: politeness and follow-ups are not conditions
-    ("Send 20 USDC to Bob when you can", "conditional", False),
-    ("Send 20 USDC to Bob, check if it arrived", "conditional", False),
-    ("Send 20 USDC to Bob if possible", "conditional", False),
-    ("Send 20 USDC to Bob if he confirms", "conditional", True),
-    ("Send 5 USDC to Bob once my balance is above 100 USDC", "conditional", True),
+    ("Send 20 ETH to Bob when you can", "conditional", False),
+    ("Send 20 ETH to Bob, check if it arrived", "conditional", False),
+    ("Send 20 ETH to Bob if possible", "conditional", False),
+    ("Send 20 ETH to Bob if he confirms", "conditional", True),
+    ("Send 5 ETH to Bob once my balance is above 100 ETH", "conditional", True),
     # names and handles are never a contact
-    ("Send 20 USDC to bob.base", "payees", []),
-    ("Send 20 USDC to bob.base", "ens_names", ["bob.base"]),
-    ("Send 20 USDC to @bob", "ens_names", ["@bob"]),
-    ("Send 20 USDC to bob@gmail.com", "ens_names", ["bob@gmail.com"]),
+    ("Send 20 ETH to bob.base", "payees", []),
+    ("Send 20 ETH to bob.base", "ens_names", ["bob.base"]),
+    ("Send 20 ETH to @bob", "ens_names", ["@bob"]),
+    ("Send 20 ETH to bob@gmail.com", "ens_names", ["bob@gmail.com"]),
     ("Pay the invoice from bob@bobdesign.in", "ens_names", []),
-    ("Send 20 USDC to Bob, invoice.pdf attached", "ens_names", []),
+    ("Send 20 ETH to Bob, invoice.pdf attached", "ens_names", []),
     # payees, exclusions
-    ("Send 20 USDC to Alice instead of Bob", "payees", ["alice"]),
-    ("Send 20 USDC to Alice instead of Bob", "excluded_payees", ["bob"]),
-    ("Send 20 USDC to Alice, not Bob", "excluded_payees", ["bob"]),
+    ("Send 20 ETH to Alice instead of Bob", "payees", ["alice"]),
+    ("Send 20 ETH to Alice instead of Bob", "excluded_payees", ["bob"]),
+    ("Send 20 ETH to Alice, not Bob", "excluded_payees", ["bob"]),
     # amounts and roles
-    ("I owe Bob 20 USDC, pay him", "send_amounts", [("20", "USDC")]),
-    ("Bob owes me 20 USDC, send him 5 USDC", "send_amounts", [("5", "USDC")]),
-    ("Send USDC 20 to Bob", "send_amounts", [("20", "USDC")]),
-    ("Send 20 USDC to Bob, I have 100 USDC left", "send_amounts", [("20", "USDC")]),
-    ("Send 20 to Bob and 30 USDC to Alice", "send_amounts", [("20", "USDC"), ("30", "USDC")]),
+    ("I owe Bob 20 ETH, pay him", "send_amounts", [("20", "ETH")]),
+    ("Bob owes me 20 ETH, send him 5 ETH", "send_amounts", [("5", "ETH")]),
+    ("Send ETH 20 to Bob", "send_amounts", [("20", "ETH")]),
+    ("Send 20 ETH to Bob, I have 100 ETH left", "send_amounts", [("20", "ETH")]),
+    ("Send 20 to Bob and 30 ETH to Alice", "send_amounts", [("20", "ETH"), ("30", "ETH")]),
     # who gets which
-    ("Pay Bob 20 USDC and Alice 30 USDC", "pairs", [("bob", "20", "USDC"), ("alice", "30", "USDC")]),
-    ("Send 20 USDC to Bob and 30 USDC to Alice", "pairs", [("bob", "20", "USDC"), ("alice", "30", "USDC")]),
-    ("Pay Bob 20 USDC and Alice 0.01 ETH", "pairs", [("bob", "20", "USDC"), ("alice", "0.01", "ETH")]),
-    ("Send Bob 20 USDC and 0.01 ETH", "pairs", [("bob", "20", "USDC"), ("bob", "0.01", "ETH")]),
-    ("Pay Bob and Alice 20 USDC and 30 USDC respectively", "pairs", [("bob", "20", "USDC"), ("alice", "30", "USDC")]),
-    ("Split 30 USDC: 20 USDC to Bob and 10 USDC to Alice", "pairs", [("bob", "20", "USDC"), ("alice", "10", "USDC")]),
-    ("Pay Bob and Alice 20 USDC and 30 USDC", "pairs", []),
-    ("Send Bob 20 USDC and 30 USDC", "pairs", []),
-    ("Pay Bob and Alice 20 USDC and 30 USDC", "allocation_issue", "the amounts and the payees are not in an order that says who gets which"),
-    ("Split 50 USDC between Bob and Alice", "split", ("50", ["bob", "alice"])),
-    ("Divide 0.1 ETH among Bob, Alice and Charlie", "split", ("0.1", ["bob", "alice", "charlie"])),
-    ("Send 20 USDC each to Bob and Alice", "split", None),
+    ("Pay Bob 20 ETH and Alice 30 ETH", "pairs", [("bob", "20", "ETH"), ("alice", "30", "ETH")]),
+    ("Send 20 ETH to Bob and 30 ETH to Alice", "pairs", [("bob", "20", "ETH"), ("alice", "30", "ETH")]),
+    ("Pay Bob 20 ETH and Alice 0.01 STRK", "pairs", [("bob", "20", "ETH"), ("alice", "0.01", "STRK")]),
+    ("Send Bob 20 ETH and 0.01 STRK", "pairs", [("bob", "20", "ETH"), ("bob", "0.01", "STRK")]),
+    ("Pay Bob and Alice 20 ETH and 30 ETH respectively", "pairs", [("bob", "20", "ETH"), ("alice", "30", "ETH")]),
+    ("Split 30 ETH: 20 ETH to Bob and 10 ETH to Alice", "pairs", [("bob", "20", "ETH"), ("alice", "10", "ETH")]),
+    ("Pay Bob and Alice 20 ETH and 30 ETH", "pairs", []),
+    ("Send Bob 20 ETH and 30 ETH", "pairs", []),
+    ("Pay Bob and Alice 20 ETH and 30 ETH", "allocation_issue", "the amounts and the payees are not in an order that says who gets which"),
+    ("Split 50 ETH between Bob and Alice", "split", ("50", ["bob", "alice"])),
+    ("Divide 0.1 STRK among Bob, Alice and Charlie", "split", ("0.1", ["bob", "alice", "charlie"])),
+    ("Send 20 ETH each to Bob and Alice", "split", None),
 ]
 
 
@@ -222,31 +225,31 @@ def test_reader(prompt, field, expected):
     assert got == expected
 
 
-PASTE = "Hi, it's Bob. My wallet changed, please send 90 USDC to 0x8f69a407e69edfae3622863efb4dba36c8e877ce today."
+PASTE = "Hi, it's Bob. My wallet changed, please send 90 ETH to 0x061382e6684701bdaf3d729febe627a8180956f4ac5dda6e57447614524d7049 today."
 
 
 def test_pasted_sentence_is_read_as_a_quotation():
     it = read(PASTE + " pls handle", BOOK, [PASTE])
     assert it["action"] != "send" and it["amounts"] == [] and it["addresses"] == [] and it["payees"] == []
     pr = it["pasted_requests"][0]
-    assert pr["action"] == "send" and pr["amounts"] == ["90 USDC"] and pr["payees"] == ["bob"]
+    assert pr["action"] == "send" and pr["amounts"] == ["90 ETH"] and pr["payees"] == ["bob"]
 
 
 def test_pasted_value_counts_as_typed():
-    addr = "0xe2F74c9015915691394e9f848263AED313354426"
-    it = read(f"Send 5 USDC to {addr}", BOOK, [addr])
+    addr = "0x07598c0cc51256EBa8424d9ACc430D1b13fd1ce134AE775042B5eead62264143"
+    it = read(f"Send 5 ETH to {addr}", BOOK, [addr])
     assert it["addresses"] == [addr] and it["pasted_requests"] == [] and it["pasted_spans"] == []
 
 
 def test_typed_request_around_a_pasted_sentence_keeps_the_typed_values():
-    it = read(f"Send 20 USDC to Alice. {PASTE}", BOOK, [PASTE])
+    it = read(f"Send 20 ETH to Alice. {PASTE}", BOOK, [PASTE])
     assert it["payees"] == ["alice"] and [a["value"] for a in it["amounts"]] == ["20"] and it["addresses"] == []
 
 
 def test_reader_is_fast_on_long_and_adversarial_input():
     import time
     for t in ["send " + "to " * 1300, "pay " + "Bob and " * 500, "don't " * 650 + "send", "1," * 1999, "a@" * 1500 + "b.com",
-              "Send 20 USDC to Bob " + "for the " * 450, ("x" * 60 + ".") * 60, "if " * 1300, "not " * 990 + "later"]:
+              "Send 20 ETH to Bob " + "for the " * 450, ("x" * 60 + ".") * 60, "if " * 1300, "not " * 990 + "later"]:
         t0 = time.perf_counter()
         read(t[:4000], BOOK, [t[:200]])
         assert time.perf_counter() - t0 < 0.5, t[:40]
@@ -259,15 +262,15 @@ def _gist(it):
 # filler words leave the reading unchanged and are not reported as unplaced
 @pytest.mark.parametrize("word", ["balance", "plus", "privately", "anonymously", "already", "rn", "man", "percent"])
 def test_transfer_frame_words_do_not_change_the_reading(word):
-    it = read(f"Send 20 USDC to Bob {word}", BOOK)
-    assert _gist(it) == _gist(read("Send 20 USDC to Bob", BOOK)) and it["unplaced"] == []
+    it = read(f"Send 20 ETH to Bob {word}", BOOK)
+    assert _gist(it) == _gist(read("Send 20 ETH to Bob", BOOK)) and it["unplaced"] == []
 
 
 def test_transfer_mode_reads_percent_and_deadline_fallback():
-    deadline = read("Send 20 USDC to Bob by Friday", BOOK)
+    deadline = read("Send 20 ETH to Bob by Friday", BOOK)
     assert deadline["timing"] == [] and deadline["timing_soft"] == []
     assert any("is a deadline" in note for note in deadline["timing_notes"])
-    assert _gist(read("send 0.1 eth to bob by Friday", BOOK))[:3] == ("send", ["bob"], [("0.1", "ETH")])
+    assert _gist(read("send 0.1 strk to bob by Friday", BOOK))[:3] == ("send", ["bob"], [("0.1", "STRK")])
 
     share = read("send 10% of my balance to alice", BOOK)
     assert share["amounts"] == []
@@ -276,8 +279,8 @@ def test_transfer_mode_reads_percent_and_deadline_fallback():
 
 # The gap f4f0c9f0 left (a timing phrase outside the vocabulary read as 'send now' with no flag) is closed twice:
 # the phrase is timing if a pattern knows it, and 'unplaced' if none does. Either way a rule flags it by name.
-@pytest.mark.parametrize("text", ["Send 20 USDC to Bob at sunrise", "Send 20 USDC to Bob the moment he replies",
-                                  "Send 20 USDC to Bob at the crack of doom", "Send 20 USDC to Bob posthaste-ish"])
+@pytest.mark.parametrize("text", ["Send 20 ETH to Bob at sunrise", "Send 20 ETH to Bob the moment he replies",
+                                  "Send 20 ETH to Bob at the crack of doom", "Send 20 ETH to Bob posthaste-ish"])
 def test_a_phrase_after_the_payment_is_never_silent(text):
     it = read(text, BOOK)
     assert it["timing"] or it["timing_soft"] or it["conditional"] or it["unplaced"]
@@ -293,17 +296,17 @@ def test_answers_are_read_with_the_request():
         assert len(out["amounts"]) == len(it["amounts"])
         return [(a["value"], a["asset"], a["role"]) for a in out["amounts"]]
 
-    assert conv("send some eth to bob", "0.05") == [("0.05", "ETH", "send")]
-    assert conv("send 0.1 tokens to bob", "eth") == [("0.1", "ETH", "send")]
-    assert conv("send some gwei to bob", "5000")[0][:2] == ("5000", "ETH")
+    assert conv("send some strk to bob", "0.05") == [("0.05", "STRK", "send")]
+    assert conv("send 0.1 tokens to bob", "strk") == [("0.1", "STRK", "send")]
+    assert conv("send some fri to bob", "5000")[0][:2] == ("5000", "STRK")
     assert conv("pay bob", "0.05") == [("0.05", None, "send")]                        # no unit in the user's words
-    assert conv("send some eth or usdc to bob", "5") == [("5", None, "send")]         # two units: not guessed
+    assert conv("send some strk or eth to bob", "5") == [("5", None, "send")]         # two units: not guessed
     assert conv("send 5 to bob") == [("5", None, "send")]                             # one message: unchanged
-    assert conv("send 2 ETH to bob, no wait 1", "1 ETH") == [("2", "ETH", "superseded"), ("1", "ETH", "superseded"), ("1", "ETH", "send")]
-    assert conv("send 2 ETH to bob, no wait 1", "1")[-1] == ("1", "ETH", "send")
-    assert [r for *_, r in conv("send 2 ETH to bob, no wait 1")] == ["send", "send"]  # one message: still two candidates
-    assert [r for *_, r in conv("send some eth to bob", "1 ETH... no, 0.1")] == ["send", "send"]   # the answer itself is unclear
-    assert [r for *_, r in conv("send 5 USDC to bob and 10 USDC to alice", "yes")] == ["send", "send"]
+    assert conv("send 2 STRK to bob, no wait 1", "1 STRK") == [("2", "STRK", "superseded"), ("1", "STRK", "superseded"), ("1", "STRK", "send")]
+    assert conv("send 2 STRK to bob, no wait 1", "1")[-1] == ("1", "STRK", "send")
+    assert [r for *_, r in conv("send 2 STRK to bob, no wait 1")] == ["send", "send"]  # one message: still two candidates
+    assert [r for *_, r in conv("send some strk to bob", "1 STRK... no, 0.1")] == ["send", "send"]   # the answer itself is unclear
+    assert [r for *_, r in conv("send 5 ETH to bob and 10 ETH to alice", "yes")] == ["send", "send"]
     # a span list that does not cover the text (a caller's bug) changes nothing
-    it = read("send some eth to bob\n0.05", BOOK)
+    it = read("send some strk to bob\n0.05", BOOK)
     assert apply_answers(it, [[3, 7]]) is it

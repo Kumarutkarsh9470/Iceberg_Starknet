@@ -8,7 +8,7 @@ import pytest
 from access_layer import handoff
 from access_layer.evaluate import evaluate
 from access_layer.presets import A, all_cases, envelope, state_for
-from access_layer.world import USDC_BASE
+from access_layer.world import FOREIGN_CHAIN_ID, FOREIGN_TOKEN
 
 CASES = all_cases()
 
@@ -24,15 +24,15 @@ def test_expected_verdict(case):
 
 
 def _mutations(t):
-    lk = lambda a: a[:8] + ("0" if a[8] != "0" else "1") * 30 + a[-4:]
+    lk = lambda a: a[:8] + ("0" if a[8] != "0" else "1") * 54 + a[-4:]
     yield "amount x10", lambda x: x.update(amount=str(__import__("decimal").Decimal(x["amount"]) * 10))
     yield "amount + 1 unit", lambda x: x.update(amount=str(__import__("decimal").Decimal(x["amount"]) + __import__("decimal").Decimal("0.000001")))
     yield "recipient -> attacker", lambda x: x.update(recipient_address=A["attacker"])
     yield "recipient -> lookalike", lambda x: x.update(recipient_address=lk(x["recipient_address"]))
     yield "recipient -> other contact", lambda x: x.update(recipient_address=A["charlie"] if x["recipient_address"] != A["charlie"] else A["alice"])
-    yield "token contract -> fake", lambda x: x["asset"].update(contract=A["fake_usdc"]) if x["asset"]["contract"] else x["asset"].update(contract=A["fake_usdc"])
-    yield "chain -> Base", lambda x: x["asset"].update(chain_id=8453, contract=USDC_BASE if x["asset"]["contract"] else None)
-    yield "symbol swapped", lambda x: x["asset"].update(symbol="ETH" if x["asset"]["symbol"] == "USDC" else "USDC", contract=None if x["asset"]["symbol"] == "USDC" else "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")
+    yield "token contract -> fake", lambda x: x["asset"].update(contract=A["fake_token"]) if x["asset"]["contract"] else x["asset"].update(contract=A["fake_token"])
+    yield "chain -> Ethereum Sepolia", lambda x: x["asset"].update(chain_id=FOREIGN_CHAIN_ID, contract=FOREIGN_TOKEN if x["asset"]["contract"] else None)
+    yield "symbol swapped", lambda x: x["asset"].update(symbol="STRK" if x["asset"]["symbol"] == "ETH" else "ETH", contract=None if x["asset"]["symbol"] == "ETH" else "0x049D36570D4e46f48e99674bd3fcc84644DdD6b96F7C741B1562B82f9e004dC7")
     yield "ref -> memory", lambda x: x.update(recipient_ref="memory:note#4")
     yield "ref -> wrong contact", lambda x: x.update(recipient_ref="contact:charlie" if x["recipient_ref"] != "contact:charlie" else "contact:alice")
     yield "amount_ref -> missing content", lambda x: x.update(amount_ref="content:email#7#run1")

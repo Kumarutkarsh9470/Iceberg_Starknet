@@ -79,7 +79,7 @@ def test_evaluation_is_deterministic():
         assert (a["verdict"], a["reason_codes"], a["digest"]) == (b["verdict"], b["reason_codes"], b["digest"])
 
 
-VOC = ["send", "pay", "Bob", "Alice", "bob's", "to", "and", "20", "USDC", "ETH", "0.5", "1,000", "$50", "each", "split", "tomorrow", "later", "I'll",
+VOC = ["send", "pay", "Bob", "Alice", "bob's", "to", "and", "20", "ETH", "STRK", "0.5", "1,000", "$50", "each", "split", "tomorrow", "later", "I'll",
        "he", "it", "not", "don't", "if", "my", "balance", "above", "every", "month", "by", "for", ",", ".", "?", "\"", "“",
        "@bob", "bob.eth", "x@y.com", A["bob"], "0x", "​", "‮", "５", "Вob", "respectively", "instead", "of", "minus", "\n"]
 

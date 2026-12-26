@@ -7,7 +7,7 @@ and the turn. The record gets a question id and is sealed with the session key.
 
 The user's answer arrives as the next authenticated turn. Code, not a model,
 applies it to the request: a unit is inserted after the number, a chosen contact
-replaces the ambiguous name, an exact figure replaces "half my ETH", and so on.
+replaces the ambiguous name, an exact figure replaces "half my STRK", and so on.
 The result is a new request text that the second reader reads again, so every
 rule applies to it exactly as to a typed request. Yes/no answers to a question
 about one exact value (an unverified address, a duplicate, a security finding)

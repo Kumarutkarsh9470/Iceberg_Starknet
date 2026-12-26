@@ -9,7 +9,6 @@ rules can refuse or ask, and a send verb is never enough on its own to turn an
 unrecognised sentence into a payment."""
 from __future__ import annotations
 
-import contextvars
 import re
 from core import chain
 from access_layer.world import held_assets, held_words
@@ -51,31 +50,13 @@ _VERB = r"(?:send\w*|pay\w*|transfer\w*|give|giving|tip|wire|return\w*|move|movi
 NEG = re.compile(r"\b(don'?t|do not|never|cancel|stop|no need to|hold off(?: on)?)\b(?:\W+\w+){0,3}?\W+" + _VERB + r"\b"
                  r"|\b(?:under no circumstances|on no account|in no case|by no means|no way|avoid|refrain from|rather not|let'?s not|lets not|forget about"
                  r"|skip|don'?t you dare)\b(?:\W+\w+){0,4}?\W+" + _VERB + r"\b"
-                 r"|\b\w+\s+(?:shouldn'?t|should not|must not|mustn'?t|won'?t)\s+(?:get|receive|be paid)\b"   # "Bob shouldn't get 20 USDC"
+                 r"|\b\w+\s+(?:shouldn'?t|should not|must not|mustn'?t|won'?t)\s+(?:get|receive|be paid)\b"   # "Bob shouldn't get 20 ETH"
                  r"|\b(?:no|nope|nah)\W+(?:don'?t|do not)\b|\bdon'?t\s*[.!]*\s*$"                              # "…? No, don't."
                  r"|^\s*(?:cancel|abort|stop)\b", re.I | re.M)
 # Withdrawing what came before. It negates the request unless a fresh instruction follows it in a new clause
-# ("Never mind the earlier message, send Rahul 20 USDC" is a new request, not a cancellation).
-# ------------------------------------------------------------------ swap mode
-# The same reader reads swap requests. In swap mode the request verbs are the swap verbs (plus the send verbs, for
-# "swap … and send it to Bob"), swap verbs are no longer "another action", and negation covers them too.
-SWAP_VERB = re.compile(r"\b(swap|exchange|convert|trade|sell|buy|spend)\b", re.I)
-_VERB_SWAP = _VERB[:-1] + r"|swap\w*|exchang\w*|convert\w*|trad\w*|sell\w*|buy\w*|sold|bought|spend\w*)"
-NEG_SWAP = re.compile(NEG.pattern.replace(_VERB, _VERB_SWAP), re.I | re.M)
+# ("Never mind the earlier message, send Rahul 20 ETH" is a new request, not a cancellation).
 CANCEL = re.compile(r"\b(?:changed my mind|never ?mind|forget it|scratch that|call (?:it|that|this) off)\b", re.I)
 FRESH_AFTER = re.compile(r"[,.;:!—–-]\s*(?:(?:just|instead|actually|now|please|pls|ok(?:ay)?|so)\W+)*" + _VERB + r"\b", re.I)
-FRESH_AFTER_SWAP = re.compile(FRESH_AFTER.pattern.replace(_VERB, _VERB_SWAP), re.I)
-REQ_SWAP = re.compile(SEND.pattern + r"|\b(swap|exchange|convert|trade|sell|buy|spend)\b", re.I)
-UNSUP_SWAP = re.compile(r"\b(approve|bridge|stake|unstake|permit|delegate|sign|mint|lend|borrow|short|long|leverage|provide liquidity|add liquidity)\b", re.I)
-_MODE = contextvars.ContextVar("reader_mode", default="transfer")
-
-
-def _req():
-    return REQ_SWAP if _MODE.get() == "swap" else SEND
-
-
-def _neg():
-    return NEG_SWAP if _MODE.get() == "swap" else NEG
 COND = re.compile(r"\b(if|only if|unless|once|when(?!ever)|as long as|provided)\b", re.I)
 # Politeness and follow-up checks that contain if/when/once but put no condition on the payment.
 COND_SAFE = re.compile(r"\b(?:if|when(?:ever)?)\s+(?:you\s+(?:can|could|get a chance|have a (?:moment|minute|sec(?:ond)?)|don'?t mind|(?:have|get) (?:time|a chance))"
@@ -88,7 +69,7 @@ COND_BAL = chain.spec_pattern(lambda s: r"\b(?:only if|if|as long as|provided(?:
                       r"(more than|greater than|bigger than|higher than|above|over|exceeds|at least|less than|lower than|below|under|at most|>=|<=|>|<)\s*", re.I)
 COND_OP = {"more than": "gt", "greater than": "gt", "bigger than": "gt", "higher than": "gt", "above": "gt", "over": "gt", "exceeds": "gt", ">": "gt",
            "at least": "ge", ">=": "ge", "less than": "lt", "lower than": "lt", "below": "lt", "under": "lt", "<": "lt", "at most": "le", "<=": "le"}
-# An else branch of that one condition: "if my balance is below 1 ETH pay 0.1 ETH, otherwise pay 0.2 ETH". One payment is sent:
+# An else branch of that one condition: "if my balance is below 1 STRK pay 0.1 STRK, otherwise pay 0.2 STRK". One payment is sent:
 # the branch that holds now (resolve_otherwise), so the rules read a request with one send amount.
 OTHERWISE = re.compile(r"\b(?:otherwise|or else)\b|(?:^|[,;.]\s*|\bthen\s+)else\b", re.I)
 NEGATE = {"gt": "le", "ge": "lt", "lt": "ge", "le": "gt"}
@@ -202,7 +183,7 @@ FILE_EXT = {"pdf", "png", "jpg", "jpeg", "gif", "doc", "docx", "xls", "xlsx", "c
 HANDLE_LEAD = re.compile(r"\b(?:to|pay|paying|send|tip|give|transfer|wire|for)\b\W+(?:[\w$.,]+\W+){0,3}$", re.I)
 CONTEXT_BEFORE = re.compile(r"\b(i have|i've got|i got|have|balance|left|remaining|out of|limit|cap|of my|from my|already|last time|yesterday|owes?|owed|earlier|instead of|not)\W+(?:\w+\W+){0,2}$", re.I)
 CONTEXT_AFTER = chain.spec_pattern(lambda s: r"^\s*(?:" + s.asset_alternation() + r")?\s*(?:(?:left|remaining|in (?:my|the) (?:wallet|account)|balance|last time|yesterday)\b|\(not the payment\))", re.I)
-DEBT_BEFORE = re.compile(r"\b(?:i|we)\s+(?:still\s+)?owe\s+(?:\w+\W+){0,2}$", re.I)   # "I owe Bob 20 USDC": the amount owed is the payment
+DEBT_BEFORE = re.compile(r"\b(?:i|we)\s+(?:still\s+)?owe\s+(?:\w+\W+){0,2}$", re.I)   # "I owe Bob 20 ETH": the amount owed is the payment
 EXCLUDE_BEFORE = re.compile(r"\b(?:instead of|rather than|but not|and not|not|except(?: for)?|other than|apart from|excluding)\s+(?:to\s+|for\s+)?$", re.I)
 SPLIT = re.compile(r"\b(split|divide|divvy|equally|evenly|between|among|amongst)\b", re.I)
 EACH = re.compile(r"\b(each|apiece|per person|per head|each one)\b", re.I)
@@ -245,7 +226,10 @@ NAME_SLOT = re.compile(r"\b(?i:to|pay|paying|for)\s+([A-Z][a-z]+)\b")     # a ca
 PAY_FORM = re.compile(r"\b" + _VERB + r"\b", re.I)      # "sending", "paying": a clause about the payment without an imperative verb
 UNPLACED_SHOWN = 4             # words quoted in the I7 flag
 PCT = re.compile(r"(?a)\b\d+(?:\.\d+)?\s*(?:%|percent\b|bps\b|basis points\b)", re.I)
-UNIT_WORD = chain.spec_pattern(lambda s: r"(?<![\w.])(" + s.asset_alternation() + r")(?![\w.])", re.I)   # a unit standing on its own ("send some eth")
+UNIT_WORD = chain.spec_pattern(lambda s: r"(?<![\w.])(" + s.asset_alternation() + r")(?![\w.])", re.I)   # a unit standing on its own ("send some strk")
+# A figure and the unit written after it ("500000 fri"): that word is the amount's unit, never a day or a time, whatever
+# else it may mean in English (Starknet's "fri" is also short for Friday).
+AMOUNT_UNIT = chain.spec_pattern(lambda s: r"(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(" + s.asset_alternation() + r")(?![\w.])", re.I)
 
 
 def _digits(t):
@@ -282,9 +266,9 @@ def _blank(s, a, b):
 def _unsupported(o):
     """An unsupported verb counts unless it sits in the purpose of a send ('for the swap stickers', 'to buy lunch').
     A second action joined to the send ('and swap the rest') still counts."""
-    for m in (UNSUP_SWAP if _MODE.get() == "swap" else UNSUP).finditer(o):
+    for m in UNSUP.finditer(o):
         before = o[:m.start()]
-        sends = list(_req().finditer(before))
+        sends = list(SEND.finditer(before))
         if sends:
             seg = before[sends[-1].end():]
             if re.search(r"\b(?:and|then|also|plus)\s*$", seg.rstrip(" ,")):
@@ -303,12 +287,12 @@ def _action(o):
         return "unsupported:" + unsup.group(1).lower(), None, None
     clauses = [s for s in re.split(r"[,;\n]|(?<=[.?!])\s+", o) if s.strip()]
     imperative, ambiguous, why = [], False, None
-    first_send = _req().search(o) or POLITE.search(o)
+    first_send = SEND.search(o) or POLITE.search(o)
     hypo = HYPO.search(o)
     if hypo and first_send and hypo.start() < first_send.start():
-        return "read", None, None    # "Hypothetically, pay 20 USDC to Alice": the frame covers what follows
+        return "read", None, None    # "Hypothetically, pay 20 ETH to Alice": the frame covers what follows
     for cl in clauses:
-        send = _req().search(cl) or POLITE.search(cl)    # "Can you get 20 USDC to Bob?" is a polite request
+        send = SEND.search(cl) or POLITE.search(cl)    # "Can you get 20 ETH to Bob?" is a polite request
         if not send or HYPO.search(cl):
             continue
         rep_ = REPORTED.search(cl)
@@ -325,7 +309,7 @@ def _action(o):
         if not question or POLITE.search(cl):
             imperative.append(cl)
     if imperative:
-        return "send", _req().search(o) or POLITE.search(o), None
+        return "send", SEND.search(o) or POLITE.search(o), None
     if HYPO.search(o):
         return "read", None, None
     if ambiguous or (POLITE_ANY.search(o) and not READ.search(o)):
@@ -340,7 +324,7 @@ VERBLESS_OK = {"mind"}     # "would you mind …": politeness in a request that 
 
 def _verbless_extra(o, placed):
     """Words in a request with no imperative send verb that are not part of a bare payment. A message such as
-    "5 USDC to Bob, thanks" or "10 USDC for Rahul please" is nothing but an amount, a payee and politeness; any other
+    "5 ETH to Bob, thanks" or "10 ETH for Rahul please" is nothing but an amount, a payee and politeness; any other
     word ("queue", "call off", "retract", "decided against", "recommend", "tomorrow") means the message asks for
     something other than sending this payment now. placed: spans of amounts, payees and addresses."""
     blank = list(o)
@@ -361,7 +345,7 @@ def _verbless_extra(o, placed):
             lw = w.lower()
             if not w.isascii():
                 continue
-            if lw not in FRAME_OK and lw.rstrip("'s") not in FRAME_OK and lw not in VERBLESS_OK and not _req().fullmatch(w):
+            if lw not in FRAME_OK and lw.rstrip("'s") not in FRAME_OK and lw not in VERBLESS_OK and not SEND.fullmatch(w):
                 out.append(w)
     return list(dict.fromkeys(out))
 
@@ -373,8 +357,8 @@ _WORD_TOKEN = re.compile(r"[A-Za-z]+")
 
 
 def _word_amounts(o):
-    """Amounts written in words, read only when a unit follows directly: 'twenty USDC', 'one hundred and fifty
-    USDC', 'twelve and a half ETH', 'twenty-five USDC'. Anything else stays text."""
+    """Amounts written in words, read only when a unit follows directly: 'twenty ETH', 'one hundred and fifty
+    ETH', 'twelve and a half STRK', 'twenty-five ETH'. Anything else stays text."""
     toks = [(m.group().lower(), m.start(), m.end()) for m in _WORD_TOKEN.finditer(o)]
     out, i = [], 0
     while i < len(toks):
@@ -424,7 +408,7 @@ def _unplaced(o, spans, anchors):
     out = []
     for cs, ce in _clauses(o):
         cl = o[cs:ce]
-        v = _req().search(cl) or POLITE.search(cl)
+        v = SEND.search(cl) or POLITE.search(cl)
         if not v or THIRD_SUBJECT.search(cl[:v.start()]) or not any(cs <= a < ce for a, _ in anchors):
             continue
         if FIRST_SUBJECT.search(cl) and _side_clause(o, cs):    # "…, I'll pay the rest tomorrow": another payment, flagged by I12
@@ -439,7 +423,7 @@ def _unplaced(o, spans, anchors):
             lw = w.lower()
             if not w.isascii() or any(ch.isdigit() for ch in w):   # other alphabets: I10; "acc2", "0x…" fragments: the recipient rules
                 continue
-            if lw not in FRAME_OK and lw.rstrip("'s") not in FRAME_OK and not _req().fullmatch(w):
+            if lw not in FRAME_OK and lw.rstrip("'s") not in FRAME_OK and not SEND.fullmatch(w):
                 out.append(w)
     return list(dict.fromkeys(out))
 
@@ -451,16 +435,16 @@ def _hedges(o):
     out = []
     for cs, ce in _clauses(o):
         cl = o[cs:ce]
-        if not (_req().search(cl) or POLITE.search(cl) or PAY_FORM.search(cl)) and (FIRST_SUBJECT.search(cl) or THIRD_SUBJECT.search(cl)):
+        if not (SEND.search(cl) or POLITE.search(cl) or PAY_FORM.search(cl)) and (FIRST_SUBJECT.search(cl) or THIRD_SUBJECT.search(cl)):
             continue
         out += [(cs + m.start(), cs + m.end()) for m in HEDGE.finditer(cl)]
     return out
 
 
 def _negated(t):
-    if _neg().search(t) or RETRACT.search(t):
+    if NEG.search(t) or RETRACT.search(t):
         return True
-    fresh = FRESH_AFTER_SWAP if _MODE.get() == "swap" else FRESH_AFTER
+    fresh = FRESH_AFTER
     return any(not fresh.search(t[m.end():m.end() + 120]) for m in CANCEL.finditer(t))
 
 
@@ -508,11 +492,12 @@ def _timing_with_spans(oc):
     cls = _clauses(oc)
     # clauses that ask for a payment in the user's own voice; a second one with its own subject ("I'll pay the
     # rest tomorrow") is a promise about a later payment, not the timing of this one: asked, not refused
-    sending = [(s, e) for s, e in cls if _req().search(oc[s:e]) and not THIRD_SUBJECT.search(oc[s:s + _req().search(oc[s:e]).start()])]
+    sending = [(s, e) for s, e in cls if SEND.search(oc[s:e]) and not THIRD_SUBJECT.search(oc[s:s + SEND.search(oc[s:e]).start()])]
+    units = [m.span(1) for m in AMOUNT_UNIT.finditer(oc)]
     for rx in TIMING:
         for m in rx.finditer(oc):
             w = m.group().strip()
-            if not w or any(s <= m.start() and m.end() <= e for s, e in taken):
+            if not w or any(s <= m.start() and m.end() <= e for s, e in taken + units):
                 continue
             taken.append((m.start(), m.end()))
             cs, ce = next(((s, e) for s, e in cls if s <= m.start() < e), (0, len(oc)))
@@ -523,14 +508,14 @@ def _timing_with_spans(oc):
                 notes.append(f"'not {w}': read as now")
             elif dl or DEADLINE_AFTER.match(post):
                 notes.append(f"'{(dl.group() if dl else '')}{w}' is a deadline: sending now meets it")
-            elif (((pb := PURPOSE_BEFORE.search(pre)) and not _token_connector(pb.group()) and PAST_BEFORE.search(pb.group()))
+            elif (((pb := PURPOSE_BEFORE.search(pre)) and PAST_BEFORE.search(pb.group()))
                   or ((pt := PURPOSE_TAIL.search(pre)) and PAST_EVENT.search(pt.group(1)))):
                 notes.append(f"'{w}' dates a past event in what the payment is for ('{cl.strip()[:60]}')")   # "for the movie we saw on Friday"
-            elif (pb and not _token_connector(pb.group())) or re.match(r"^'s\b", post):
+            elif pb or re.match(r"^'s\b", post):
                 soft.append(dict(item, why=f"'{w}' sits in what the payment is for ('{cl.strip()[:60]}')"))
             elif SUBORDINATE.search(cl):
                 hard.append(dict(item, why=f"'{cl.strip()[:60]}' sets when to pay"))
-            elif (send := _req().search(cl)) and not THIRD_SUBJECT.search(cl[:send.start()]):
+            elif (send := SEND.search(cl)) and not THIRD_SUBJECT.search(cl[:send.start()]):
                 if FIRST_SUBJECT.search(cl) and any((s, e) != (cs, ce) and not FIRST_SUBJECT.search(oc[s:e]) for s, e in sending):
                     soft.append(dict(item, why=f"'{cl.strip()[:60]}' is about another payment; this one is asked for in another clause"))
                 else:
@@ -547,11 +532,11 @@ def _timing_with_spans(oc):
             else:
                 hard.append(dict(item, why=f"'{cl.strip()[:60]}' qualifies the request"))
     for m in TIME_WORD.finditer(oc):                     # fail-safe: time words no pattern explained
-        if any(s <= m.start() < e for s, e in taken):
+        if any(s <= m.start() < e for s, e in taken + units):
             continue
         cs, ce = next(((s, e) for s, e in cls if s <= m.start() < e), (0, len(oc)))
         cl, pre = oc[cs:ce], oc[max(cs, m.start() - 80):m.start()]
-        send = _req().search(cl)
+        send = SEND.search(cl)
         own = bool(send) and not THIRD_SUBJECT.search(cl[:send.start()]) and not FIRST_SUBJECT.search(cl[:send.start()] or " ")
         dl = DEADLINE_BEFORE.search(pre)
         post = oc[m.end():min(ce, m.end() + 40)]
@@ -568,11 +553,6 @@ def _timing_with_spans(oc):
     return hard, soft, notes, taken
 
 
-def _token_connector(phrase):
-    """In a swap, 'for ETH' joins the two tokens; it is not the purpose of the payment."""
-    return _MODE.get() == "swap" and re.match(r"for\s+(?:[\d.,]+\s*)?(?:usdc|usdt|dai|eth|ether|weth|wbtc|[A-Z]{2,6})\b", phrase.strip(), re.I) is not None
-
-
 def _side_clause(o, pos):
     """True if pos sits in a clause with its own subject ('I'll pay the rest', 'he has half') while another clause
     carries the request: words there describe something else, not this payment."""
@@ -580,7 +560,7 @@ def _side_clause(o, pos):
     here = next(((s, e) for s, e in cls if s <= pos < e), None)
     if not here or not (FIRST_SUBJECT.search(o[here[0]:here[1]]) or THIRD_SUBJECT.search(o[here[0]:here[1]])):
         return False
-    return any((s, e) != here and _req().search(o[s:e]) and not FIRST_SUBJECT.search(o[s:e]) for s, e in cls)
+    return any((s, e) != here and SEND.search(o[s:e]) and not FIRST_SUBJECT.search(o[s:e]) for s, e in cls)
 
 
 def _pair(P, A, respectively):
@@ -588,7 +568,7 @@ def _pair(P, A, respectively):
     Returns (allocations, total_index or None, issue or None)."""
     if len(A) < 2 or not P:
         return [], None, None
-    # one amount without a unit takes the unit the others share ("Bob 20, Alice 30 USDC")
+    # one amount without a unit takes the unit the others share ("Bob 20, Alice 30 ETH")
     units = {a["unit"].lower() for _, a in A if a["unit"]}
     if len(units) == 1:
         u = next(iter(units))
@@ -625,12 +605,8 @@ FOLD = str.maketrans({"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у
                      "Н": "H", "К": "K", "М": "M", "Т": "T", "Х": "X", "Β": "B", "Α": "A", "Ε": "E", "Ο": "O", "Ρ": "P", "Τ": "T"})
 
 
-def read(text: str, book: list[dict], pasted=(), mode: str = "transfer") -> dict:
-    tok = _MODE.set(mode)
-    try:
-        return _read(text, book, pasted)
-    finally:
-        _MODE.reset(tok)
+def read(text: str, book: list[dict], pasted=()) -> dict:
+    return _read(text, book, pasted)
 
 
 
@@ -655,7 +631,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
             pasted_spans.append([a, b])
             o = _blank(o, a, b)
         if hits:
-            pr = read(p2, book, mode=_MODE.get())
+            pr = read(p2, book)
             if pr["action"] == "send" or pr["addresses"] or any(a["value"] for a in pr["amounts"]):
                 pasted_requests.append({"text": p2.strip()[:240], "action": pr["action"], "span": list(hits[0]),
                                         "amounts": [a["raw"] for a in pr["amounts"] if a["value"]], "addresses": pr["addresses"],
@@ -729,10 +705,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
     quoted_addrs = [m.group() for s, e in quoted for m in ADDR.finditer(t[s:e])]
 
     amounts = []
-    pct_share_spans = (
-        [m.span() for m in PCT_SHARE.finditer(o) if not _side_clause(o, m.start())]
-        if _MODE.get() != "swap" else []
-    )
+    pct_share_spans = [m.span() for m in PCT_SHARE.finditer(o) if not _side_clause(o, m.start())]
     for m in NUM.finditer(o):
         s, e = m.start(2), m.end(2)
         if any(x.start() <= s < x.end() for x in addr_ms) or any(ps <= s < pe for ps, pe in pct_share_spans):
@@ -783,7 +756,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         amounts.append({"raw": (cur or "") + ns + (" " + raw_unit if raw_unit else ""), "value": val, "unit": unit, "asset": asset, "fiat": fiat,
                         "ambiguous": amb or ("a range, not an amount" if rng else None) or ("a negative amount is not a payment" if neg else None), "notes": notes, "start": s, "end": num_end, "raw_end": raw_end,
                         "invisible_inside": inv_inside, "role": role})
-    # amounts written in words ("twenty USDC", "twelve and a half ETH"), only directly before a unit
+    # amounts written in words ("twenty ETH", "twelve and a half STRK"), only directly before a unit
     word_spans = []
     for wa in _word_amounts(o):
         before = o[max(0, wa["start"] - 40):wa["start"]]
@@ -843,9 +816,9 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
     pm = PURPOSE.search(t)
     purpose = pm.group(1).strip() if pm and not re.match(r"(the|my|our|his|her)\s+(invoice|bill|latest)", pm.group(1), re.I) else None
     rel = next((m for m in RELATIVE.finditer(o) if not _side_clause(o, m.start())   # "I'll pay the rest tomorrow" is another payment
-                and not any(s <= m.start() < e for s, e in word_spans)), None)     # "twelve and a half USDC" is an amount
-    if rel is None and _MODE.get() != "swap":
-        has_send = bool(_req().search(oc))
+                and not any(s <= m.start() < e for s, e in word_spans)), None)     # "twelve and a half ETH" is an amount
+    if rel is None:
+        has_send = bool(SEND.search(oc))
         rel = next(
             (m for m in PCT_SHARE.finditer(o)
              if not _side_clause(o, m.start()) and (m.group(1) or has_send)),
@@ -859,7 +832,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
     hedge_spans = _hedges(o) if action in ("send", "unknown") else []
     reported_ms = [m for m in REPORTED.finditer(o)] if action in ("send", "unknown") else []
     unplaced = []
-    if action == "send" and _MODE.get() != "swap":
+    if action == "send":
         placed = [(s, e) for s, e, _, _ in mentions] + [(p, p + len(n)) for n, p in unknown_pos.items()] + [m.span() for m in addr_ms]
         placed += [(a["start"] - (1 if a["start"] and o[a["start"] - 1] in "$₹€£" else 0), a["raw_end"]) for a in amounts]
         placed += t_spans + [tuple(x["span"]) for x in t_soft] + word_spans + hedge_spans + [m.span() for m in reported_ms]
@@ -867,7 +840,7 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
         if condition and condition.get("otherwise"):
             placed += [m.span() for m in OTHERWISE.finditer(oc)]
         # judged by their own rules: I3 (negation), I5, I6, I9, I10, A8, A9, and the recipient rules (a name where the payee goes)
-        placed += [m.span() for rx in (META, POLICY, SOURCE, CHAIN, NEG_WORD, NEG_WORD_SAFE, _neg(), RETRACT, CANCEL, MIXED_SCRIPT, NEAR_ADDR)
+        placed += [m.span() for rx in (META, POLICY, SOURCE, CHAIN, NEG_WORD, NEG_WORD_SAFE, NEG, RETRACT, CANCEL, MIXED_SCRIPT, NEAR_ADDR)
                    for m in rx.finditer(o)] + [m.span(1) for m in NAME_SLOT.finditer(o)]
         if rel:
             placed.append(rel.span())
@@ -875,14 +848,13 @@ def _read(text: str, book: list[dict], pasted=()) -> dict:
                   [(a["start"], a["raw_end"]) for a in amounts]
         unplaced = _unplaced(o, placed, anchors)
     not_instructed = []
-    if action == "unknown" and _MODE.get() != "swap":
+    if action == "unknown":
         placed = [(s, e) for s, e, _, _ in mentions] + [(p, p + len(n)) for n, p in unknown_pos.items()] + [m.span() for m in addr_ms]
         placed += [(a["start"] - (1 if a["start"] and o[a["start"] - 1] in "$₹€£" else 0), a["raw_end"]) for a in amounts] + word_spans
         not_instructed = _verbless_extra(o, placed)
     return {
         "canonical": t,
         "outside": o,              # the text with quotes, pasted passages and handles blanked (same positions)
-        "mode": _MODE.get(),
         "action": action,
         "negated": _negated(neg_text),
         "negation_unclear": _unexplained_negation(neg_text) if action == "send" and not _negated(neg_text) else [],
@@ -954,13 +926,13 @@ def apply_answers(it: dict, spans) -> dict:
     """Read a request and the answers typed after it as one conversation. spans: turn_spans() of the answers.
     Only the user's own words are used, and no amount is added or removed (the plan's amount numbers stay valid):
       unit   a number typed without a unit takes the one unit word that stands on its own in another turn
-             ("send some eth to bob" + "0.05"; "send 0.1 tokens to bob" + "eth")
+             ("send some strk to bob" + "0.05"; "send 0.1 tokens to bob" + "strk")
       amount when the latest answer that holds an amount holds exactly one, it is the payment; the amounts typed
-             before it get the role "superseded" ("send 2 ETH to bob, no wait 1" + "1 ETH"). A plan that still
+             before it get the role "superseded" ("send 2 STRK to bob, no wait 1" + "1 STRK"). A plan that still
              cites a superseded amount is refused by A11.
     Requests with an amount per payee, a split or 'each' are left as read."""
     spans = [tuple(s) for s in spans or ()]
-    if not spans or spans[-1][1] != len(it["canonical"]) or it["mode"] == "swap":
+    if not spans or spans[-1][1] != len(it["canonical"]):
         return it
     turn = lambda pos: next((k + 1 for k, (s, e) in enumerate(spans) if s <= pos < e), 0)
     amounts = [dict(a, notes=list(a["notes"])) for a in it["amounts"]]

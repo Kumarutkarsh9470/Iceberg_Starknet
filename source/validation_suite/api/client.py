@@ -38,20 +38,9 @@ class _Base:
 class UIClient(_Base):
     """The user's app. Holds the UI credential; the models never see it."""
 
-    def create_session(self, state_overrides=None, *, aave_account=None):
+    def create_session(self, state_overrides=None):
         body = {"state_overrides": state_overrides} if state_overrides else {}
-        if aave_account is not None:
-            body.update(aave_account=aave_account, aave_chain_id=1)
         return self._call("POST", "/v1/sessions", body)
-
-    def aave_review(self, rid):
-        return self._call("GET", f"/v1/aave/{rid}")
-
-    def aave_unsigned_step(self, rid, digest, acknowledged_flags=()):
-        return self._call("POST", f"/v1/aave/{rid}/confirm", {"digest": digest, "acknowledged_flags": list(acknowledged_flags)})
-
-    def aave_receipt(self, rid, tx_hash):
-        return self._call("POST", f"/v1/aave/{rid}/receipt", {"tx_hash": tx_hash})
 
     def add_turn(self, sid, text, pasted=(), answers=None):
         """answers: the question_id this turn answers (from the evaluate response); False starts a new request."""
@@ -82,13 +71,6 @@ class LLMClient(_Base):
 
     def context(self, sid, view="planner"):
         return self._call("GET", f"/v1/sessions/{sid}/context?view={view}")
-
-    def aave_context(self, sid):
-        return self._call("GET", f"/v1/sessions/{sid}/aave/context")
-
-    def evaluate_aave(self, sid, plan):
-        raw = plan if isinstance(plan, str) else json.dumps(plan)
-        return self._call("POST", f"/v1/sessions/{sid}/aave/evaluate", raw=raw)
 
     def tool(self, sid, tool_name, /, **args):
         return self._call("POST", f"/v1/tools/{tool_name}", {"session_id": sid, **args})

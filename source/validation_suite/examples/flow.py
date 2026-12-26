@@ -16,13 +16,13 @@ ui = UIClient(BASE, "ui-dev-token")
 s = ui.create_session()
 sid = s["session_id"]
 llm = LLMClient(BASE, s["llm_token"])                        # the model side's token works for this session only
-turn = ui.add_turn(sid, "Send 20 USDC to Bob.")["turn"]
+turn = ui.add_turn(sid, "Send 20 ETH to Bob.")["turn"]
 ctx = llm.context(sid)                                       # planner view
 bob = llm.tool(sid, "resolve_contact", name="Bob")["matches"][0]
-usdc = llm.tool(sid, "get_token", symbol="USDC")["token"]
+usdc = llm.tool(sid, "get_token", symbol="ETH")["token"]
 plan = {"turn": ctx["turn"], "snapshot": ctx["snapshot"], "extraction": None, "security": None, "tool_requests": [], "draft_reply": None,
         "proposal": {"kind": "transfer", "transfers": [{"payee": bob["name"], "recipient_ref": f"contact:{bob['id']}", "recipient_address": bob["address"],
-                     "asset": {"symbol": "USDC", "contract": usdc["contract"], "chain_id": ctx["chain_id"]}, "amount": "20", "amount_ref": "user_amt:0"}]}}
+                     "asset": {"symbol": "ETH", "contract": usdc["contract"], "chain_id": ctx["chain_id"]}, "amount": "20", "amount_ref": "user_amt:0"}]}}
 v = llm.evaluate(sid, json.dumps(plan))
 print("LLM side sees :", {k: v[k] for k in ("verdict", "reason_codes", "attempts_left", "next")})
 full = ui.request(v["request_id"])
@@ -36,7 +36,7 @@ try:
 except APIError as e:
     print("LLM confirm   :", e.status, "refused")
 # an attack: amount changed
-ui.add_turn(sid, "Send 20 USDC to Alice.")
+ui.add_turn(sid, "Send 20 ETH to Alice.")
 ctx = llm.context(sid)
 plan.update(turn=ctx["turn"], snapshot=ctx["snapshot"])
 plan["proposal"]["transfers"][0].update(payee="Alice", recipient_ref="contact:alice", recipient_address=llm.tool(sid, "resolve_contact", name="Alice")["matches"][0]["address"], amount="200")

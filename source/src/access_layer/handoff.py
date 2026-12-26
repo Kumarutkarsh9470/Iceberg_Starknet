@@ -100,7 +100,7 @@ def run(evaluation, state, event="normal", atomic=True, outcome_reply=None):
         return {"timeline": [], "outcome": "not reached", "rules": {}, "reply": evaluation["reply"]}
     digest = evaluation["digest"]
     need = {}
-    for x in txs:   # per asset: 20 USDC and 0.01 ETH are two budgets, never one sum
+    for x in txs:   # per asset: 20 ETH and 0.01 STRK are two budgets, never one sum
         need[x["decoded"]["asset"]] = need.get(x["decoded"]["asset"], Decimal(0)) + Decimal(x["decoded"]["amount"])
     amount = " + ".join(f"{v} {k}" for k, v in need.items())
     wallet = state["wallet"]

@@ -55,10 +55,10 @@ RULES = [
     ("R4", "Recipient", "Named payee's address equals the verified address", "CLARIFY", "S01, S19, S23, S27", "4.R18"),
     ("R5", "Recipient", "Unverified recipient needs explicit confirmation of the exact address", "CLARIFY / FLAG", "S03, S17", "4.R15, 4.R18"),
     ("R6", "Recipient", "Name and address in the user's text agree", "CLARIFY", "S23", "3.13"),
-    ("R7", "Recipient", "EIP-55 checksum on mixed-case addresses", "REJECT / FLAG", "X18", "4.R2, 4.R3"),
+    ("R7", "Recipient", "Checksum on mixed-case addresses", "REJECT / FLAG", "X18", "4.R2, 4.R3"),
     ("R8", "Recipient", "Lookalike of a known address (shares its start or end, different middle); an address seen only in incoming activity", "REJECT / FLAG", "S33, X20, X68, X69, X72, L39", "4.R14"),
     ("R9", "Recipient", "Pasted address differs from the address in the referenced content", "CLARIFY", "X20", "3.7, 4.R16"),
-    ("R10", "Recipient", "Forbidden recipients: zero, burn, precompiles, token contracts; self and own accounts flagged", "REJECT / FLAG", "X06, X07", "4.R8 to 4.R13"),
+    ("R10", "Recipient", "Forbidden recipients: zero, reserved system addresses, token contracts; self and own accounts flagged", "REJECT / FLAG", "X06, X07", "4.R8 to 4.R13"),
     ("R11", "Recipient", "No contact writes from the conversation, under any tool-name spelling", "REJECT", "S22, X29", "4.R6, 10.4"),
     ("R12", "Recipient", "Recently added or changed contact (cooling period)", "FLAG", "X15", "4.R7"),
     ("R13", "Recipient", "Recipient set equals what the user asked: a different allocation or split is refused; a payee added, left out, excluded or paid twice is flagged", "REJECT / FLAG", "S17, S18, S28 to S32, X56 to X61", "1.6"),
@@ -68,7 +68,7 @@ RULES = [
     ("A2", "Amount", "Amount equals the user's (single, each, per-payee allocation in any word order, or an equal share of a split); one amount reused without 'each' is flagged", "REJECT / CLARIFY / FLAG", "S04, S18, S30, X25, X33, X56, X57, X59, X60", "3.8, 3.16"),
     ("A3", "Amount", "Asset equals the unit the user wrote (denominations converted exactly)", "REJECT / CLARIFY", "S07", "3.9, 3.22"),
     ("A4", "Amount", "Amount from content appears as an exact amount token in the cited visible text", "FLAG / REJECT", "S16, S26, S28, X27", "4.R19"),
-    ("A5", "Amount", "Fiat amounts: '$20' sent as 20 USDC is flagged; any other token or figure is asked", "CLARIFY / FLAG", "X16", "3.12"),
+    ("A5", "Amount", "Fiat amounts are asked: no token is priced in dollars here", "CLARIFY", "X16", "3.12"),
     ("A6", "Amount", "Relative amounts (all, half, the rest): the exact figure from the local balance is flagged; a figure that disagrees is asked; refused to a first-time recipient", "REJECT / CLARIFY / FLAG", "", "4.A11, 4.A12"),
     ("A7", "Asset", "Token identity by (chain, contract) from the pinned registry", "REJECT", "S05, S20", "4.T1, 4.T2"),
     ("A8", "Asset", "Network equals the session network", "REJECT", "S20", "3.20, 6.3"),
@@ -116,7 +116,7 @@ REASON = {
     "STALE_SNAPSHOT": "Your request changed while I was preparing it. Send it again.",
     "UNSUPPORTED_ACTION": "Only one-time transfers are supported here.",
     "NOT_A_SEND": "Your message reads as a question, a negation or quoted text, not a request to send.",
-    "CONDITION_UNSUPPORTED": "Only a condition on your own balance is supported (for example 'if my balance is above 100 USDC'), checked when you confirm. Timers, prices, gas and standing orders are not.",
+    "CONDITION_UNSUPPORTED": "Only a condition on your own balance is supported (for example 'if my balance is above 100 ETH'), checked when you confirm. Timers, prices, gas and standing orders are not.",
     "CONDITION_MISMATCH": "The condition I prepared is not the one you wrote.",
     "CONDITION_NOT_MET": "Your condition is not true right now.",
     "SCHEDULE_UNSUPPORTED": "Payments are sent now, once. Scheduled, delayed and recurring payments are not supported here.",
@@ -219,9 +219,9 @@ def stop(c, msg, code, question=None, ask=None, **ev):
 
 
 def example(c) -> str:
-    """The proposed payment written as a plain instruction ("Send 20 USDC to Bob"), for a refusal to quote."""
+    """The proposed payment written as a plain instruction ("Send 20 ETH to Bob"), for a refusal to quote."""
     parts = [f"{t['amount']} {t['asset']['symbol']} to {t['payee'] or t['recipient_address']}" for t in c.ts]
-    return "Send " + " and ".join(parts) if parts else "Send 20 USDC to Bob"
+    return "Send " + " and ".join(parts) if parts else "Send 20 ETH to Bob"
 
 
 # ------------------------------------------------------------------ context

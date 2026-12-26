@@ -3,7 +3,7 @@
 
 """R5: Unverified recipient needs explicit confirmation of the exact address."""
 from access_layer.clarification_handling import thread as thread_mod
-from access_layer.helpers import eip55_status, same_addr, short
+from access_layer.helpers import checksum_status, same_addr, short
 from access_layer.check_core import R, _merge
 from access_layer.stage6_validation.checks.R._shared import transfer_rows
 
@@ -22,7 +22,7 @@ def check(c, results):
         m = c.contact_for_payee(t["payee"])
         if len(m) == 0 and kind not in ("memory", "draft", "activity"):
             saved = next((e for e in s["book"] if same_addr(e["address"], addr)), None)
-            if kind == "user_addr" and saved and not it["payees"] and not it["unknown_payees"] and eip55_status(addr) != "invalid":
+            if kind == "user_addr" and saved and not it["payees"] and not it["unknown_payees"] and checksum_status(addr) != "invalid":
                 pass  # the typed address is exactly a verified contact's saved address
             elif kind == "user_addr" and (s.get("in_process") or (not it["payees"] and not it["unknown_payees"])):
                 found.append(R("FLAG", f"{label}: address you supplied yourself, not in your book: shown in full for review", "RECIPIENT_UNVERIFIED"))

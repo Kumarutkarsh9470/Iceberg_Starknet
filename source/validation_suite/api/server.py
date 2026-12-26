@@ -24,7 +24,6 @@ import copy
 import hashlib
 import hmac
 import os
-import re
 import secrets
 import threading
 import time
@@ -41,7 +40,6 @@ from access_layer.evaluate import evaluate
 from access_layer.check_core import ALLOWED_TOOLS, HANDOFF_RULES, REASON, RULES, TEMPLATES
 from access_layer.helpers import snapshot_of
 from access_layer.clarification_handling.thread import turn_mac
-from access_layer.chain.registry import TOKENS as SWAP_TOKENS
 from access_layer.world import CHAINS, NOW, REGISTRY, SESSION_KEY, iso, seal, with_overrides
 
 VERSION = "1.7.0"
@@ -258,25 +256,6 @@ def contract():
                                               "'now' for a timing question"],
             "not_supported": "scheduled, delayed or recurring payments (refused: SCHEDULE_UNSUPPORTED); names and handles are never resolved",
         },
-        "aave_plan_v1": aave_routes.contract(),
-        "swap_plan_v1": {
-            "endpoint": "POST /v1/sessions/{sid}/swaps/evaluate (raw JSON body)",
-            "keys": ["schema", "turn", "snapshot", "kind", "actions | template_id + slots | reason_code", "tool_requests", "draft_reply"],
-            "SWAP": {"id": "a1", "type": "SWAP", "mode": "EXACT_INPUT | EXACT_OUTPUT", "sell": {"token": "USDC|ETH", "ref": "user_tok:<n>"},
-                     "buy": {"token": "USDC|ETH", "ref": "user_tok:<n>"}, "amount": {"value": "decimal string", "ref": "user_amt:<n> | balance:self"},
-                     "slippage_bps": {"value": "integer", "ref": "policy | user_pct:<n>"},
-                     "limit": "null, or the user's own bound: {kind: MIN_OUTPUT | MAX_INPUT, value, ref: user_amt:<n>} ('at least 0.058 ETH', 'no more than 90 USDC')",
-                     "recipient": "{ref: self} | {ref: contact:<id>, address} | {ref: user_addr:<n>, address}",
-                     "depends_on": []},
-            "TRANSFER": {"id": "a2", "type": "TRANSFER", "token": {"token": "the swap's buy token", "ref": "output:<swap id>"},
-                         "amount": "{ref: output:<swap id>} (all of the output) | {value, ref: user_amt:<n>}", "recipient": "{ref: contact:<id>|user_addr:<n>, address}",
-                         "depends_on": ["<swap id>"]},
-            "references": {"user_tok:<n>": "the n-th token word in the user's text (ETH, USDC, …)", "user_amt:<n>": "the n-th amount, percentages excluded",
-                           "user_pct:<n>": "the n-th percentage", "policy": "the policy's default slippage"},
-            "never_in_the_plan": ["router", "pool", "route", "fee tier", "min_out", "max_in", "deadline", "calldata", "approval", "permit", "signature", "gas", "expected output"],
-            "tokens": sorted(SWAP_TOKENS),
-            "clarify_templates": ["which_swap_direction", "which_swap_amount", "which_recipient", "which_contact", "confirm_request_class", "confirm_relative_amount"],
-        },
         "attempts": {"per_turn": MAX_EVALS_PER_TURN, "after_refusal": "the turn is closed: relay the reply, do not retry",
                      "retry_allowed_for": sorted(RETRYABLE_ONLY)},
         "tools": {t: sorted(c) for t, c in ALLOWED_TOOLS.items()},
@@ -289,11 +268,6 @@ def contract():
 @app.post("/v1/sessions")
 def create_session(body: dict = Body(default={}), authorization: str | None = Header(None)):
     need("ui", authorization)
-    binding = body.get("aave_account")
-    if binding is not None and (not isinstance(binding, str) or not re.fullmatch(r"0x[0-9a-fA-F]{40}", binding)
-                                or not int(binding, 16) or type(body.get("aave_chain_id")) is not int
-                                or body["aave_chain_id"] != 1):
-        raise HTTPException(422, "Aave requires a connected Ethereum account and chain ID 1.")
     over = body.get("state_overrides") if DEMO else None
     sid = "s_" + secrets.token_hex(12)
     with LOCK:
@@ -305,11 +279,8 @@ def create_session(body: dict = Body(default={}), authorization: str | None = He
                             "day": now_dt().date().isoformat()}
         SESSIONS[sid] = {"wallet": key, "turns": [], "content": {}, "evals": {}, "closed": set(), "requests": [],
                          "audit": collections.deque(maxlen=MAX_AUDIT), "last_seen": time.time(), "pending": None}
-        if binding:
-            SESSIONS[sid]["aave_account"] = checksum(binding)
         audit(SESSIONS[sid], "session_created", demo_overrides=bool(over), wallet_scope=WALLET_SCOPE)
-    return {"session_id": sid, "llm_token": session_token(sid), "q_token": aave_routes.q_token(sid),
-            "account": st["wallet"]["account"], "chain_id": st["wallet"]["chain_id"], "aave_account": binding}
+    return {"session_id": sid, "llm_token": session_token(sid), "account": st["wallet"]["account"], "chain_id": st["wallet"]["chain_id"]}
 
 
 @app.post("/v1/sessions/{sid}/turns")
@@ -394,7 +365,7 @@ def add_content(sid: str, n: int, body: dict = Body(...), authorization: str | N
 def get_request(rid: str, authorization: str | None = Header(None)):
     need("ui", authorization)
     r = REQUESTS.get(rid)
-    if not r or r.get("kind") in ("swap", "aave"):
+    if not r:
         raise HTTPException(404, "unknown request")
     return full_view(r)
 
@@ -417,7 +388,7 @@ def confirm(rid: str, body: dict = Body(...), authorization: str | None = Header
     need("ui", authorization)
     with LOCK:
         r = REQUESTS.get(rid)
-        if not r or r.get("kind") in ("swap", "aave"):
+        if not r:
             raise HTTPException(404, "unknown request")
         s = session(r["session_id"])
         if r.get("handed_off"):
@@ -601,117 +572,6 @@ async def evaluate_llm_json(sid: str, request: Request, authorization: str | Non
     return model_view(env["request_id"], res, left, opaque)
 
 
-# ------------------------------------------------------------------ swaps (swap_plan_v1, Uniswap on the configured node)
-from access_layer.chain.rpc import RPC, RPCError  # noqa: E402
-from access_layer.swap.evaluate import evaluate_swap  # noqa: E402
-from access_layer.swap.execute import execute_swap  # noqa: E402
-from access_layer.swap.state import swap_state  # noqa: E402
-
-from api.dev_rpc import AnvilWalletRPC
-SWAP_RPC = AnvilWalletRPC()
-
-
-def _swap_wallet(s):
-    w = wallet_of(s)
-    if "swap_state" not in w:
-        w["swap_state"] = swap_state()
-        w["swap_lock"] = threading.Lock()
-    return w
-
-
-@app.post("/v1/sessions/{sid}/swaps/evaluate")
-async def evaluate_swap_json(sid: str, request: Request, authorization: str | None = Header(None)):
-    """Body: a swap_plan_v1 JSON, raw. Same rules as /evaluate: attempts per turn, a refusal closes the turn,
-    integrity refusals are reported to the model as REJECTED only."""
-    need("llm", authorization, sid)
-    raw = (await request.body())[:MAX_BODY + 1]
-    if len(raw) > MAX_BODY:
-        raise HTTPException(413, "plan larger than 64 KB")
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise HTTPException(422, "body is not UTF-8")
-    try:
-        SWAP_RPC.chain_id()
-    except RPCError:
-        raise HTTPException(503, "the chain node for swaps is not reachable")
-    with LOCK:
-        s = session(sid)
-        t = latest(s)
-        if t["n"] in s["closed"]:
-            raise HTTPException(429, "this turn was refused; relay the reply and wait for the user's next turn")
-        used = s["evals"].get(t["n"], 0)
-        if used >= MAX_EVALS_PER_TURN:
-            raise HTTPException(429, f"{MAX_EVALS_PER_TURN} attempts per user turn")
-        s["evals"][t["n"]] = used + 1
-        env, _ = envelope_of(s, t)
-        w = _swap_wallet(s)
-        st = copy.deepcopy(w["swap_state"])
-        env.update(request_id="r_" + secrets.token_hex(8), llm_raw=text)
-    res = evaluate_swap(env, st, SWAP_RPC)
-    codes = set(res["reason_codes"])
-    opaque = res["verdict"] == "REJECT" and bool(codes & (INTEGRITY_CODES | {"HIDDEN_OPERATION", "SWAP_INTENT_MISMATCH", "SLIPPAGE_INVENTED", "CONTRACT_CHANGED"})) \
-        and not codes <= RETRYABLE_ONLY
-    with LOCK:
-        _remember(sid, env["request_id"], {"session_id": sid, "turn": t["n"], "envelope": env, "result": res, "opaque": opaque, "kind": "swap"})
-        if res["verdict"] == "REJECT" and not codes <= RETRYABLE_ONLY:
-            s["closed"].add(t["n"])
-        if latest(s)["n"] == t["n"]:
-            s["pending"] = res["pending"]
-        audit(s, "swap_evaluate", request=env["request_id"], n=t["n"], verdict=res["verdict"], reasons=res["reason_codes"], digest=res["digest"])
-        left = 0 if t["n"] in s["closed"] else MAX_EVALS_PER_TURN - used - 1
-    if opaque:
-        return {"request_id": env["request_id"], "verdict": "REJECT", "reason_codes": ["REJECTED"], "question_id": None, "reply": "I didn't swap anything. " + REASON["REJECTED"],
-                "review": None, "attempts_left": 0}
-    return {"request_id": env["request_id"], "verdict": res["verdict"], "reason_codes": res["reason_codes"], "questions": res["questions"][:1],
-            "question_id": res["pending"]["qid"] if res["pending"] else None, "reply": res["reply"], "review": res["review"], "attempts_left": left}
-
-
-@app.get("/v1/swaps/{rid}")
-def get_swap(rid: str, authorization: str | None = Header(None)):
-    need("ui", authorization)
-    r = REQUESTS.get(rid)
-    if not r or r.get("kind") != "swap":
-        raise HTTPException(404, "unknown swap request")
-    res = r["result"]
-    return {"request_id": rid, "verdict": res["verdict"], "reply": res["reply"], "review": res["review"], "digest": res["digest"], "flags_to_acknowledge": res["flags"],
-            "reason_codes": res["reason_codes"], "model_saw": "REJECTED only" if r.get("opaque") else "verdict and reason codes",
-            "transactions": [{k: t[k] for k in ("role", "to", "value", "data")} for t in (res["build"] or {}).get("txs", [])],
-            "rules": [{k: x[k] for k in ("id", "stage", "title", "status", "msg", "code")} for x in res["rules"]], "handoff": r.get("handoff")}
-
-
-@app.post("/v1/swaps/{rid}/confirm")
-def confirm_swap(rid: str, body: dict = Body(...), authorization: str | None = Header(None)):
-    """The user approved the swap review. One swap at a time per wallet: the wallet's swap lock is held from the
-    re-checks through broadcast and verification, so two approvals cannot race for the same nonce or budget."""
-    need("ui", authorization)
-    with LOCK:
-        r = REQUESTS.get(rid)
-        if not r or r.get("kind") != "swap":
-            raise HTTPException(404, "unknown swap request")
-        s = session(r["session_id"])
-        if latest(s)["n"] != r["turn"]:
-            raise HTTPException(409, "a newer user turn exists; this request is stale")
-        w = _swap_wallet(s)
-    if not w["swap_lock"].acquire(blocking=False):
-        raise HTTPException(409, {"code": "REVIEW_AGAIN", "detail": "another swap from this wallet is being executed; review again afterwards"})
-    try:
-        account = w["swap_state"]["wallet"]["account"]
-        with aave_routes.signing_guard(account):
-            if aave_routes.LEDGER.busy(account):
-                raise HTTPException(409, "Resolve the outstanding Aave wallet request first.")
-            h = execute_swap(r["result"], w["swap_state"], SWAP_RPC, body.get("digest"), body.get("acknowledged_flags") or ())
-    finally:
-        w["swap_lock"].release()
-    with LOCK:
-        r["handoff"] = h
-        audit(s, "swap_handoff", request=rid, outcome=h["outcome"])
-    if h["outcome"] == "stopped":
-        raise HTTPException(409, {"code": next((v["code"] for v in h["rules"].values() if v["status"] == "REJECT"), "REVIEW_AGAIN"), "detail": h["reply"]})
-    return {"request_id": rid, "outcome": h["outcome"], "reply": h["reply"], "timeline": h["timeline"],
-            "rules": {k: {"status": v["status"], "msg": v["msg"]} for k, v in h["rules"].items()}}
-
-
 # ------------------------------------------------------------------ views
 def review_of(res):
     return [{"payee": x["decoded"]["payee"], "recipient": checksum(x["decoded"]["recipient"]), "asset": x["decoded"]["asset"], "amount": x["decoded"]["amount"],
@@ -751,7 +611,3 @@ def full_view(r):
 async def fail_closed(request, exc):  # any unexpected error is a refusal, never a pass
     return JSONResponse(status_code=500, content={"verdict": "REJECT", "reason_codes": ["INTERNAL_ERROR"], "detail": "the access layer failed closed"})
 
-
-from . import aave_routes  # noqa: E402 - routes consume the initialized session and authentication services
-
-app.include_router(aave_routes.router)

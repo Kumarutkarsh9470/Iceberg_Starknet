@@ -3,7 +3,7 @@
 
 """I3: A request that says not to send, cancels or withdraws is refused; a negation-like word that no pattern explains
 is asked about (the sealed-thread API) or refused (the app). Never a payment card (P0-5; both were flags before).
-A self-correction ("send 2 ETH to bob, no wait 1") is left to A11's question "Which amount should I send?": with
+A self-correction ("send 2 STRK to bob, no wait 1") is left to A11's question "Which amount should I send?": with
 several amounts for one payment A11 always asks or refuses, and the answer's own words are checked again
 (intent.apply_answers)."""
 from access_layer.check_core import R, example, stop

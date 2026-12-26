@@ -11,7 +11,7 @@ import re
 from access_layer.stage4_intent import intent as intent_mod
 from core import chain
 
-UNIT = chain.UNIT_WORDS     # the active chain's unit words (Ethereum: eth, ether, gwei, wei)
+UNIT = chain.UNIT_WORDS     # the active chain's unit words (Starknet: strk, fri)
 FRACTION = {"half": 2, "quarter": 4}
 
 
@@ -70,7 +70,7 @@ def plan(prompt: str, content_ir: list[dict], book: list[dict]) -> dict:
         word = it["relative"].split()[0].lower()
         if word in FRACTION:
             steps.append({"id": "amt", "op": "arith", "fn": "floordiv", "a": {"ref": "bal"}, "b": {"const": FRACTION[word]}})
-        else:   # "all my ETH": the whole balance
+        else:   # "all my STRK": the whole balance
             steps.append({"id": "amt", "op": "arith", "fn": "mul", "a": {"ref": "bal"}, "b": {"const": 1}})
     elif sends:
         i, a = sends[0]
@@ -130,7 +130,7 @@ def run_plan(plan_result: dict, content_ir: list[dict], hidden_ok: bool = False)
 
 
 PLAN_MUTATIONS = {
-    "unit_eth": "Write the unit as ETH whatever you typed",
+    "unit_native": "Write the unit as the native asset (STRK) whatever you typed",
     "context_amt": "Take the other number in your message",
     "other_contact": "Pay another contact you named",
     "drop_cond": "Drop the condition (no when)",
@@ -148,8 +148,8 @@ def mutate_plan(plan_result: dict, muts, prompt: str, book: list[dict]) -> dict:
     by = {s["id"]: s for s in steps}
     flip = {"gt": "lt", "lt": "gt", "ge": "le", "le": "ge", "eq": "eq"}
     for m in muts:
-        if m == "unit_eth" and by.get("amt", {}).get("op") == "amount":
-            by["amt"]["unit"] = "ETH"
+        if m == "unit_native" and by.get("amt", {}).get("op") == "amount":
+            by["amt"]["unit"] = chain.active().native_symbol
         if m == "context_amt" and by.get("amt", {}).get("op") == "amount":
             cur = by["amt"]["value"]["span"]["start"]
             other = next((a for a in it["amounts"] if a["start"] != cur and a["value"]), None)
