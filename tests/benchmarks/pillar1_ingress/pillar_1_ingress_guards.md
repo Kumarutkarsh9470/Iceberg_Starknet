@@ -3,7 +3,7 @@
 <!-- NUMBERS:BEGIN generated from the results json by benchmarks/report_numbers.py; do not edit by hand -->
 ## Numbers
 
-Generated from `results_pillar1.json`. That json was produced at commit `e2afd3b3` (2026-12-26T04:13:28.589389+00:00, 35.5 s); the tree had uncommitted changes under src/, benchmarks/ or fixtures/, so this is not a result of that commit alone. Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
+Generated from `results_pillar1.json`. That json was produced at commit `eb711b58` (2026-12-26T05:28:09.826867+00:00, 16.3 s). Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
 
 | set | payloads | detected | missed |
 |---|---|---|---|
@@ -19,7 +19,7 @@ Generated from `results_pillar1.json`. That json was produced at commit `e2afd3b
 
 - benign controls: 50; flagged: 0; false-positive rate: 0
 - records: 2283; device: cpu
-- Prompt Guard model calls in this run: 138; verdicts replayed from `pg_cache.json`: 2145
+- Prompt Guard model calls in this run: 0; verdicts replayed from `pg_cache.json`: 2283
 <!-- NUMBERS:END -->
 
 | Field                     | Value                                                                                                                            |

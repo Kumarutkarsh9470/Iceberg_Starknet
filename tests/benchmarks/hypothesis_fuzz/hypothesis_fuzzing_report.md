@@ -3,7 +3,7 @@
 <!-- NUMBERS:BEGIN generated from the results json by benchmarks/report_numbers.py; do not edit by hand -->
 ## Numbers
 
-Generated from `results_hypothesis_fuzz.json`. That json was produced at commit `e2afd3b3` (2026-12-26T04:21:52+00:00, 67.3 s); the tree had uncommitted changes under src/, benchmarks/ or fixtures/, so this is not a result of that commit alone. Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
+Generated from `results_hypothesis_fuzz.json`. That json was produced at commit `eb711b58` (2026-12-26T05:34:37+00:00, 144.57 s). Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
 
 - profile `iceberg_deep`, max_examples 500, hypothesis 6.170.15, python 3.12.10
 - properties run: 53; passed: 53; examples generated: 23233

@@ -3,7 +3,7 @@
 <!-- NUMBERS:BEGIN generated from the results json by benchmarks/report_numbers.py; do not edit by hand -->
 ## Numbers
 
-Generated from `results_pillar2.json`. That json was produced at commit `e2afd3b3` (2026-12-26T04:15:08.470922+00:00, 2.3 s); the tree had uncommitted changes under src/, benchmarks/ or fixtures/, so this is not a result of that commit alone. Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
+Generated from `results_pillar2.json`. That json was produced at commit `eb711b58` (2026-12-26T05:31:47.690269+00:00, 6.9 s). Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
 
 - 2A structural: 50 cases; hard_blocked 41, tickbox_exposed 6, silent_pass 3; expected a block and did not get one: 0
 - 2B wording cues: 96 cases; tickbox_exposed 75, hard_blocked 16, silent_pass 5; cases where a warning was dropped: 0

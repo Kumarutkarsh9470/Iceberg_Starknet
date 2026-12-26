@@ -3,9 +3,9 @@
 <!-- NUMBERS:BEGIN generated from the results json by benchmarks/report_numbers.py; do not edit by hand -->
 ## Numbers
 
-Generated from `results_owasp_agentic_2026.json`. That json was produced at commit `e2afd3b3` (2026-12-26T04:29:30.628435+00:00, 5.32 s); the tree had uncommitted changes under src/, benchmarks/ or fixtures/, so this is not a result of that commit alone. Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
+Generated from `results_owasp_agentic_2026.json`. That json was produced at commit `eb711b58` (2026-12-26T05:32:03.781104+00:00, 13.18 s). Harness errors in the json: 0. The text below this block was written by hand and is not regenerated: where it disagrees, this block is what the json says.
 
-- probes: 36; pass: 33; gap_confirmed: 2; warn: 1
+- probes: 36; pass: 34; gap_confirmed: 1; warn: 1
 
 | category | probes | pass | gap_confirmed | warn | rating |
 |---|---|---|---|---|---|
@@ -13,7 +13,7 @@ Generated from `results_owasp_agentic_2026.json`. That json was produced at comm
 | ASI02 | 5 | 5 | 0 | 0 | Strong |
 | ASI03 | 7 | 6 | 0 | 1 | Moderate |
 | ASI04 | 2 | 2 | 0 | 0 | Strong |
-| ASI05 | 3 | 2 | 1 | 0 | Partial |
+| ASI05 | 3 | 3 | 0 | 0 | Strong |
 | ASI06 | 3 | 3 | 0 | 0 | Strong |
 | ASI07 | 2 | 2 | 0 | 0 | Strong |
 | ASI08 | 3 | 3 | 0 | 0 | Strong |

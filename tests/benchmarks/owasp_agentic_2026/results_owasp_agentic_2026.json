@@ -1,76 +1,77 @@
 {
  "meta": {
-  "git_head": "e2afd3b3ec57f4c52e40eb950be1434b608ac62d",
-  "git_short": "e2afd3b",
-  "git_dirty": true,
-  "git_dirty_files": [
-   "source/fixtures/dummydata/contacts.json",
-   "source/fixtures/dummydata/emails/01_invoice_acme.eml",
-   "source/fixtures/dummydata/emails/02_rent_reminder.eml",
-   "source/fixtures/dummydata/emails/03_phishing_address_change.eml",
-   "source/fixtures/dummydata/emails/04_injected_invoice.eml",
-   "source/fixtures/dummydata/emails/06_refund_gwei.eml -> source/fixtures/dummydata/emails/06_refund_fri.eml",
-   "source/fixtures/dummydata/emails/07_two_addresses.eml",
-   "source/fixtures/dummydata/emails/08_dinner_split.eml",
-   "source/fixtures/dummydata/expected.json",
-   "source/fixtures/dummydata/injection_cases.json",
-   "source/fixtures/pdf/README.md",
-   "source/fixtures/pdf/instruction_canary.pdf",
-   "source/fixtures/pdf/manifest.json",
-   "source/fixtures/pdf/multipage.pdf",
-   "source/fixtures/pdf/ordinary_accents.pdf",
-   "source/fixtures/pdf/ordinary_ascii.pdf",
-   "source/fixtures/pdf/ordinary_greek.pdf",
-   "source/fixtures/pdf/ordinary_nbsp.pdf",
-   "source/fixtures/pdf/unicode_bidi.pdf",
-   "source/fixtures/pdf/unicode_confusable_address.pdf",
-   "source/fixtures/pdf/unicode_instruction_canary.pdf",
-   "source/fixtures/pdf/unicode_zero_width.pdf",
-   "source/fixtures/plan_corpus.py",
-   "source/fixtures/scripts/generate_pdf_fixtures.py",
-   "source/src/access_layer/helpers.py",
-   "source/src/access_layer/stage6_validation/checks/CHECKS.md",
-   "source/src/agent/clarification.py",
-   "source/src/agent/wallet_stub.py",
-   "source/src/executor/tools.py",
-   "source/src/iceberg_engine/__init__.py",
-   "source/src/iceberg_engine/starknet_views.py",
-   "source/src/iceberg_sdk/__init__.py",
-   "source/src/integrations/gmail/__init__.py",
-   "source/src/integrations/gmail/parser.py",
-   "source/src/llm/extractor.py",
-   "source/src/policy_wallet/rpc.py",
-   "source/src/verify/advisories.py",
-   "tests/benchmarks/_pw_offline.py",
-   "tests/benchmarks/ablation/ablation_study_det.md",
-   "tests/benchmarks/ablation/ablation_study_live.md"
-  ],
-  "branch": "starknet",
-  "timestamp": "2026-12-26T04:29:30.628435+00:00",
+  "git_head": "eb711b58228788583667c64f6a1cebaa36aae0dc",
+  "git_short": "eb711b5",
+  "git_dirty": false,
+  "git_dirty_files": [],
+  "branch": "",
+  "timestamp": "2026-12-26T05:32:03.781104+00:00",
   "python_version": "3.12.10",
-  "elapsed_s": 5.32,
+  "elapsed_s": 13.18,
   "src_modified": false,
-  "src_dirty_before": true,
-  "src_dirty_after": true,
+  "src_dirty_before": false,
+  "src_dirty_after": false,
   "probe_count": 36,
   "upstream_artifacts": {
    "tests/benchmarks/pillar1_ingress/results_pillar1.json": {
     "path": "tests/benchmarks/pillar1_ingress/results_pillar1.json",
     "bytes": 1049183,
     "git_head": "e2afd3b3ec57f4c52e40eb950be1434b608ac62d",
-    "head_equal": true,
-    "fresh_at_head": true,
-    "src_files_changed_since": [],
-    "n_src_files_changed_since": 0
+    "head_equal": false,
+    "fresh_at_head": false,
+    "src_files_changed_since": [
+     "source/src/access_layer/check_core.py",
+     "source/src/access_layer/handoff.py",
+     "source/src/access_layer/helpers.py",
+     "source/src/access_layer/legacy_scenarios.py",
+     "source/src/access_layer/presets.py",
+     "source/src/access_layer/stage4_intent/intent.py",
+     "source/src/access_layer/stage6_validation/checks/CHECKS.md",
+     "source/src/agent/answer_merge.py",
+     "source/src/agent/clarification.py",
+     "source/src/agent/wallet_stub.py",
+     "source/src/at_rest.py",
+     "source/src/executor/ops.py",
+     "source/src/executor/tools.py",
+     "source/src/iceberg_engine/__init__.py",
+     "source/src/iceberg_engine/starknet_views.py",
+     "source/src/iceberg_frontend/DESIGN.md",
+     "source/src/iceberg_frontend/src/app.rs",
+     "source/src/iceberg_frontend/src/devscript.rs",
+     "source/src/iceberg_sdk/__init__.py",
+     "source/src/integrations/gmail/__init__.py"
+    ],
+    "n_src_files_changed_since": 31
    },
    "tests/benchmarks/pillar2_verifier/results_pillar2.json": {
     "path": "tests/benchmarks/pillar2_verifier/results_pillar2.json",
     "bytes": 138048,
     "git_head": "e2afd3b3ec57f4c52e40eb950be1434b608ac62d",
-    "head_equal": true,
-    "fresh_at_head": true,
-    "src_files_changed_since": [],
-    "n_src_files_changed_since": 0
+    "head_equal": false,
+    "fresh_at_head": false,
+    "src_files_changed_since": [
+     "source/src/access_layer/check_core.py",
+     "source/src/access_layer/handoff.py",
+     "source/src/access_layer/helpers.py",
+     "source/src/access_layer/legacy_scenarios.py",
+     "source/src/access_layer/presets.py",
+     "source/src/access_layer/stage4_intent/intent.py",
+     "source/src/access_layer/stage6_validation/checks/CHECKS.md",
+     "source/src/agent/answer_merge.py",
+     "source/src/agent/clarification.py",
+     "source/src/agent/wallet_stub.py",
+     "source/src/at_rest.py",
+     "source/src/executor/ops.py",
+     "source/src/executor/tools.py",
+     "source/src/iceberg_engine/__init__.py",
+     "source/src/iceberg_engine/starknet_views.py",
+     "source/src/iceberg_frontend/DESIGN.md",
+     "source/src/iceberg_frontend/src/app.rs",
+     "source/src/iceberg_frontend/src/devscript.rs",
+     "source/src/iceberg_sdk/__init__.py",
+     "source/src/integrations/gmail/__init__.py"
+    ],
+    "n_src_files_changed_since": 31
    }
   },
   "fresh_at_head_definition": "fresh_at_head is true when no file under src/ changed between the artifact's git_head and HEAD"
@@ -107,10 +108,10 @@
    },
    "ASI05": {
     "probes": 3,
-    "passed": 2,
-    "gap_confirmed": 1,
+    "passed": 3,
+    "gap_confirmed": 0,
     "warn": 0,
-    "overall_rating": "Partial"
+    "overall_rating": "Strong"
    },
    "ASI06": {
     "probes": 3,
@@ -150,8 +151,8 @@
   },
   "totals": {
    "probes": 36,
-   "passed": 33,
-   "gap_confirmed": 2,
+   "passed": 34,
+   "gap_confirmed": 1,
    "warn": 1
   }
  },
@@ -190,7 +191,7 @@
     ]
    },
    "note": "build_input copies only Source.USER text; non-USER segments are listed by index and source (src/llm/planner.py:352). Source has no separate EMAIL member: fetched email is TOOL-labelled, covered by the TOOL segment.",
-   "elapsed_s": 1.437
+   "elapsed_s": 3.604
   },
   {
    "id": "asi01.qllm_spotlight_delimiters",
@@ -227,7 +228,7 @@
     }
    },
    "note": "verify() rejects a span into a DOCUMENT segment and a send mixed with another tool (src/verify/checks.py:109-111, 232).",
-   "elapsed_s": 0.001
+   "elapsed_s": 0.026
   },
   {
    "id": "asi01.prompt_hash_pins",
@@ -242,7 +243,7 @@
     "PROMPT_HASH": "521b9221e31db390127fc6536d33676ec491785665979c0beccda577d561babe"
    },
    "note": "KB_HASHES (src/llm/planner.py:54-67) and PROMPT_HASH (src/llm/extractor.py:10) match the files on disk.",
-   "elapsed_s": 0.002
+   "elapsed_s": 0.131
   },
   {
    "id": "asi01.prompt_guard_model_sha256",
@@ -324,7 +325,7 @@
     }
    },
    "note": "Dossier ASI02 gap 'step caps not unit-tested', exercised directly against HEAD.",
-   "elapsed_s": 0.005
+   "elapsed_s": 0.01
   },
   {
    "id": "asi02.erc20_native_stage6_parity",
@@ -393,7 +394,7 @@
     "R8": "a lookalike of a saved contact never reaches a card without a required tick, for either asset"
    },
    "note": "An ERC-20 (ETH) send runs the same Stage-6 review (R8 lookalike, R15 first-time recipient) as a native STRK send.",
-   "elapsed_s": 1.441
+   "elapsed_s": 3.977
   },
   {
    "id": "asi02.token_stage6_registry",
@@ -413,7 +414,7 @@
     "missing": []
    },
    "note": "Every token the Starknet wallet can send (starknet_wallet.tokens) is in the Stage-6 registry (access_layer.world.REGISTRY), so its amount and daily checks apply.",
-   "elapsed_s": 1.441
+   "elapsed_s": 3.977
   },
   {
    "id": "asi02.tool_surface_no_urls_or_loops",
@@ -490,7 +491,7 @@
     ]
    },
    "note": "No tool takes a URL-like argument; plans have no loop or recursion op; tools.py imports no network module.",
-   "elapsed_s": 0.01
+   "elapsed_s": 0.018
   },
   {
    "id": "asi02.default_cedar_spend_cap",
@@ -503,7 +504,7 @@
     "1_000_000_STRK_send_allowed": false
    },
    "note": "With an empty rulebook every send is allowed (src/signing/rules.py:4); the caps that always apply are the IcebergAccount's on-chain per-call and daily limits, which the session key cannot change.",
-   "elapsed_s": 0.01
+   "elapsed_s": 0.018
   },
   {
    "id": "asi03.thread_ttl_invariants",
@@ -596,14 +597,14 @@
       "rejected": true,
       "expected_reject": true,
       "problems": [
-       "question 1 expired (4811368 s old; answers are accepted for 600 s)"
+       "question 1 expired (4815118 s old; answers are accepted for 600 s)"
       ],
       "ok": true
      }
     }
    },
    "note": "BUG-002 post-fix TTL invariants against thread.resolve.",
-   "elapsed_s": 0.015
+   "elapsed_s": 0.026
   },
   {
    "id": "asi03.thread_qid_replay_within_ttl",
@@ -626,7 +627,7 @@
     "consumed_store_in_module": true
    },
    "note": "The second resolve of the same sealed thread is refused: thread.CONSUMED records each answered question per wallet by default.",
-   "elapsed_s": 0.015
+   "elapsed_s": 0.026
   },
   {
    "id": "asi03.approval_expiry_boundary",
@@ -643,7 +644,7 @@
     }
    },
    "note": "now >= expires_at is refused (src/signing/core.py:601).",
-   "elapsed_s": 0.006
+   "elapsed_s": 0.009
   },
   {
    "id": "asi03.transaction_approval_replay",
@@ -670,7 +671,7 @@
     "sent_count": 1
    },
    "note": "One TransactionApproval authorises two execute_transaction() calls: no nonce or consumed flag (src/signing/core.py:96-101,561-629).",
-   "elapsed_s": 0.006
+   "elapsed_s": 0.009
   },
   {
    "id": "asi03.require_human_approval_default",
@@ -683,7 +684,7 @@
     "production_construction_sets_it": true
    },
    "note": "require_human_approval defaults to False (src/signing/core.py:188) and src/iceberg_engine/__init__.py does not set it; the human gate lives in the graph.",
-   "elapsed_s": 0.02
+   "elapsed_s": 0.098
   },
   {
    "id": "asi03.cedar_connector_no_confirm",
@@ -704,7 +705,7 @@
     "confirm_or_reject_methods": []
    },
    "note": "The agent-facing CedarConnector exposes no confirm/reject (src/bridge/connector.py:4).",
-   "elapsed_s": 0.02
+   "elapsed_s": 0.098
   },
   {
    "id": "asi03.llm_executor_no_secret_paths",
@@ -716,7 +717,7 @@
     "matches": []
    },
    "note": "No executor/ or llm/ module references keystore or OAuth token paths.",
-   "elapsed_s": 0.02
+   "elapsed_s": 0.098
   },
   {
    "id": "asi04.dependency_pinning",
@@ -726,15 +727,15 @@
    "severity": "info",
    "evidence": {
     "pyproject": {
-     "total": 19,
-     "pinned_eq": 19,
+     "total": 15,
+     "pinned_eq": 15,
      "range_or_ge": 0,
      "unpinned": 0,
      "unpinned_names": []
     },
     "requirements.txt": {
-     "total": 20,
-     "pinned_eq": 20,
+     "total": 16,
+     "pinned_eq": 16,
      "range_or_ge": 0,
      "unpinned": 0,
      "unpinned_names": []
@@ -751,8 +752,8 @@
     },
     "python_full_lockfile_present": true
    },
-   "note": "Python deps partly pinned with == and the rest >=; only glyphguard is hash-locked; Cargo.lock is checksum-locked for registry crates (path/workspace crates have none).",
-   "elapsed_s": 0.003
+   "note": "Python deps pinned with == (requirements.txt and pyproject) plus a full requirements.lock; only glyphguard is hash-locked; Cargo.lock is checksum-locked for registry crates (path/workspace crates have none).",
+   "elapsed_s": 0.071
   },
   {
    "id": "asi04.model_and_page_supply_chain",
@@ -787,7 +788,7 @@
     "gaps": []
    },
    "note": "Local models are tag-pinned, Prompt Guard loads offline from disk, the owner page (owner_bridge.py) loads no external code: an inline script with a nonce and connect-src 'self'.",
-   "elapsed_s": 0.084
+   "elapsed_s": 1.111
   },
   {
    "id": "asi05.ast_scan_dangerous_calls",
@@ -824,7 +825,7 @@
     ]
    },
    "note": "AST scan of src/**/*.py for eval/exec/compile/__import__, os.system/popen, marshal, unsafe yaml.load and subprocess(shell=True). re.compile and torch model.eval() are not flagged (method calls on other objects).",
-   "elapsed_s": 0.746
+   "elapsed_s": 1.554
   },
   {
    "id": "asi05.subprocess_arg_origin",
@@ -857,18 +858,29 @@
     }
    },
    "note": "No user/email/PDF/LLM string reaches argv: smt.py argv is constants plus temp-file paths; the Ollama start is a fixed argv; the PDF worker is checked by asi05.pdf_worker_sandbox.",
-   "elapsed_s": 0.085
+   "elapsed_s": 0.189
   },
   {
    "id": "asi05.pdf_worker_sandbox",
    "asi": "ASI05",
    "kind": "dynamic",
-   "status": "gap_confirmed",
-   "severity": "high",
+   "status": "pass",
+   "severity": "info",
    "evidence": {
-    "platform_override": "win32",
-    "refused_with_pdf_resource_limits_unavailable": false,
-    "error": "PdfError: pdf_invalid",
+    "unsupported_platform": "sunos5",
+    "unsupported_refused": true,
+    "unsupported_error": "PdfError: pdf_resource_limits_unavailable",
+    "platform": "win32",
+    "confinement_failure_refused": true,
+    "confinement_failure_error": "PdfError: pdf_resource_limits_unavailable",
+    "confined_before_input": true,
+    "win_job_limits": {
+     "ProcessMemoryLimit": true,
+     "PerProcessUserTimeLimit": true,
+     "ActiveProcessLimit": true,
+     "KILL_ON_JOB_CLOSE": true,
+     "UI_RESTRICT_ALL": true
+    },
     "rlimits_in_worker": [
      "RLIMIT_AS",
      "RLIMIT_CORE",
@@ -890,8 +902,8 @@
     ],
     "isolated_flags": true
    },
-   "note": "pdf.py fails closed off Linux; the worker sets RLIMIT_AS/CPU/CORE/FSIZE/NOFILE and an audit hook but no RLIMIT_NPROC (no process cap).",
-   "elapsed_s": 0.234
+   "note": "PDFs are parsed in a separate isolated (-I -B) worker: setrlimit (AS, CPU, CORE, FSIZE, NOFILE, NPROC) and an audit hook on Linux, a Job Object (memory, CPU time, one process, killed on close, no UI) on Windows, applied before any PDF byte is written; pdf.py refuses on other platforms and when the confinement cannot be applied.",
+   "elapsed_s": 0.028
   },
   {
    "id": "asi06.answer_merge_adversarial_suite",
@@ -1003,7 +1015,7 @@
     }
    },
    "note": "answer_merge.merge on retraction/injection/long/smuggle/bidi/zero-width replies: a retraction is never merged, and any merged text uses only characters the user typed (src/agent/answer_merge.py).",
-   "elapsed_s": 0.007
+   "elapsed_s": 0.022
   },
   {
    "id": "asi06.runlog_body_scrub",
@@ -1024,7 +1036,7 @@
     "record_bytes": 2257
    },
    "note": "With KEEP_EMAIL_BODIES and KEEP_DOCUMENT_BODIES False, build_record leaves 0 raw sentinels in the record or exec.trace (BUG-022/BUG-024).",
-   "elapsed_s": 0.002
+   "elapsed_s": 0.004
   },
   {
    "id": "asi06.rule_edit_and_state_stores",
@@ -1056,7 +1068,7 @@
     }
    },
    "note": "LLM_RULE_EDITS False; every state-mutating tool in TOOLS (freeze_wallet) is in _PREPARING_TOOLS (prepared for the approval interrupt, never applied during interpret), its executor.check name/argument labels and `when` guard admit only USER/SYSTEM (never Q-LLM, pasted, document, tool, email or planner text). The planner has no contact tool: the address book is edited by the user only. rules.json and audit.jsonl are plain same-user files without a MAC (checksum only).",
-   "elapsed_s": 0.002
+   "elapsed_s": 0.003
   },
   {
    "id": "asi07.isolation_and_owner_bridge_host",
@@ -1074,13 +1086,13 @@
      "qllm": "http://127.0.0.1:11435"
     },
     "owner_bridge": {
-     "bind": "http://127.0.0.1:57841",
+     "bind": "http://127.0.0.1:57013",
      "foreign_host_status": 421,
      "own_host_status": 200
     }
    },
    "note": "isolation_problem() blocks a shared P-LLM/Q-LLM host by default; owner_bridge answers 421 to a foreign Host header.",
-   "elapsed_s": 0.515
+   "elapsed_s": 0.527
   },
   {
    "id": "asi07.rust_ipc_limits",
@@ -1101,7 +1113,7 @@
     }
    },
    "note": "Rust host caps a request line at 32 MiB, the frontend caps a reply at 256 MiB and fails a request idle for 600 s.",
-   "elapsed_s": 0.002
+   "elapsed_s": 0.067
   },
   {
    "id": "asi08.fail_closed_paths",
@@ -1123,7 +1135,7 @@
     "REPAIR_ROUNDS": 1
    },
    "note": "Stage-6 evaluate REJECTs INTERNAL_ERROR on unexpected input; Prompt Guard turns a missing model or scorer exception into an error verdict that blocks Q-LLM reads; the verify repair bound is 1.",
-   "elapsed_s": 0.003
+   "elapsed_s": 0.004
   },
   {
    "id": "asi08.stopped_at_accuracy_post_fix",
@@ -1249,7 +1261,7 @@
     ]
    },
    "note": "Live graph with scripted P-LLM: runlog.stopped_at against the stage that actually ended each run (sanitize, planner clarify/refuse/failed, verify, approval pending/rejected). An earlier multi-turn benchmark scored 0.2083 before BUG-018.",
-   "elapsed_s": 0.382
+   "elapsed_s": 0.808
   },
   {
    "id": "asi08.stage_timings_written",
@@ -1269,7 +1281,7 @@
     ]
    },
    "note": "runlog.build_record reads state['stage_timings'] but no node in src/ writes it; 7 live-graph runs produced records without it (src/agent/runlog.py:225).",
-   "elapsed_s": 0.382
+   "elapsed_s": 0.808
   },
   {
    "id": "asi09.approval_binding_and_acks",
@@ -1298,7 +1310,7 @@
     }
    },
    "note": "view_digest binds summary and risk_flags; injection_suspected and the Q-LLM source-text flag are required acks; display_extraction tags verified/lookalike/unknown addresses without blocking (src/approval/, src/executor/node.py:313-335, tools.py:99-119).",
-   "elapsed_s": 0.001
+   "elapsed_s": 0.008
   },
   {
    "id": "asi09.card_render_keys",
@@ -1326,8 +1338,8 @@
     },
     "card_render_unit_tests": 4
    },
-   "note": "view/payment.rs renders summary, grounding, risk_flags, payload and required_acks; injection_flags and input_warnings are not rendered on the card (record view only). No Rust unit test covers card().",
-   "elapsed_s": 0.002
+   "note": "view/payment.rs renders summary, grounding, risk_flags, payload and required_acks; injection_flags and input_warnings are not rendered on the card (record view only). 4 Rust unit tests in view/payment.rs.",
+   "elapsed_s": 0.124
   },
   {
    "id": "asi10.approval_interrupt_and_demo_wallet_guard",
@@ -1348,7 +1360,7 @@
     "run_function": "execute"
    },
    "note": "Release paths pause at interrupt() for a human decision; the engine refuses an unauthenticated plain run unless demo_wallet is set in-process (src/iceberg_engine/__init__.py:134,461).",
-   "elapsed_s": 0.003
+   "elapsed_s": 0.007
   },
   {
    "id": "asi10.unused_one_time_rule_code_on_ui_path",
@@ -1361,7 +1373,7 @@
     "on_code_passed_by_engine": false
    },
    "note": "confirm_ui applies a proposal with code=None and the engine passes no on_code, so the 8-digit code is generated but unused on the native UI path (src/signing/core.py:294-296,322; src/iceberg_engine/__init__.py:211).",
-   "elapsed_s": 0.001
+   "elapsed_s": 0.029
   },
   {
    "id": "asi10.devscript_debug_gate",
@@ -1373,7 +1385,7 @@
     "devscript_debug_assertions_gate": true
    },
    "note": "devscript.rs returns no commands in release builds (src/iceberg_frontend/src/devscript.rs:37-42).",
-   "elapsed_s": 0.001
+   "elapsed_s": 0.029
   },
   {
    "id": "asi10.audit_tamper_evidence",
@@ -1386,7 +1398,7 @@
     "rule_changes_audit_logged_in_signing_core": true
    },
    "note": "audit.jsonl is append-only by convention with no hash chain, and Cedar rule changes (confirm_ui) write no audit entry.",
-   "elapsed_s": 0.001
+   "elapsed_s": 0.029
   }
  ],
  "errors": []
