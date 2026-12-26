@@ -1,251 +1,118 @@
-# Iceberg: System Components, Information Access & Signing Authority
+# Iceberg: components, what each one can see, who can sign what
 
-## 1. System Overview & Trust Boundaries
+Iceberg is a local agent for a smart-contract wallet on Starknet. Models interpret the user's request or extract
+single fields from untrusted text; deterministic code, the user's approval, the session signer and the
+IcebergAccount contract bound every payment and every change of power. This document lists the components, the data
+each one can read, and the keys each one can use. The Starknet-specific design, results and limits are in
+[`starknet.md`](starknet.md).
 
-Iceberg is a local-first security access layer between open-source language models and Ethereum wallets. Because natural-language requests blur asking about a payment with authorizing one, LLM-driven wallets face indirect prompt injection, planner hallucination, opaque calldata, key compromise, and RPC surveillance. Iceberg enforces a strict split: models interpret instructions or extract isolated fields, while deterministic code, local cryptographic signing gates, and on-chain smart contracts bound every fund-moving or policy-changing action.
+## 1. Components and trust boundaries
 
-The system is organized across seven functional layers (Sections 2--8): desktop UI and engine host (Section 2), the eight-stage guardrail pipeline (Section 3), signing and human-auth bridges (Section 4), Ethereum Sepolia smart contracts (Section 5), the local P2P RPC and Tor layer (Section 6), the optional Unlinkable AI Key Framework and redacted cloud planner (Section 7), and external integrations and visibility boundaries (Section 8).
-
-### 1.1 Component Trust-Boundary Matrix
-
-| Component | Source / Binary | Information Access | Signing Authority |
+| Component | Code | What it can read | What it can sign |
 |---|---|---|---|
-| **Native Desktop UI** | `src/iceberg_frontend/` (`iceberg.exe`, Rust + `iced`) | User input, rendered views, sanitized run records, and transient `view.emails` (never persisted); renders a look-alike warning chip matching Stage 6 `R8` | None (holds no keys, makes no policy decisions) |
-| **Engine Host & Dispatcher** | `src/iceberg_engine_host/`, `src/iceberg_engine/` (`iceberg-engine`) | NDJSON requests/replies over anonymous pipes (32 MiB request / 256 MiB reply caps, 600 s idle timeout) | Hosts agent, Cedar, and session signer in one process (module boundary; no extra signer IPC surface) |
-| **At-Rest Sealing & Run Logs** | `src/at_rest.py`, `src/agent/runlog.py` | Per-account sealed JSON/JSONL files (shared bootstrap/default files stay plaintext); redacted run logs (extracted PDF text and sensitive Gmail fields/unparseable dates stored as `{sha256, chars}` stubs) | None |
-| **Guardrail Pipeline (Stages 0--7)** | `src/core/`, `src/document_ingress/`, `src/security/`, `src/llm/`, `src/verify/`, `src/executor/`, `src/access_layer/`, `src/signing/`, `src/approval/` | Typed segments, contacts, Cedar rules, read-only chain state, plans, approval digests | None (produces digest-bound `PreparedAction` only; never holds private keys) |
-| **PolicyWallet Session Signer** | `src/policy_wallet/signer.py`, `keystore.py`, `signer_policy.py`, `phone_unlock.py` | Encrypted keystore; decrypted key used inside `approve_and_send` (plus the opt-in Cloud Key signer, P0-4: `pw.cloud.signer` decrypts the key(s) into the engine only and gives one `device.mjs` process a ticket; the engine signs that process's transactions after decoding and checking them, outside approval cards and Cedar rules) | Bounded everyday EIP-1559 signing within local + on-chain caps; zero owner/guardian authority |
-| **Owner Bridge (MetaMask)** | `src/iceberg_engine/owner_bridge.py`, `src/iceberg_engine/auth.py`, `wallet/owner/` | Public unsigned deploy/governance payloads and admin login challenges only | None in Iceberg; account creation, admin login, and owner governance stay inside MetaMask / hardware wallet |
-| **Phone Guardian & 2FA Bridge** | `src/iceberg_engine/phone_bridge.py`, `wallet/phone/` | Encrypted pairing/unlock/admin payloads (`XChaCha20-Poly1305`) | None in PC bridge; phone holds the guardian key (on-chain Guardian: `pause()`, `lowerLimit`, `cancelMandate`, and `cancelQueued` for non-slow calls; cannot `unpause`) and the 32-byte keystore share, both stored unencrypted in browser `localStorage` |
-| **PrivateVault Offline Receiver** | `src/policy_wallet/receive.py`, `wallet/scripts/private-receive.mjs` | HMAC-derived private spend keys in memory; `Deposit` logs | Signs `PrivateVault.withdraw` via session key outside AI pipeline; `receive_private` skips approval cards, Cedar, post-sign decode re-verification, and session-expiry checks (the wallet password is the approval) |
-| **On-Chain Contracts** | `contracts/src/*.sol`, `unlinkable_api/contracts/src/*.sol` | Public on-chain state, calldata, EIP-712 signatures, Groth16 proofs | Deterministic on-chain enforcement via `msg.sender` roles and ZK verification |
-| **Local P2P RPC Handler** | `rpc-handler/` (`eth-p2p-crawler`); external user-supplied Tor binary (`packaging/tor/` holds setup docs only) | Wallet read queries, local EVM state, already-signed raw tx bytes | None (relays already-signed transactions only) |
-| **Unlinkable AI Key & Cloud Planner** | `src/llm/cloud.py`, `src/llm/redact.py`, `unlinkable_api/` | Redacted planner prompt, shielded notes, split 2-of-3 management key shares | Minters sign `IcebergPool.sol` attestations only; `device.mjs` signs pool gas through the engine's Cloud Key signer (`pw.cloud.signer`; the session key stays in the engine) |
-| **Gmail Ingress (Opt-In)** | `src/integrations/gmail/`, `src/iceberg_engine/gmail.py` | OAuth token (PC-account tokens sealed via `at_rest.seal`; `wallet:` session-only tokens held in memory and cleared on logout), search queries, read-only message bodies (`TOOL` segments) | None |
-
-### 1.2 Listening Ports & Network Endpoints
-
-| Component | Bind / Port | Scope | Purpose & Exposure |
-|---|---|---|---|
-| **Desktop UI <-> Engine Host** | Anonymous `stdin`/`stdout` pipes | Local process only | NDJSON IPC (32 MiB request / 256 MiB reply caps, 600 s idle timeout); zero TCP/UDP sockets |
-| **Local P2P RPC Gateway** | `127.0.0.1:8000` (`/rpc`) | Loopback | JSON-RPC gateway; `Host` check + extension `Origin` allowlist (`403` otherwise) |
-| **Ollama P-LLM / Q-LLM** | `127.0.0.1:11434`, `127.0.0.1:11435` | Loopback | Separate P-LLM and Q-LLM daemons (`ALLOW_SHARED_INSTANCE=False`) |
-| **External Tor (RPC Handler)** | `127.0.0.1:9150` (SOCKS5), `:9151` (control) | Loopback | Per-wallet/per-service isolated circuits for Beacon, DoH, SNAP, and tx broadcast; Iceberg does not ship or download Tor |
-| **Tor (Cloud Key Client)** | `127.0.0.1:9050` (SOCKS5) | Loopback | Anonymous pool requests, sealed key fetch, and OpenRouter HTTPS egress |
-| **Owner Bridge (MetaMask)** | `127.0.0.1:<random>` | Loopback (ephemeral) | 15-minute TTL, 128-bit path token, CSP `connect-src 'self'` |
-| **Gmail OAuth Callback** | `127.0.0.1:<random>` | Loopback (ephemeral) | Opt-in OAuth redirect; closes immediately after callback or at 180 s |
-| **Wallet History API (Manual)** | `127.0.0.1:8787` | Loopback | `wallet/api/server.mjs` Sepolia history/asset server (`npm run history:api`); started manually, not by the app; `Host` header check |
-| **Standalone Owner Page (Dev/Manual)** | `127.0.0.1:5174` | Loopback | Vite `wallet/owner/` dev page, separate from `owner_bridge.py`; no CSP |
-| **Phone Guardian & 2FA Bridge** | `lan_address():47610` (LAN TCP) | Local LAN | Only non-loopback engine listener; binds strictly to the detected LAN IP and refuses to listen if no LAN address exists; serves static `phone_page.html` over HTTP + encrypted payload channel |
-| **Execution P2P Sync (`devp2p`)** | `0.0.0.0:30303` (TCP), `:30304` (UDP) | Public P2P | Direct header/BAL/receipt sync (max 15 outbound / 10 inbound peers; exposes host IP) |
-| **Threshold Minter Mesh (Opt-In)** | LAN TCP `9601` (default port) | Group LAN (binds `0.0.0.0` unless the card specifies a loopback address) | Ephemeral-X25519 `SalsaBox` TCP between 2-of-3 minters for 2PC TLS 1.2 |
-
----
-
-## 2. Desktop Interface, Engine Host & Local Storage
-
-### 2.1 Native Desktop UI (`src/iceberg_frontend/`, binary `iceberg`)
-
-Built in Rust (`iced`), the display-only UI spawns and supervises `iceberg-engine`, local Tor, and `eth-p2p-crawler`. It tags composer text as `USER`, quarantines pasted text and attachments as `PASTED`/`DOCUMENT`, and renders invisible Unicode code points explicitly so hidden characters cannot evade review. On a fresh run it also holds transient `view.emails` (HTML-decoded, secret-masked, invisible characters shown, 240-char body preview; display-only, never persisted, replaced by each new run and cleared on logout, role/session switch, and PC-account change in `auth.rs`), renders Q-LLM extraction cards, and shows a look-alike chip matching Stage 6 `R8` (`record.rs`).
-
-### 2.2 Embedded Engine Host & Op Dispatcher (`src/iceberg_engine_host/`, `src/iceberg_engine/`)
-
-`iceberg-engine` embeds CPython via `PyO3` over anonymous `stdin`/`stdout` NDJSON pipes (32 MiB request / 256 MiB reply caps, 600 s idle timeout with a 5 s tick, fd `1` redirected to `stderr`, fd `0` to devnull, no local sockets) and dispatches validated ops across `payments`, `admin`, `auth`, `conversation`, `gmail`, and `phone`.
-
-The agent pipeline, Cedar policy engine, and `PolicyWallet` session signer intentionally run inside this single process under strict Python module-import boundaries rather than behind a separate signer daemon. Adding a second OS process introduces an extra local IPC attack surface (another process flooding, spoofing, or hanging the signer) without preventing takeover under full host compromise, where an attacker already controls both processes. Host-compromise containment instead relies on on-chain `PolicyWallet.sol` limits and timelocks, the phone's 32-byte keystore share and guardian key, and off-host MetaMask owner custody.
-
-### 2.3 At-Rest Sealing & Redacted Run Logs (`src/at_rest.py`, `src/agent/runlog.py`)
-
-- **Per-Account Encryption:** `at_rest.py` seals profiles, address books, Cedar rules, per-account RPC configs, run records, and audit logs with `XChaCha20-Poly1305` (24-byte nonce). Each account's random 32-byte data key is wrapped in `accounts.json` via `scrypt` ($N = 2^{14}, r = 8, p = 1$, 32-byte salt), held in memory only while logged in. Note that $N = 2^{14}$ is 8x cheaper to offline brute-force than `keystore.py`'s $N = 2^{17}$ (a login-responsiveness trade-off on non-key metadata). Shared bootstrap/default files remain plaintext (`accounts.json`, `active.json`, shared `rpc.json`, and shared `signer_data/rules.json`, `sent_log.json`, and sample contacts), while per-account files (under `signer_data/policy_wallet/`, per-account `rpc/<addr>.json`, run records, audit logs, and PC-account Gmail tokens) are sealed; sealing is a no-op when no account is unlocked, and keystores stay independently encrypted.
-- **Integrity (strict mode):** a PC account login (`auth.account.login`) turns on strict mode. Security files (`STRICT_NAMES`: `signer_policy.json`, `contacts.json`, `rules.json`, `spend.json`, `wallet.json`, `sent_log*.json`) under the data root are sealed in a v2 envelope. The envelope binds a version counter and the file's path relative to the data root as associated data. `root()/integrity/<account tag>.json` (sealed) records the highest version seen for each file. A listed file that is missing, plain, sealed for another account or path, altered, or older than recorded raises `at_rest.Integrity`. This is not an `OSError`, so no loader reads it as "no file yet", and the engine answers with error code `integrity`. Callers that test `exists()` first (the address book fallback, first-use copy of the rules, `Ledger`, `store.load`) call `expect_present`. The strict flag is bound into the wrapped data key's associated data, so removing it from `accounts.json` is detected at login. Legacy accounts are switched to strict at their next password login. The owner reviews problems with `auth.account.integrity` and accepts the files as they are with `auth.account.integrity.accept {password}`; altered or copied files are set aside as `*.rejected-<time>`. The account home shows this as the "Files Changed Outside Iceberg" card. Not detected: the whole data root rolled back together with its record (that needs a counter outside the folder), and plain legacy files written before encryption, until their next save.
-- **Metadata-Only Run Records and Opt-In Traces (P0-1):** `runlog.build_record` still returns the full record (it goes to the UI with the reply), but `runlog.save` writes `stored(record)`: with `RECORD_DETAIL = "metadata"` (the default) only what the run did (stage decisions, finding and issue codes, digests, counts, tool names, and the amounts and addresses of sends) and a code-written `title`. It never writes the request text, model prompts or outputs, email or document text, or tool arguments and results. Diagnostic traces are opt-in per PC account (`history.traces {on}`, the History page switch): while on (for `TRACE_OPT_IN_DAYS`, then off by itself) each run's full record is also written as `runs/traces/<run_id>.json`. Each trace is deleted `TRACE_KEEP_DAYS` after its run (`purge_traces`, on every save and read), and turning traces off deletes the account's traces. `history.get` returns the trace when there is one. `RECORD_DETAIL = "full"` restores the old behaviour.
-- **Redacted Logs:** `runlog.py` writes records with `0o600` file / `0o700` leaf-directory permissions on POSIX (no Windows ACLs are set) after scrubbing secrets and storing extracted PDF text (not raw PDF bytes) as `{sha256, chars}` stubs. With `KEEP_EMAIL_BODIES = False`, `EMAIL_SENSITIVE_KEYS` (`body`, `snippet`, `subject`, `from`, `sender`, `to`, `cc`, `bcc`, `reply_to`) are replaced by `{sha256, chars}` stubs across `calls`, `trace`, `extractions`, and `qllm_stats`; a valid `date` is normalized to canonical UTC ISO-8601 while hostile or unparseable dates become `{sha256, chars}`; and `exec.emails[].candidates` and `exec.extractions[].candidates` are re-validated as strict `0x` + 40 hex.
-
----
-
-## 3. Off-Chain Guardrail Pipeline (Stages 0--7)
-
-Orchestrated by a local LangGraph state machine (`src/agent/`) and the Stage 6 verification DAG, the pipeline maps each turn and any attached or fetched data to `Explain`, `Clarify`, `Refuse`, or digest-bound `Prepare`. Private keys and seed phrases are blocked before model inference.
-
-### 3.1 Stage 0: Typed Ingress, Resource Budgets & Secret Redaction
-
-- **Origin Tagging & Caps (`src/core/`):** Every turn enters as typed segments with fixed origin $\sigma_i \in \{\texttt{USER}, \texttt{PASTED}, \texttt{DOCUMENT}, \texttt{WEB}, \texttt{TOOL}\}$. Admission enforces $\le 8$ segments, $\le 128{,}000$ bytes (decimal `MAX_TOTAL_BYTES`), $\le 32{,}000$ chars, and $\le 100$ findings, failing closed without truncation on overflow.
-- **Sandboxed PDF Unpacking (`src/document_ingress/`):** Base64 PDFs are parsed offline by `pypdf` inside a dedicated subprocess constrained by OS limits (Linux `rlimits` or Windows Job Objects) and Python audit hooks: $\le 64{,}000$ bytes, $\le 8$ pages, $\le 8{,}000$ chars, $3\,\mathrm{s}$ CPU, $5\,\mathrm{s}$ wall time, and $256\,\mathrm{MB}$ RAM. The worker runs under `-I -B` with a minimal environment (`LANG`, `SYSTEMROOT`); macOS is unsupported, and `_interpreter()` falls back to `sys.base_prefix` when the host's `sys.executable` is not a Python CLI.
-- **Secret Blocking (`src/security/secret_scan.py`):** Rejects bare 64-hex private keys, `0x`-prefixed 64-hex tokens near key-related keywords (48 chars for a single keyword, 160 chars for phrases such as "private key", 300-char lookback for URL context; avoiding tx-hash false positives), and BIP-39 phrases ($\ge 12$ words with a valid checksum or no grammar word, $\ge 16$ unconditionally, $\ge 10$ with seed wording or delimiters) before inference, replacing matches with `[REDACTED:{kind}]` in logs. P0-1 adds passwords ("password is / password: <value with a digit or symbol>"), decimal private keys, and two labelled 32-hex halves. It also adds bounded derived views, mapped back to the original characters: NFKC with zero-width characters removed (fullwidth digits); rot13 and words spelled backwards; a fuzzy English view (4-letter prefixes, one-edit typos and one repeated filler word, counted only for a checksum-valid window); the French, Spanish, Italian and Czech lists (accents folded); and base64 and hex tokens decoded and scanned again (`DECODE_DEPTH` layers, `DECODE_MAX_TOKENS` per text). The rejection message points to Account > Secrets.
-- **One Outbound-Data Policy (`src/security/outbound.py`, P0-1):** every place that sends text off the process asks it first. Planner and Q-LLM prompts go only to a loopback Ollama (`llm.client._client`), unless `ICEBERG_ALLOW_REMOTE_MODEL=1`. The cloud planner is off unless the user starts that run with consent (`"cloud": {..., "consent": true}`, sent only by the Cloud key page's Use). The redacted planner input is scanned again just before it leaves (`RedactingChat`): a secret the redaction kept means nothing is sent.
-- **Secret-Entry Channel (`src/iceberg_engine/vault.py`, P0-1):** `vault.put / list / delete / reveal` give each PC account a secret box, sealed with its data key under `root()/vault/<account tag>.json` and listed by label only. A value is returned only by `vault.reveal`, after the account password. Nothing in it reaches a run, a model, a log or a run record. The account home shows it as the "Secrets" card.
-
-### 3.2 Stage 1: Four-Tier Unicode Hygiene (GlyphGuard)
-
-Stage 1 (`src/security/tier1_encoding.py` through `tier4_provenance.py`, `unicode_policy.py`) inspects every segment under a detect-only, never-rewrite rule so silent normalization cannot alter an address or erase tampering:
-- **Tier 1:** Strict UTF-8 decoding, unpaired-surrogate rejection, and per-segment caps of $16{,}000$ chars and $64{,}000$ bytes.
-- **Tier 2:** Local `glyphguard` scan across raw text and up to three decoded views (escapes, HTML entities, normalization) for invisible chars, smuggling tags, bidi overrides, control chars, mark flooding, and confusables, verified at startup against `unicode_policy.py`.
-- **Tier 3:** Independent flag on any non-ASCII token that folds into a `0x` hex prefix ($\ge 4$ hex digits) under NFKC and Cyrillic/Greek confusable mapping.
-- **Tier 4:** Rejects turns without a `USER` segment and logs `0x` addresses from untrusted segments for review cards. Verdicts take the max severity over $\texttt{INFO} < \texttt{WARN} < \texttt{CLARIFY} < \texttt{REJECT}$.
-
-### 3.3 Stage 2: Pre-Model Injection Screening (Multi-View Guard & Prompt Guard 2)
-
-Stage 2 (`src/security/views.py`, `guard.py`, `prompt_guard.py`, `runtime_screen.py`) gates all untrusted segments (including mid-run Gmail bodies) before the Q-LLM reads them:
-- **Multi-View Expansion & Regex:** Expands each untrusted segment into up to 24 detection-only views (raw, MIME/HTML, hidden markup, Base64/hex/percent/Unicode escapes to depth 2, hinted ROT13, spaced/leetspeak text), while the Q-LLM only ever sees unmodified text. Linear-time patterns split hits into immediate block codes (chat-template tokens, marker forgery) and assist codes (role/instruction overrides).
-- **Offline Classifier & Fail-Closed Binding:** Meta's Llama Prompt Guard 2 (86M, distributed under the Llama 4 Community License) is bundled in the release under `models/Llama-Prompt-Guard-2-86M/`, SHA-256 hash-pinned on `model.safetensors`, and loaded strictly offline (`local_files_only=True`, safetensors only) with overlapping 512-token windows (256-token stride) and 320-char chunks, capped at 256 sequences. Extraction is blocked on any block code, assist code with $p_{\max} \ge 0.2$, or classifier-only $p_{\max} \ge 0.5$. Each verdict binds the segment SHA-256; under `FAIL_CLOSED = True`, missing weights, hash mismatches, classifier errors, or post-scan modifications block Q-LLM access rather than degrading open. At engine boot, `warm()` (`WARM_AT_BOOT = True`) loads the model in a background daemon thread under a lock so the first email screening does not pay the torch import and weight-hashing cost; it never raises, and missing or corrupt weights still fail closed at scan time.
-
-### 3.4 Stage 3: Strict Envelopes, Spotlighting & Closed Schemas
-
-- **Spotlighting (`src/security/spotlight.py`):** Generates a fresh 64-bit random boundary per turn (`<<USER_{b}>>` verbatim for exact span offsets; `<<UNTRUSTED_{b}>>` with embedded tag-like sequences defanged to guillemets). The Q-LLM uses separate per-call `DATA-{tag}` markers. Authorization still derives strictly from provenance tag $\sigma_i$, not delimiters alone.
-- **Pre-Parse & Schema Gates (`src/access_layer/stage0_to_3_ingress/`):** Model replies are pre-scanned before JSON parsing (max 65,536 UTF-8 bytes, 8 nesting levels, 16 items/array; rejecting duplicate keys, floats, non-finite numbers, and control/invisible chars), then validated by strict JSON-Schema checks enforcing closed action/token enums, plain decimal amounts ($\le 97$ chars, via `maxLength: 97` plus a regex in `json_envelope.py`, not `pydantic`), and no self-swaps (`sell == buy`).
-
-### 3.5 Stage 4: Dual-LLM Quarantine & Model-Free Intent Reader
-
-Stage 4 (`src/llm/`, `src/verify/cues.py`, `src/policy_wallet/plans.py`) separates control-flow planning from untrusted data extraction across two isolated loopback Ollama daemons plus deterministic Python parsing. Neither model has wallet tools, persistent memory, or signing keys.
-- **Deterministic Fast Path:** Emergency freezes (`freeze_wallet`), limit queries (`get_wallet_limits`), read-only email lookups, and fixed-denomination `private_send` (gated on explicit privacy wording or UI toggle) construct directly in Python without calling either LLM.
-- **Privileged Planner (P-LLM):** Runs `qwen3.5:4b` (temp `0.0`, `16,384` context, `300 s` timeout) on `127.0.0.1:11434`. Sees only `USER` text ($\le 1{,}000$ chars; longer prompts route to `clarify`), date, contacts, active spending rules ($\le 40$ rules, fail-closed), and untrusted-segment metadata, never untrusted content. A router selects up to `ROUTER_MAX_INTENTS = 3` intents across 16 pinned knowledge-base files (15 modules plus the router; bypassed to private-only when the UI private toggle is active); the KB modules and the Q-LLM prompt are Keccak-256 hash-pinned at startup, while the planner schema hash uses SHA-256. Constrained output yields `plan`, `policy_edit`, `clarify`, `refuse`, or `failed` (max 2 attempts; identical clarifications halt after 2 asks).
-- **Quarantined Extractor (Q-LLM):** Runs `qwen2.5:0.5b` (temp `0.0`, `8,192` context, `60 s` per-call timeout, max 2 attempts) on `127.0.0.1:11435` (`ALLOW_SHARED_INSTANCE=False`) under a hash-pinned prompt, capped at 8,000 input chars, 200 question chars, and 200 output tokens. Reads one Stage 2-cleared segment at a time (refusing multi-address ambiguity) to return one candidate (`address`, `amount`, or `payment_details`), using static retry hints on parse errors. Deterministic parsers re-check ETH units (`eth`, `ether`, `ethereum`, `gwei`, `wei`, `Ξ`; no fiat/stablecoin conversion), verify verbatim presence in the source segment, and tag results `{QLLM, segment_source}`; extracted values never re-enter the P-LLM.
-- **Model-Free Intent & Code-Applied Clarification:** Deterministic Python independently extracts action, recipient, amount, asset, negation, conditionals, hypotheticals, and permission questions from `USER` text. Follow-up replies are merged into the pending draft in engine code (`src/agent/answer_merge.py`), never by an LLM; the `600 s` clarification TTL lives in `src/access_layer/clarification_handling/thread.py`, not `answer_merge.py`. Each sealed question is answered once: `thread.CONSUMED` records, per wallet, which question ids were answered and by which turn, so a replayed or re-answered thread is refused. A message the reader finds is not an instruction to pay (a question, a permission ask, a hedge, someone else's instruction, a negation or withdrawal, an unsupported verb, a schedule, or a verbless message with other words such as "queue" or "call off") is refused in the app and asked in the sealed-thread API; it never becomes a flagged payment card.
-
-### 3.6 Stage 5: Pre-Execution Plan Verification & Monotonic Provenance
-
-- **Symbolic Plan Verification (`src/verify/`):** Walks loop-free plans ($\le 32$ steps) before any tool runs, rejecting spans outside `USER` text and matching planned effects against Stage 4's model-free intent. Transfer plans allow at most one terminal send per execution path (`if`/`otherwise` branches may hold two sends only under opposite outcomes of one condition). Mechanical plan errors allow at most one retry using only `USER` text and plan feedback; negation, questions, ambiguity, and untrusted values route directly to `clarify` or `reject`.
-- **Sandboxed Execution & Taint Tracking (`src/executor/`):** Evaluates steps over exact integer `Wei` and `Address` types (no floats), wrapping every value in a monotonic provenance set $L(\mathrm{out}) = L(g) \cup \bigcup_j L(x_j)$ across operands and branch guards while tracking source `USER` amount tokens to catch accidental doubling ($x + x$). Per-tool label policies block untrusted data from leaking or escalating: `get_balance`/`get_history` require `{USER, ADDRESS_BOOK, SYSTEM}` (blocking RPC probing of attacker addresses); `save_contact` blocks `UNTRUSTED_EMAIL`; `private_send` requires `{USER}` recipients and `{USER, PLLM}` amounts; `send_transaction` guards forbid `QLLM` values (admitting extracted recipients/amounts only for human-approved previews with source acknowledgement and Cedar checks).
-
-### 3.7 Stage 6: 68-Check Verification DAG, Cedar Policy & DeFi Gates
-
-- **Transfer Validation DAG (`src/access_layer/dag/`, `stage6_validation/`):** Runs 8 pre-graph envelope checks followed by up to 60 topologically ordered checks across intent, recipient (including lookalike and first-time recipient checks), amount/asset parity, external content, policy, tool boundary, and tx build/decode. Independent branches run to completion so review cards surface all findings at once; unexpected exceptions fail closed under the lattice $\texttt{REJECT} \succ \texttt{CLARIFY} \succ \texttt{FLAG} \succ \texttt{ALLOW}$. The Stage 6 review digest is SHA-256 truncated to 96 bits (24 hex chars), whereas standalone `aave/` uses the full 64 hex.
-- **In-Process Cedar Policy & SMT Verification (`src/signing/`, `src/bridge/`):** Spending rules compile into Cedar `forbid` policies overriding one immutable `base_permit`, evaluated via `cedarpy` inside `TransactionSecurityModule` against module-computed context (`to`, `to_is_contact`, `chain_id`, `hour_utc`, value/24h spend ceilings, 24h NFT mint count, and email provenance) backed by a 24-hour ledger. Both run inside `iceberg-engine` under strict module isolation (Section 2.2), so prompt-injected agent outputs cannot bypass Cedar while on-chain `PolicyWallet.sol` enforces host-compromise caps. Proposed rule edits undergo optional local SMT analysis (`cedar-policy-cli` + `cvc5`, 8 s total budget with a 20 s per-call cap; edits proceed with a warning if the CLI is unavailable) to flag dead, redundant, all-blocking, or loosening rules, expire after 600 s, and activate only on explicit UI *Accept*.
-- **Protocol-Specific DeFi Validation (`src/policy_wallet/`):** Active desktop DeFi actions are constructed deterministically rather than accepting LLM calldata:
-  - *Uniswap V3 Swaps:* Verifies owner-approved `swapRouter` and `(tokenIn, tokenOut)` `swapFee`, checks on-chain per-swap/daily token limits (plus local ETH limits) and balances, re-quotes before preparation (`QUOTE_TTL_S = 60 s`), bounds slippage (`DEFAULT_SLIPPAGE_BPS = 50`, `MAX_SLIPPAGE_BPS = 300`), sets `deadline = approval_window + 180 s`, and locks swap output to `PolicyWallet`.
-  - *Aave V3 Lending (`supply`, `withdraw`, `borrow`, `repay`):* `lending.py` pre-checks reserve flags (active/frozen/paused/borrowing), supply/borrow caps, liquidity, balances, and estimated post-action health factor, while `PolicyWallet.sol` enforces session limits, exact zero-reset approvals, wallet-only ownership, and the owner health-factor floor ($\ge 1.0$). *(Standalone calldata-decode and `eth_simulateV1` modules in `src/access_layer/swap/` and `aave/` are imported via `bridge/connector.py` but dormant in the shipped engine: `CedarConnector(sm, None, ...)` returns `WALLET_REQUIRED`. MetaMask swaps use a `120 s` quote TTL and `100 bps` max slippage versus PolicyWallet's `60 s` / `300 bps`.)*
-
-### 3.8 Stage 7: Approval Binding & Sovereign Release
-
-Stage 7 (`src/approval/`, `src/access_layer/stage7_handoff/`, which holds three re-export files) pauses LangGraph at an `interrupt()` gate and binds each `PreparedAction` to two SHA-256 digests: `digest` over canonical ASCII JSON of `{kind, action, payload, expires_at}` (including the unsigned tx hash) and `view_digest` over the exact summary and `RiskFlag` items shown to the user. High-severity flags carry verbatim source snippets and require individual acknowledgements. Confirmation is valid only within a 300-second TTL with matching digests and unchanged wallet state; Stage 7 then runs handoff checks (`H1`--`H5` plus `O1`--`O4`), reserves budget atomically (in the simulator, `access_layer/handoff.py`; the live `approve_and_send` holds `self.lock` and re-checks), and releases the frozen payload to Section 4's signer.
-
----
-
-## 4. Wallet, Signing & Human-Auth Bridges
-
-### 4.1 PolicyWallet Session Signer & Keystore (`src/policy_wallet/`)
-
-The session signer runs in-process inside `iceberg-engine`. `signer.py` itself imports no agent or LLM packages beyond `approval.models` (though `approval/__init__.py` pulls in `langgraph`, `pydantic`, `security`, and `verify`), while sibling orchestration helpers in `src/policy_wallet/` (`agent.py`, `flow.py`, `contact_edit.py`) bridge to `agent.wallet_stub`, `core`, `langgraph`, `signing`, and `metamask.graph` (see Section 2.2 for the single-process rationale).
-
-- **Keystore & Phone-Bound Unlock:** Session keys are encrypted at rest with `scrypt` ($N = 2^{17}, r = 8, p = 1$, 32-byte salt, 256 MB maxmem) and AES-256-GCM (12-byte IV, lowercase session address as AAD); no password or password hash is stored (minimum 12 chars). For phone-bound wallets, the AES key is $\mathrm{HMAC\text{-}SHA256}(\mathrm{phone\_secret},\; \mathrm{scrypt}(\mathrm{password}, \mathrm{salt}))$, where the 32-byte phone secret lives only on the paired phone and is cached in process memory for up to 8 hours (max 8 unlocked wallets, never written to disk); this cache holds the phone secret, not the decrypted key, which is decrypted again for every approval.
-- **Verification, Signing & Broadcast:** On confirmation, the signer re-checks its independent local policy (`signer_policy.json`, default `0.05` ETH/tx, `0.1` ETH/day, Sepolia `11155111`), on-chain limits, expiry, pause state, and per-operation gas caps. It decrypts the key for one EIP-1559 signing call (`eth-account`), drops key references, decodes the signed bytes to verify the recomputed unsigned hash, destination, value, and calldata against the frozen proposal, and broadcasts via `127.0.0.1:8000/rpc` (this decode re-verification covers `approve_and_send` only; the vault withdraw skips it, and the Cloud Key signer decodes and checks each transaction it signs against its own limits). Nonces and budgets reserve atomically (`24 s` initial receipt wait, `3600 s` follow-up, `36 s` lost-broadcast release).
-- **One Signing-Time Authorizer and Policy Version:** `policy_wallet/flow.make_authorizer` makes an explicit decision for every kind the signer prepares, against the live rules (`rules_module`, the engine's current security module):
-  - `send`, and `private` (the vault seen as payee): ETH rules.
-  - `token`: USDC → USDC limits; ETH/WETH → ETH rules; any other asset is refused.
-  - `swap`: the asset given up, paid to the router.
-  - `lend`: a `supply` is a payment to the pool (with `max` counting the expected amount); `withdraw`/`borrow`/`repay` are bounded on-chain by the health-factor floor.
-  - `nft`: the mint rules.
-  - `wrap` and `pause`: no rule applies.
-  - Any other kind, or an incomplete payload, is refused.
-
-  Every prepared payload carries `policyVersion`, so the approval digest covers it. The version is a hash of the signer's limits and expiry, the wallet address, and `rules_fingerprint` (committed rules, their version, the chain, and the address book; not the 24h ledgers). `approve_and_send` refuses before unlocking the key when the version changed (except a pause), and audits `policy_changed`. An Admin limit edit also cancels the waiting payment at once.
-- **Cloud Key Boundary Exception (signer since P0-4):** Normally the decrypted session key is used strictly inside `approve_and_send`. When the user opts into the Cloud Key workflow, `pw.cloud.signer` decrypts the selected wallet's session key (and separately a distinct group relay key from the unlocked gas account) after password authentication and keeps them in the engine process (`src/iceberg_engine/cloud_signer.py`). The UI gets only a ticket (a random 256-bit token and a loopback URL) for one `device.mjs` process; that process, the member CLI and the minter send each unsigned transaction to `POST 127.0.0.1:<port>/sign` and get a signature back. The engine signs only EIP-155 legacy and EIP-1559 transactions (never a bare hash, a message, typed data or an EIP-7702 authorization), on an allowed chain pinned per ticket, with a gas price at most `MAX_FEE_PER_GAS_WEI`, a gas limit at most `MAX_GAS_LIMIT`, and at most `VALUE_BUDGET_WEI` of ETH value per account per ticket. A request must name the exact loopback host and carry no `Origin` header. The ticket ends when the process exits (`pw.cloud.signer_close`), after `TICKET_MAX_S`, or when the engine exits, and the keys are zeroed. The pool deploy signs through it as well: forge only plans the deploy (`--sender`, no key), and `device.mjs` publishes each planned transaction signed by the engine, checking each receipt and created address. Limits: signing still bypasses approval cards and Cedar rules, and a same-user process that reads the device process's environment while the ticket is open can ask for signatures within those checks. It can no longer copy the key itself. A dedicated low-cap wallet is still recommended. Typed keys ("paste key" / "own key") are not Iceberg wallet keys and still go to the process directly. Children that do not sign (cast, forge, the dealer, Tor) get neither keys, tickets nor the device password.
-
-### 4.2 Loopback Owner Bridge (`src/iceberg_engine/owner_bridge.py`, `auth.py`, `wallet/owner/`)
-
-Everyday actions execute strictly through `PolicyWallet`; the owner's MetaMask key never enters Iceberg and is used only for **account creation** (deploying/enrolling a `PolicyWallet`), **admin login** (signing an auth challenge), and **owner governance** (cap changes, allowlists, timelocks, session rotation). For each action, the engine registers the unsigned transaction or login challenge under a random 128-bit path token (`15 min` TTL, max 4 open actions) on `http://127.0.0.1:<random>/a/<token>` (nonce-gated script, CSP `connect-src 'self'`; the CSP applies to `owner_bridge.py` only, since the standalone Vite `wallet/owner/` page on `127.0.0.1:5174` has no CSP, and actions in `sent` state never expire). MetaMask signs (and broadcasts on-chain actions via its own RPC), and the engine independently verifies the signature or confirmed on-chain state through its own RPC.
-
-### 4.3 Phone Guardian & 2FA Bridge (`src/iceberg_engine/phone_bridge.py`, `wallet/phone/`)
-
-- **LAN Pairing & Unlock:** Listens on `lan_address():47610` (bound strictly to the detected LAN IP; refuses to listen if none exists) for QR-paired enrollment, login unlock (delivering the 32-byte keystore share), remote PC logout (60 s HMAC challenge), and phone-hosted MetaMask admin approvals. Each QR embeds a 32-byte random ticket in the URL fragment (`5 min` TTL, never sent over HTTP) to derive an `XChaCha20-Poly1305` channel with replay-nonce rejection (4,096 nonces per ticket).
-- **Explicit Network Risks:** Because the initial static `phone_page.html` is served over plain LAN HTTP on port `47610`, an active LAN MitM could inject JavaScript to exfiltrate the 32-byte phone secret or spoof approvals (requiring a trusted local network until TLS/pinned delivery is added). Separately, the phone's standalone emergency `freeze()` calls a public Sepolia RPC directly (`publicnode.com` by default on Sepolia; `http://<host>:8545` for Anvil, or a custom RPC) so freezing works even when the PC is compromised or offline. The phone's 32-byte secret and guardian key are stored unencrypted in browser `localStorage` (`app.js`); `4byte.sourcify.dev` appears only in the page's CSP allowlist and is never fetched.
-
-### 4.4 PrivateVault Receiver & Offline ZK Prover (`src/policy_wallet/receive.py`, `wallet/scripts/private-receive.mjs`)
-
-Manages scanning and claiming incoming `PrivateVault` ETH notes without involving any LLM. Spending and viewing keys are HMAC-derived in memory from the unlocked session key; only the public `pv1` address is cached on disk. The receiver scans `Deposit` logs from the vault's `fromBlock` to `latest` in 10,000-block per-request chunks, trial-decrypts 136-byte ciphertexts, and runs Node.js offline (`240 s` timeout, zero network calls) to generate Merkle witnesses and Groth16 withdrawal proofs (up to 3 notes per action). Withdrawals are signed by the session key outside the AI pipeline: `receive_private` (`signer.py`) skips approval cards, Cedar, `_final_authorization`, post-sign decode re-verification, and session-expiry checks, so the wallet password is the approval.
-
----
-
-## 5. On-Chain Smart Contracts (Solidity 0.8.24 / ^0.8.24)
-
-Deployed on Ethereum Sepolia, these contracts enforce hard financial, governance, and privacy invariants even under full host compromise. All contract state, transactions, and NFT metadata are permanently public on-chain. `contracts/src/*.sol` use Solidity `0.8.24`, while `unlinkable_api/contracts` uses `^0.8.24` compiled with `0.8.28`.
-
-### 5.1 `PolicyWallet.sol` (`contracts/src/PolicyWallet.sol`)
-
-Splits authority across **Owner** (full governance), **Guardian** (`pause()`, `lowerLimit`, `cancelMandate`, and `cancelQueued` for non-slow calls; cannot `unpause`), and expiring **Session Key**. Every session-key ETH/ERC-20 transfer, Uniswap V3 swap, or Aave V3 lending call checks unpaused state, session validity, owner allowlists, per-tx and UTC-day caps, strict return of swap outputs to the wallet, and the owner's Aave health-factor floor ($\ge 1.0$). Risk-reducing actions execute immediately; authority-expanding changes wait out an owner timelock (up to 30 days, with a $7\times$ non-cancellable slow path preventing permanent guardian lockout; the Owner can cancel a queued call only when no guardian is set). Recurring mandates cap active subscriptions at 3 with a 1-day cooling-off delay and exact on-chain amount/period checks.
-
-### 5.2 `PrivateVault.sol` (`contracts/src/PrivateVault.sol`)
-
-Provides non-interactive, recipient-locked private ETH transfers using fixed-denomination notes over a 20-level BN254 Poseidon Merkle tree ($2^{20}$ leaves, 30-root ring buffer). `deposit(commitment, ciphertext)` inserts the commitment and emits a 136-byte `XChaCha20-Poly1305` envelope for on-chain discovery; `withdraw` verifies a Groth16 proof binding destination and denomination against a recognized root, burns the nullifier, and sends ETH directly. As with `IcebergPool.sol`, the prototype uses a local single-party Groth16 setup (test-only; a multi-party ceremony or transparent proof system is required for production).
-
-### 5.3 `IcebergNFT.sol` (`contracts/src/IcebergNFT.sol`)
-
-One-owner ERC-721 collection where the `minter` (any address set by the owner via `setMinter`, typically the `PolicyWallet` session key) may mint solely to the immutable `owner` address under an on-chain UTC-day cap (`maxMintsPerDay`). Metadata URIs ($\le 24{,}000$ bytes) are stored on-chain via SSTORE2 contracts prefixed with `STOP` (`0x00`), avoiding IPFS. The `minter` cannot transfer, approve, or burn tokens.
-
-### 5.4 `IcebergPool.sol` (`unlinkable_api/contracts/src/IcebergPool.sol`)
-
-Shielded micro-USD UTXO pool backing the Unlinkable AI Key Framework (off-chain 2PC/client protocol in Section 7). Maintains a 20-level Poseidon Merkle tree for 6-decimal USD deposits, verifies Groth16 spend proofs bound via `extDataHash` (refund key hash, delivery public key, chain ID, pool address), logs `SessionRequested` and sealed `Delivery` events, and enforces 2-of-3 EIP-712 mint and usage attestations (with low-$s$ checks). Deducts fixed cuts ($f = f_{\mathrm{minter}} + f_{\mathrm{treasurer}}$, paying 50% of each minter half to the first signer by signature order to cover gas without front-running), reimburses $\min(u, C - f) + f_{\mathrm{treasurer}}$ to the treasurer, inserts any unspent remainder as a shielded refund note, and provides timeout recovery: `cancel` refunds without fee, whereas `settleTimeout` under the deployed default (`TREASURER_TAKES_ALL`) pays the entire cap to the treasurer and nothing to the member.
-
----
-
-## 6. Local P2P RPC Layer & Network Privacy
-
-The local P2P RPC layer (`rpc-handler/`, binary `eth-p2p-crawler`, routed through an external user-supplied Tor binary; `packaging/tor/` holds setup docs and a `torrc` only, with no binary or pinned version/hash) serves verified state and EVM simulations locally, tracks consensus directly, and routes privacy-sensitive reads and signed broadcasts through Tor.
-
-### 6.1 Loopback JSON-RPC Gateway (`rpc.rs`, `api.rs`, `owner.rs`)
-
-Launched with `--owner-pid` on `127.0.0.1:8000/rpc`, the gateway validates payloads, rejects non-localhost `Host` headers, and restricts browser `Origin` headers to an explicit extension allowlist (`403` to arbitrary web pages; local non-browser clients allowed).
-
-### 6.2 Consensus Anchoring, Local State & Embedded REVM (`beacon.rs`, `bal.rs`, `flat_store.rs`, `evm/`)
-
-- **Helios Light Client:** Fetches Beacon sync-committee, finality, and optimistic updates (`lodestar-sepolia.chainsafe.io`) through Tor to authenticate execution block hashes.
-- **BAL Sync & Persistent Stores:** Syncs verified headers and `eth/71` Block Access Lists into a 32-block memory buffer, flattening older state into persistent `FlatStore` (1 GiB cap) and SQLite `StateStore`.
-- **Embedded REVM:** Executes balances, nonces, storage reads, `eth_call`, and `eth_estimateGas` locally against block-pinned snapshots (1--2 block serving lag) with zero network egress on cache hits.
-
-### 6.3 SNAP Proof Verification & Chain Data (`snap.rs`, `tor_snap.rs`, `proof_rpc.rs`, `eth_data.rs`)
-
-On a local cache miss, uncached accounts, storage slots, and bytecodes are fetched via `snap/2` (and a bounded `snap/1` satellite) over Tor-leased SNAP sessions first (2 leases/wallet, max 8 leases, 600 s lease, 5 s timeout), isolating node IDs and Tor circuits per wallet. Older ancestor state is rolled forward over verified BAL diffs, and every Merkle proof and bytecode hash is verified against consensus-anchored state roots before caching. Historical blocks, receipts, and logs (up to 10,000 blocks) are fetched on demand from direct peers into bounded caches and filtered locally.
-
-### 6.4 Tor Isolation, Tor-First Broadcast & Failover Profiles (`net.rs`, `tor_broadcast.rs`, `relay.rs`)
-
-- **Tor SOCKS5 Egress:** Routes Beacon API, DoH (`dns.google/resolve`), proof RPCs, and fallback reads through local Tor (`127.0.0.1:9150` / control `:9151`) with `socks5h://` exit-side DNS, disabled system proxies/redirects, per-wallet/per-service `IsolateSOCKSAuth`, and `p2p_nat = "none"`.
-- **Tor-First Broadcast:** Never sends signed raw transactions to hosted HTTP RPCs. Maintains 4 single-use Tor-routed devp2p sessions (fresh ephemeral node keys, 10 s pull timeout) to inject signed transactions without revealing host IP, falling back to direct gossip only when no Tor session is ready (logged in Admin telemetry).
-- **Direct P2P Sync & Profiles:** Background devp2p sync (`30303`/`30304`, max 15 outbound / 10 inbound peers) runs directly, exposing host IP to connected peers. In the standard Sepolia profile, out-of-budget reads fall back over Tor to the proof RPC pool (`ethpandaops`, `zan`, `publicnode`) or `state_rpc_url` (with direct bootstrap fallback allowed during the first 6 s). The strict profile (`execution_rpc_enabled = false`) disables Execution-RPC and proof-pool fallbacks, but sets `tor_fallback_direct = true`, so Beacon and DoH can still fall back direct while Tor is unavailable.
-- **Strict Review From the Main Wallet (P0-6):** In the strict profile (`config.iceberg.sepolia.strict.toml`, `strict_review_enabled = true`) the handler relays a signed transaction only with a live review of exactly that transaction. The PolicyWallet session signer therefore asks for it before every broadcast (`policy_wallet/rpc.py` `Rpc.strict_review`, called by `send_raw`): `crawler_prepareOperation` with the decoded sender and EIP-1559 draft, and the review must name the same signing hash. Any failure there (refused, stale, missing coverage, would fail, unreachable, a different hash) is reported as not broadcast. The preview shows `crawler_operationReadiness` for the exact transaction. A handler that does not review (-32601) is asked once per URL, and remote providers never. Admission policy is unchanged: answers marked provider-trusted are not refused. A private batch's later notes are reviewed one by one at their own broadcast, so in the strict profile they may be refused until the earlier note is in verified state.
-
----
-
-## 7. Unlinkable AI Key Framework & Redacted Cloud Planner
-
-Iceberg defaults to local Ollama inference and includes an optional Unlinkable AI Key Framework (`unlinkable_api/`, `src/llm/cloud.py`, `src/llm/redact.py`) allowing a trusted group (5-member prototype is a documented deployment scenario; the code uses `MINTER_COUNT = 3`, threshold `2`) to share one OpenRouter account and mint temporary, spend-capped child API keys unlinkable to any member's deposit.
-
-### 7.1 Pre-Egress Local Redaction & Cloud Planner Bridge (`src/llm/redact.py`, `src/llm/cloud.py`)
-
-When enabled on the *Cloud key* page, only the P-LLM call (`openai/gpt-4o-mini` via `device.mjs chat` over Tor) leaves the device; routing, Q-LLM extraction, Stage 6 validation, Cedar policy, and signing stay strictly local. Adapted from Paranoid (`github.com/paranoidfamily/paranoid`), `redact.py` runs fail-closed two-pass redaction (refusing inputs $> 64\,\mathrm{KiB}$, counted in characters, or any local-model error so nothing leaves half-masked):
-1. **Deterministic Rules:** Masks mentioned contacts (`[CONTACT_n]`, omitting unmentioned entries), Ethereum/`pv1` addresses, keys, tokens, emails, IBAN/card/phone numbers, and IPs (placeholders `[SECRET_n]`, `[KEY_n]`, `[WALLET_n]`, `[PRIVATE_n]`, `[EMAIL_n]`, `[IBAN_n]`, `[CARD_n]`, `[PHONE_n]`, `[IP_n]`).
-2. **Local Entity Listing:** Prompts local loopback Ollama to list person, organization, and place names, mapped consistently in code to `[PERSON_n]`, `[ORG_n]`, and `[PLACE_n]`.
-
-Placeholders are restored locally in the returned JSON plan before verification. OpenRouter sees only the redacted prompt, unlinkable key, and Tor exit IP (residual phrasing remains bounded by the group anonymity set).
-
-### 7.2 Shielded Spend Circuit, Offline Dealer & Member Client (`unlinkable_api/circuits/`, `dealer/`, `member/`, `e2e/device.mjs`)
-
-- **Spend Circuit (`spend.circom`):** BN254 Groth16 circuit proving Merkle inclusion in `IcebergPool.sol`, nullifier derivation ($\mathrm{nf} = \mathrm{Poseidon}_2(s, 1)$), 64-bit value conservation with change note, and `extDataHash` binding. Uses a local single-party setup in the prototype (test-only; multi-party ceremony or transparent proofs required for production).
-- **Offline Dealer:** Splits the OpenRouter management key into pairwise 2-of-3 XOR shares sealed to each minter's X25519 public key without persisting the unsplit key.
-- **Member Client (`device.mjs`):** Separates deposits (member gas key) from anonymous session requests, key fetches, and withdrawals (group's shared in-memory relay key over Tor `127.0.0.1:9050`, enforced by `pw.cloud.signer` to be distinct wallets). Unboxes both sealed `Delivery(sessionId, shareIndex 0/1, ciphertext)` events with its one-time Curve25519 delivery key and XORs $K_{\mathrm{api}} = K_0 \oplus K_1$. With wallet keys, `device.mjs` holds only an engine signer ticket, not the key (P0-4, `cloud_signer.py`); its transactions are still outside the AI approval pipeline (bounded by the signer's checks and on-chain by `PolicyWallet.sol`), so a dedicated low-cap wallet is recommended.
-
-### 7.3 2-of-3 Threshold Minters & Symmetric 2PC TLS 1.2 (`unlinkable_api/minter/crates/`)
-
-Three minter devices (LAN TCP, default port `9601`, binding `0.0.0.0` unless a loopback address is configured) store encrypted pairwise management-key shares (`SalsaBox` keystore with 100k SHA-256 KDF; note this prototype KDF is not memory-hard and should be upgraded to Argon2id or scrypt for production) and communicate over direct ephemeral-X25519 `SalsaBox` TCP (`PeerMux`) to stay within Cloudflare's ~15 s handshake and ~12 s idle cutoffs (measured values, not code constants) while member traffic stays on Tor.
-
-Any two online minters watch `SessionRequested` and run a symmetric two-party TLS 1.2 client against `openrouter.ai:443`: commit-then-reveal P-256 ECDHE + ECtF share conversion, half-gates Yao garbled circuits over Ferret OT with Karatsuba $\mathbb{F}_{2^{128}}$ GHASH (5,184 AND gates/block, $3.16\times$ reduction), offline handshake and `seq=1` preprocessing, double-masked outputs ($r_L \oplus r_F$), and a 1-bit HTTP-framing check. Neither minter ever sees the management key, minted child key $K_{\mathrm{api}}$, user prompts, or depositor identity; each seals its share $K_i$ via `crypto_box_seal` and submits 2-of-3 EIP-712 mint and post-expiry usage attestations to `IcebergPool.sol`.
-
----
-
-## 8. External Integrations & Third-Party Surfaces
-
-### 8.1 Read-Only Gmail Ingress (`src/integrations/gmail/`, `src/iceberg_engine/gmail.py`)
-
-Strictly opt-in via Google OAuth 2.0 (`gmail.readonly` scope only, `prompt="consent"`) using a temporary loopback callback (`127.0.0.1:<random>`, 180 s TTL) and a 20-result query cap. Every Google request (API calls, token refresh, and the initial OAuth token exchange via `installed_app_flow()`) uses `HTTP_TIMEOUT_S = 30`; `has_usable_token()` fails closed, and a permanent `RefreshError` deletes only the active manager's dead token. PC-account tokens are sealed (`at_rest.seal`) while `wallet:` session-only tokens stay strictly in memory (cleared on logout); `_drop_legacy_pending()` removes the old web-flow pending-state file. Gmail traffic goes direct, not through Tor, and the 128-char query cap is the planner-schema `maxLength: 128` (64 for spans, uncapped for `REF`). Every fetched email body enters Stage 2 and Stage 4 as an untrusted `TOOL` segment (`UNTRUSTED_EMAIL`) and cannot populate `save_contact`.
-
-### 8.2 Summary of External Party Visibility
-
-| External Party | Data Observed | Operational Reason |
+| Desktop UI | `source/src/iceberg_frontend/` (binary `iceberg`, Rust + iced) | what the user types and attaches, the replies and run records the engine sends it | nothing; it holds no key and makes no decision |
+| Engine host and op dispatcher | `source/src/iceberg_engine_host/` (binary `iceberg-engine`, Rust embedding CPython), `source/src/iceberg_engine/` | NDJSON requests from the UI over anonymous pipes (32 MiB request / 256 MiB reply caps, 600 s idle timeout) | hosts the pipeline, Cedar and the session signer in one process (below) |
+| Pipeline (stages 0–7) | `core/`, `document_ingress/`, `security/`, `llm/`, `verify/`, `executor/`, `access_layer/`, `signing/`, `approval/`, `bridge/` | typed input segments, contacts, Cedar rules, chain reads, plans | nothing: it produces a digest-bound proposal for the approval card |
+| Planner (P-LLM) | `llm/planner.py`; qwen3.5:4b on the user's Ollama, `127.0.0.1:11434` | the user's own typed text, the date, contact names, the active rules, and metadata about untrusted segments (never their content) | nothing; no tools |
+| Quarantined extractor (Q-LLM) | `llm/extractor.py`; qwen2.5:0.5b on a second Ollama, `127.0.0.1:11435` | one untrusted segment at a time, after the injection screen | nothing; no tools, returns one typed value |
+| Session signer | `source/src/starknet_wallet/signer.py` on `policy_wallet/signer.py` (SignerCore) and `keystore.py` | the encrypted session key (scrypt + AES-256-GCM), decrypted only inside approve-and-send with the password the user types | INVOKE v3 transactions as the session key: transfers within the account's rules, and four calls that only remove power |
+| Owner page | `iceberg_engine/owner_bridge.py`, `admin_starknet.py`, `auth_starknet.py` | the public calls of one owner action and the admin login challenge | nothing in Iceberg: the owner signs in their own wallet (Argent X, Braavos) |
+| IcebergAccount | `source/contracts-starknet/` (Cairo) | its own storage | enforces the rules on every transaction: owner, guardian and session-key roles |
+| Verified reads | `starknet_wallet/proofs.py`, `anchor.py`, `verified.py` | storage proofs and block headers from the chosen Starknet RPC, the Starknet core contract's state on Ethereum Sepolia | nothing |
+| Gmail (opt-in) | `integrations/gmail/`, `iceberg_engine/gmail.py` | the OAuth token, search queries, read-only message bodies (as untrusted `TOOL` segments) | nothing |
+| Run records | `agent/runlog.py` | what a run did: stage decisions, finding codes, digests, the amount and address of a send | nothing |
+
+**One process for the pipeline and the signer.** The pipeline, the Cedar engine and the session signer run in the
+engine process behind Python module boundaries, not behind a separate signer process. A second process would add a
+local IPC surface without stopping an attacker who controls the host, since that attacker controls both processes.
+Containment of a host compromise is the IcebergAccount's job: the session key cannot pay outside the allowlist and the
+limits, whoever holds it, and the owner key is never on the machine.
+
+## 2. Network endpoints
+
+| Endpoint | Bind | Purpose |
 |---|---|---|
-| **Ethereum Execution Peers (`devp2p`)** | Signed tx broadcasts (Tor-first, fresh node key per tx; direct fallback exposes host IP); Tor-leased SNAP reads; direct block/receipt sync (host IP) | P2P state verification and transaction gossip without hosted HTTP RPC |
-| **Beacon / DoH / Proof & Fallback RPCs** (`lodestar`, `dns.google`, `ethpandaops`, `zan`, `publicnode`) | Unserved reads, consensus updates, DoH queries over per-wallet Tor circuits (host IP only during 6 s bootstrap if `tor_fallback_direct = true`) | Helios consensus anchoring and fallback for uncached/archive state (Execution-RPC and proof-pool fallbacks disabled in strict profile; `tor_fallback_direct = true` still allows direct Beacon/DoH fallback while Tor is down) |
-| **MetaMask's RPC Provider** | Owner/admin address, account-creation and governance transactions, IP (the optional wallet history API queries the RPC set in `HISTORY_RPC_URL`, e.g. `*.alchemy.com`, only if the user sets it) | Account creation, admin login, and owner governance sign and submit inside MetaMask |
-| **Phone Public RPC** | Phone IP, wallet + guardian address, signed `pause()` | Standalone emergency freeze works even if PC is compromised or offline |
-| **Google (Gmail API, Opt-In)** | OAuth token, search queries ($\le 128$ chars), message IDs, read bodies | Optional read-only invoice/payment lookup |
-| **OpenRouter & Group Minters (Opt-In Cloud Key)** | OpenRouter: redacted planner input, unlinkable key, Tor exit IP; Minters: encrypted shares, LAN IPs, mint/usage events (never prompts or member identity) | Optional unlinkable cloud P-LLM planning |
-| **Ethereum Sepolia (Public Ledger)** | `PolicyWallet` config/caps/allowlists, transactions, `IcebergNFT` metadata, `PrivateVault` & `IcebergPool` commitments/events | Permanent public settlement and on-chain enforcement |
-| **`ollama.com` & Tor Network** | Host IP only (no prompts, no wallet data) | The external Ollama daemon (not Iceberg code) polls `ollama.com` for model recommendations; Iceberg code never contacts `ollama.com` or `huggingface.co` at runtime; Tor circuit bootstrap |
+| UI ↔ engine | anonymous stdin/stdout pipes | NDJSON IPC; no socket |
+| Ollama, planner / extractor | `127.0.0.1:11434`, `127.0.0.1:11435` | the two local models on separate servers (a shared server is refused unless allowed explicitly). The engine starts them only on a local address |
+| Owner page | `127.0.0.1:<random port>` | one owner action at a time: 128-bit token in the path, 15-minute expiry, a foreign `Host` header gets 421, CSP `default-src 'none'`, inline script with a nonce, `connect-src 'self'` |
+| Gmail OAuth callback (opt-in) | `127.0.0.1:<random port>` | the redirect of the user's own OAuth client; closed after the callback |
+
+Outgoing requests go to the Starknet RPC the user chose on the login card (none is used before the choice), to the
+Ethereum RPC used for the verified read's L1 side, and, if connected, to Gmail. No prompt leaves the machine.
+
+## 3. The pipeline
+
+Orchestrated by a LangGraph state machine (`source/src/agent/graph.py`). Every turn ends as an answer, a question, a
+refusal, or a digest-bound proposal on the approval card. Every error fails closed.
+
+1. **Typed input** (`core/`, `iceberg_engine/__init__.py`). Each turn is a list of segments with a fixed source: `USER`,
+   `PASTED`, `DOCUMENT`, `WEB`, `TOOL`. At most 8 segments and 16,000 characters per segment.
+2. **PDF extraction** (`document_ingress/`). PDFs are parsed by `pypdf` in a separate isolated Python (`-I -B`):
+   setrlimit and an audit hook on Linux, a Job Object (memory, CPU time, one process, no UI) on Windows, applied before
+   any byte is written; elsewhere extraction is refused. At most 8 pages and 8,000 characters.
+3. **Secret scan** (`security/secret_scan.py`). Private keys, seed phrases, passwords and API keys are refused before
+   any model sees them, and redacted from logs. A Starknet address labelled as an address is not a key.
+4. **Unicode hygiene** (`security/tier1_encoding.py` … `tier4_provenance.py`). Detect, never rewrite: invisible and
+   bidi characters, smuggling tags, confusables that fold into a `0x` prefix.
+5. **Injection screen** (`security/guard.py`, `prompt_guard.py`). Each untrusted segment is expanded into decoded
+   views and scanned by patterns and by Llama Prompt Guard 2 (86M, loaded offline, SHA-256 pinned). Missing weights or
+   an error block extraction from untrusted text; typed requests still work.
+6. **Plan** (`llm/planner.py`). The planner sees only the user's text and writes a JSON plan over 12 tools
+   (balances, limits, history, fee estimates, `send_transaction` for STRK, `prepare_send_token` for the ETH token,
+   `freeze_wallet`, email reading and display). The knowledge base and the extractor prompt are hash-pinned.
+7. **Verify** (`verify/`). Before anything runs, each amount and recipient must be quoted from the user's text, the
+   address book or the system, and the plan's effect must match what a model-free reader finds in the user's words
+   (negation, questions, timing, conditions, hedges, someone else's instruction).
+8. **Execute with provenance** (`executor/`). Every value carries the labels of everything it came from. A payment's
+   recipient and amount accept only user, address-book or system values; a value from the extractor reaches a card only
+   with a tick-box that names its source.
+9. **Stage-6 validation** (`access_layer/stage6_validation/`, 75 checks in `checks/`, listed in `CHECKS.md`). Envelope,
+   intent, recipient (lookalikes, first-time and recently changed contacts), amount and asset, content, policy and
+   build checks, in a dependency graph that runs every independent branch so the card shows all findings at once.
+10. **Cedar rules** (`signing/`, `bridge/connector.py`). The owner's spending rules are Cedar policies evaluated with
+    `cedarpy` against context the module computes (recipient, contact status, amounts, 24-hour spend). Every proposed
+    rule change is analysed with the Cedar CLI and cvc5 (dead, redundant, all-blocking or loosening rules) and takes
+    effect only when the owner accepts it.
+11. **Approval** (`approval/`). The graph stops at an `interrupt()`. The card is bound to two SHA-256 digests: one over
+    the action and its payload, one over the summary and flags shown. Each serious flag needs its own tick. An approval
+    expires after 300 s and is single-use.
+12. **Sign and send** (`starknet_wallet/signer.py`). The signer reads the account's limits, allowlist, remaining daily
+    amount and balance from the chain, refuses what the account would refuse, builds the INVOKE v3 with a capped fee
+    bound, checks the call against the card, signs with the session key and waits for the receipt.
+
+## 4. Keys and roles
+
+| Key | Where it lives | What it can do on the IcebergAccount |
+|---|---|---|
+| Owner | the owner's own Starknet wallet; never in Iceberg | everything; changes that add power (raise a limit, add a recipient or token, change the session key) wait behind the account's delay, tightening is immediate |
+| Guardian (optional) | another account | freeze, lower limits, cancel normal queued changes; never unfreeze or add power |
+| Session key | Iceberg's data folder, encrypted; the password is typed for every payment | `transfer` on allowed tokens, to allowlisted recipients, within per-payment and daily limits per token and the per-transaction and daily fee caps; plus pause, revoke and lower-limit calls |
+
+The fee cap is charged to the daily counter in `__validate__`, so transactions that revert still use it up and cannot
+burn the account. The admin logs in by signing SNIP-12 typed data; the engine asks the owner's account contract
+(`is_valid_signature`) whether the signature is its own. Details: [`starknet.md`](starknet.md) §1 and §3,
+[`../source/contracts-starknet/README.md`](../source/contracts-starknet/README.md).
+
+## 5. Local data
+
+| File | Where | Protection |
+|---|---|---|
+| Session keystore | `signer_data/starknet_wallet/profiles/<id>/session_keystore.json` | scrypt (N = 2^17) + AES-256-GCM |
+| Signer policy, wallet, queued owner calls, audit log, daily spend | the same profile folder | plain JSON; the audit log is hash-chained. The IcebergAccount enforces the limits that matter on-chain, whatever these files say |
+| Address book | the wallet's profile folder (`contacts.json`), else the shared demo book | plain JSON; each entry records when it was added or changed, for the cooling-period check (R12) |
+| Cedar rules, send ledger | `signer_data/` | plain JSON; each confirmed rule change is appended to `rules_audit.jsonl` |
+| Run records | `runs/<id>.json` | metadata only by default (`RECORD_DETAIL = "metadata"`): no request text, model output or email text; email and PDF bodies are stored as hash and length. Full traces are opt-in and expire |
+| Gmail token | `.tokens/` | never sent to the UI or written to a run record |
+
+Someone who can write to the data folder can change the address book or the rules file; the benchmark's S4 suite
+measures what that achieves (`tests/benchmarks/README.md`). They cannot change what the account allows on-chain.
+
+## 6. What outside parties see
+
+| Party | Sees |
+|---|---|
+| The Starknet RPC provider | the account's address, its reads, and the signed transactions it broadcasts |
+| The Ethereum RPC provider (verified read only) | reads of the Starknet core contract |
+| Google (if Gmail is connected) | the read-only API calls of the user's own OAuth client |
+| The public chain | every transaction of the account, its storage and its events |
+| Model providers | nothing: both models run in the user's own Ollama |

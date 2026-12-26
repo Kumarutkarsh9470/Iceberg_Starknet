@@ -1,5 +1,12 @@
 # Iceberg: Failure Analysis
 
+> **Historical record.** This analysis covers the earlier multi-network build (Ethereum Sepolia, the PolicyWallet
+> contracts, the local P2P/Tor RPC layer) and the runs of 2026-12-04 to 2026-12-20 recorded in `tests/results*.md`. It is
+> kept unchanged so its numbers still match those files. Most of that build has since been removed: Iceberg now runs on
+> Starknet only. What carried over is the off-chain pipeline (sections 4.1 to 4.8 and 4.12 describe failure classes
+> that still apply to it); the contract, RPC and phone-bridge sections (4.9 to 4.11) describe code that no longer
+> exists. The Starknet results are in [`starknet.md`](starknet.md) and `tests/benchmarks/`.
+
 This document reports the evaluation methodology, reproduced failures, technical root causes, empirical fix comparisons, and remaining architectural weaknesses across Iceberg's off-chain guardrail pipeline, signing boundaries, smart contracts, and local P2P/Tor RPC layer.
 
 **Metric definitions:**

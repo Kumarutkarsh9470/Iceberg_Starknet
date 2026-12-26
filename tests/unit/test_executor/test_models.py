@@ -18,7 +18,7 @@ def test_exec_context_fields():
     field_names = {f.name for f in dc_fields(ExecContext)}
     expected = {"segments", "own_address", "contacts", "get_balance", "send_transaction", "check", "extract",
                 "screen", "screen_tool_text", "get_transaction_history", "estimate_transfer_fee", "execute_asset", "validate_send",
-                "wallet_action", "search_emails", "read_email", "extract_email_payment", "send_with_fee_condition", "edit_contact"}
+                "wallet_action", "search_emails", "read_email", "extract_email_payment", "send_with_fee_condition"}
     assert field_names == expected
 
 
@@ -27,7 +27,7 @@ def test_exec_context_default_check():
     from executor.check import check
     ctx = ExecContext(
         segments=[],
-        own_address=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        own_address=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         contacts={},
         get_balance=lambda addr: Wei(0),
         send_transaction=lambda addr, wei: None,
@@ -39,7 +39,7 @@ def test_exec_context_no_extract():
     """X3: ExecContext has None extract by default."""
     ctx = ExecContext(
         segments=[],
-        own_address=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        own_address=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         contacts={},
         get_balance=lambda addr: Wei(0),
         send_transaction=lambda addr, wei: None,
@@ -53,7 +53,7 @@ def test_exec_context_custom_extract():
         return {"status": "found", "value": "test"}
     ctx = ExecContext(
         segments=[],
-        own_address=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        own_address=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         contacts={},
         get_balance=lambda addr: Wei(0),
         send_transaction=lambda addr, wei: None,
@@ -68,7 +68,7 @@ def test_exec_context_custom_check():
         return Decision.APPROVE
     ctx = ExecContext(
         segments=[],
-        own_address=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        own_address=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         contacts={},
         get_balance=lambda addr: Wei(0),
         send_transaction=lambda addr, wei: None,

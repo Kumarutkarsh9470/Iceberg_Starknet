@@ -4,18 +4,20 @@ import json
 
 import pytest
 
-from core import Wei, parse_address
+from core import Wei, chain, parse_address
 from signing import (Ledger, PolicyEngine, PolicyError, ProposalPending, Rule, Signer,
                     make_resolver, parse_rule)
 from signing import core, store
 from signing.edit_schema import FIELDS, OPERATORS
-from signing.policy import BASE_PERMIT_ID, CHAIN_ID, to_cedar_json, validate
+from signing.policy import BASE_PERMIT_ID, to_cedar_json, validate
 
-ETH = 10 ** 18
+CHAIN_ID = chain.active().cedar_chain_id      # the engine's chain: Starknet Sepolia
+
+STRK = 10 ** 18
 GWEI = 10 ** 9
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
-OTHER = parse_address("0x" + "22" * 20)
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
+OTHER = parse_address("0x00" + "22" * 31)
 CONTACTS = {"Bob": BOB, "Alice": ALICE}
 NOON = 12 * 3600.0                    # 1970-01-01 12:00 UTC
 resolve = make_resolver(CONTACTS)
@@ -33,14 +35,14 @@ def cond(src, field, op, value):
 
 
 def to_is(op, target):
-    return cond("ethereum_transaction", "to", op, target)
+    return cond("transaction", "to", op, target)
 
 
-def value(op, amount, unit="ETH"):
-    return cond("ethereum_transaction", "value", op, {"amount": amount, "unit": unit})
+def value(op, amount, unit="STRK"):
+    return cond("transaction", "value", op, {"amount": amount, "unit": unit})
 
 
-def spent(op, amount, unit="ETH"):
+def spent(op, amount, unit="STRK"):
     return cond("system", "spent_24h", op, {"amount": amount, "unit": unit})
 
 
@@ -49,7 +51,7 @@ def hour(op, v):
 
 
 def chain(op, v):
-    return cond("ethereum_transaction", "chain_id", op, v)
+    return cond("transaction", "chain_id", op, v)
 
 
 def contacts(op):
@@ -88,7 +90,7 @@ def send_req(op, to, wei):
 # ---------- every field x operator compiles and type-checks in Cedar ----------
 
 SAMPLE = {"address": {"contact": "Bob"}, "address_list": [{"contact": "Bob"}, {"address": str(OTHER)}],
-          "amount": {"amount": "1", "unit": "ETH"}, "usdc_amount": {"amount": "1", "unit": "USDC"},
+          "amount": {"amount": "1", "unit": "STRK"}, "usdc_amount": {"amount": "1", "unit": "ETH"},
           "int_list": [3, 5], "reference": "contacts"}
 
 
@@ -98,7 +100,7 @@ def test_every_field_operator_validates(src, field, kind, op):
     v = SAMPLE.get(kind, CHAIN_ID if field == "chain_id" else 5)
     r = block(cond(src, field, op, v))
     validate((r,))
-    assert not engine(r).authorize(BOB, Wei(ETH), Wei(0), NOON).errors     # evaluates without Cedar errors
+    assert not engine(r).authorize(BOB, Wei(STRK), Wei(0), NOON).errors     # evaluates without Cedar errors
 
 
 # ---------- semantics ----------
@@ -106,30 +108,30 @@ def test_every_field_operator_validates(src, field, kind, op):
 def test_no_rules_allows_every_send():
     v = engine().authorize(BOB, Wei(1), Wei(0), NOON)
     assert v.allowed and v.reasons == (BASE_PERMIT_ID,) and not v.errors
-    assert ok(engine(), OTHER, 100 * ETH)
+    assert ok(engine(), OTHER, 100 * STRK)
     assert BASE_PERMIT_ID in list(json.loads(validate(()))["staticPolicies"])
 
 
 def test_block_rule_is_named():
     d = block(to_is("eq", {"contact": "Bob"}), value("gt", "1"))
     e = engine(d)
-    v = e.authorize(BOB, Wei(2 * ETH), Wei(0), NOON)
-    assert not v.allowed and v.reasons == (d.id,) and "1 ETH" in e.explain(v)
-    assert ok(e, BOB, ETH) and ok(e, ALICE, 2 * ETH)
+    v = e.authorize(BOB, Wei(2 * STRK), Wei(0), NOON)
+    assert not v.allowed and v.reasons == (d.id,) and "1 STRK" in e.explain(v)
+    assert ok(e, BOB, STRK) and ok(e, ALICE, 2 * STRK)
 
 
 def test_conditions_are_anded():
     e = engine(block(contacts("not_in"), value("gt", "0.5")))
-    assert ok(e, OTHER, ETH // 2) and ok(e, BOB, ETH)
-    assert not ok(e, OTHER, ETH // 2 + 1)
+    assert ok(e, OTHER, STRK // 2) and ok(e, BOB, STRK)
+    assert not ok(e, OTHER, STRK // 2 + 1)
 
 
 def test_separate_rules_are_ored():
-    e = engine(block(to_is("eq", {"contact": "Bob"})), block(value("gt", "1", "gwei")))
+    e = engine(block(to_is("eq", {"contact": "Bob"})), block(value("gt", "1000000000", "fri")))
     assert not ok(e, BOB, 1) and not ok(e, OTHER, GWEI + 1) and ok(e, OTHER, GWEI)
 
 
-# exact boundaries despite gwei rounding: limit 1 ETH, sends of 1 ETH - 1 wei, 1 ETH, 1 ETH + 1 wei
+# exact boundaries despite gwei rounding: limit 1 STRK, sends of 1 STRK - 1 fri, 1 STRK, 1 STRK + 1 fri
 @pytest.mark.parametrize("op, expect", [
     ("lte", (True, True, False)), ("lt", (True, False, False)), ("gte", (False, True, True)),
     ("gt", (False, False, True)), ("eq", (False, True, False)),
@@ -138,15 +140,15 @@ def test_separate_rules_are_ored():
 def test_amount_comparisons_are_exact_to_the_wei(op, expect, field):
     c = value(op, "1") if field == "value" else spent(op, "1")
     e = engine(block(c))
-    got = tuple(not ok(e, BOB, ETH + d) for d in (-1, 0, 1))      # blocked when the condition holds
+    got = tuple(not ok(e, BOB, STRK + d) for d in (-1, 0, 1))      # blocked when the condition holds
     assert got == expect
 
 
 def test_spent_24h_includes_this_send_and_previous():
     e = engine(block(spent("gt", "2")))
-    assert ok(e, BOB, ETH, spent_before=ETH)
-    assert not ok(e, BOB, ETH + 1, spent_before=ETH)
-    assert not ok(e, BOB, 1, spent_before=2 * ETH)
+    assert ok(e, BOB, STRK, spent_before=STRK)
+    assert not ok(e, BOB, STRK + 1, spent_before=STRK)
+    assert not ok(e, BOB, 1, spent_before=2 * STRK)
 
 
 def blocked(c, to, wei=1):
@@ -192,7 +194,7 @@ def test_huge_amount_and_wrong_types_fail_closed():
 
 def test_rule_id_ignores_condition_order_and_contact_spelling():
     a = block(contacts("in"), value("lte", "0.5"), to_is("eq", {"contact": "Bob"}))
-    b = block(to_is("eq", {"address": str(BOB)}), value("lte", "500000000", "gwei"), contacts("in"))
+    b = block(to_is("eq", {"address": str(BOB)}), value("lte", "0.5", "STRK"), contacts("in"))
     assert a == b and a.id == b.id
     assert a.id != block(contacts("in"), value("lte", "0.6"), to_is("eq", {"contact": "Bob"})).id
 
@@ -216,7 +218,7 @@ def test_cedar_json_keyed_by_rule_ids_and_effects():
 def test_readback_is_ascii_and_names_values():
     p = engine().propose(edit(add(block(contacts("in"), value("lte", "0.1"), hour("neq", 3)))))
     line = p.readback[0]
-    assert ": BLOCK a send when" in line and line.isascii() and "0.1 ETH" in line and "contacts" in line and "!= 3" in line
+    assert ": BLOCK a send when" in line and line.isascii() and "0.1 STRK" in line and "contacts" in line and "!= 3" in line
 
 
 # ---------- edits ----------
@@ -225,9 +227,9 @@ def test_propose_and_commit():
     e = engine()
     p = e.propose(edit(add(rule_json(to_is("eq", {"contact": "Bob"}), value("gt", "1")))))
     assert not p.loosens and str(BOB) in p.readback[0]
-    assert ok(e, BOB, 2 * ETH)                               # nothing stored until commit
+    assert ok(e, BOB, 2 * STRK)                               # nothing stored until commit
     e.commit(p)
-    assert not ok(e, BOB, 2 * ETH) and e.cedar_json == p.cedar_json and e.version == 1
+    assert not ok(e, BOB, 2 * STRK) and e.cedar_json == p.cedar_json and e.version == 1
 
 
 def test_accepts_json_string():
@@ -270,24 +272,24 @@ def test_duplicate_rule_rejected():
 
 @pytest.mark.parametrize("bad, match", [
     (rule_json(to_is("eq", {"contact": "Carol"})), "address book"),
-    (rule_json(to_is("eq", {"address": "0x123"})), "value"),
+    (rule_json(to_is("eq", {"address": "0x" + "f" * 64})), "value"),     # above 2**251: not a Starknet address
     (rule_json(to_is("eq", {"any": True})), "invalid target"),
     (rule_json(to_is("lt", {"contact": "Bob"})), "operator 'lt' not allowed"),
     (rule_json(to_is("in", [])), "list of 1"),
     (rule_json(to_is("in", {"contact": "Bob"})), "list of 1"),
-    (rule_json(value("gt", "1", "wei")), "whole number of gwei"),
+    (rule_json(value("gt", "1", "fri")), "is finer than"),
     (rule_json(value("gt", "abc")), "value"),
     (rule_json(value("gt", "1", "BTC")), "value"),
     (rule_json(value("neq", "1")), "operator 'neq' not allowed"),
     (rule_json(value("gt", "100000000000")), "too large"),
-    (rule_json(cond("ethereum_transaction", "value", "gt", "1")), "amount must be"),
+    (rule_json(cond("transaction", "value", "gt", "1")), "amount must be"),
     (rule_json(hour("eq", 24)), "0..23"),
     (rule_json(hour("eq", True)), "0..23"),
     (rule_json(hour("eq", 1.0)), "0..23"),
     (rule_json(chain("eq", 0)), "chain_id"),
     (rule_json(cond("reference", "to", "in", "friends")), "unknown list"),
     (rule_json(cond("ethereum_calldata", "to", "eq", {"contact": "Bob"})), "unknown field"),
-    (rule_json(cond("ethereum_transaction", "data", "eq", "0x")), "unknown field"),
+    (rule_json(cond("transaction", "data", "eq", "0x")), "unknown field"),
     (rule_json({**contacts("in"), "note": "x"}), "a condition is exactly"),
     (rule_json(), "1..6 conditions"),
     (rule_json(*[hour("eq", h) for h in range(7)]), "1..6 conditions"),
@@ -354,7 +356,7 @@ def test_format_2_allow_rules_refused(tmp_path):
     json.dumps({"format": 3, "version": -1, "rules": []}),
     json.dumps({"format": 3, "version": 0, "rules": [{"type": "block", "to": str(BOB)}]}),
     json.dumps({"format": 3, "version": 0, "rules": [rule_json(to_is("eq", {"contact": "Bob"}))]}),
-    json.dumps({"format": 3, "version": 0, "rules": [rule_json(value("gt", "1", "wei"))]}),
+    json.dumps({"format": 3, "version": 0, "rules": [rule_json(value("gt", "1", "fri"))]}),
     json.dumps({"format": 3, "version": 0, "rules": [rule_json(hour("eq", 1))] * 2}),
     json.dumps({"format": 3, "version": 0, "rules": [{"action": "deny", **rule_json(hour("eq", 1))}]}),
 ])
@@ -370,12 +372,12 @@ def test_corrupt_store_fails_closed(tmp_path, content):
 def test_ledger_window_and_persistence(tmp_path):
     path = tmp_path / "sent_log.json"
     led = Ledger(path)
-    led.record(100.0, Wei(ETH))
-    led.record(200.0, Wei(2 * ETH))
-    assert Ledger(path).spent_since(0) == Wei(3 * ETH)
-    assert Ledger(path).spent_since(100.0) == Wei(2 * ETH)
+    led.record(100.0, Wei(STRK))
+    led.record(200.0, Wei(2 * STRK))
+    assert Ledger(path).spent_since(0) == Wei(3 * STRK)
+    assert Ledger(path).spent_since(100.0) == Wei(2 * STRK)
     led.record(100.0 + 86400 + 1, Wei(1))                    # prunes the first entry on write
-    assert Ledger(path).sends == [(200.0, 2 * ETH), (100.0 + 86400 + 1, 1)]
+    assert Ledger(path).sends == [(200.0, 2 * STRK), (100.0 + 86400 + 1, 1)]
 
 
 @pytest.mark.parametrize("content", [
@@ -392,13 +394,13 @@ def test_corrupt_ledger_fails_closed(tmp_path, content):
 def test_signer_daily_limit_uses_its_own_ledger(tmp_path):
     t = [NOON]
     s = Signer(engine(block(spent("gt", "2"))), ledger=Ledger(tmp_path / "l.json"), clock=lambda: t[0])
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
-    assert s.check_send(BOB, Wei(ETH))[0].allowed                        # dry run: not recorded
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
+    assert s.check_send(BOB, Wei(STRK))[0].allowed                        # dry run: not recorded
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
     denied = s.execute_transaction(BOB, Wei(1))
     assert not denied.allowed and "24h" in denied.explanation
     t[0] += 86400 + 1
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
     assert len(s.sent) == 3
 
 
@@ -411,11 +413,11 @@ def test_propose_is_pending_until_confirm(tmp_path):
     d = block(to_is("eq", {"contact": "Bob"}), value("gt", "1"))
     p = s.propose_rule(edit(add(d)))
     assert shown and shown[0].id == p.id
-    assert s.check_send(BOB, Wei(2 * ETH))[0].allowed                    # not applied yet
+    assert s.check_send(BOB, Wei(2 * STRK))[0].allowed                    # not applied yet
     s.confirm_rule(p.id, code_of(s, p.id))
     assert store.load(path)[0] == (d,)
-    v, expl = s.check_send(BOB, Wei(2 * ETH))
-    assert not v.allowed and "1 ETH" in expl
+    v, expl = s.check_send(BOB, Wei(2 * STRK))
+    assert not v.allowed and "1 STRK" in expl
     with pytest.raises(PolicyError, match="no pending"):
         s.confirm_rule(p.id, "00000000")                                 # one-shot
 
@@ -426,8 +428,8 @@ def test_check_proposal_dry_runs_pending_rules():
     pid = s.propose_rule(edit(add(new))).id
     v, expl = s.check_proposal(pid, BOB, Wei(1))
     assert not v.allowed and str(BOB) in expl                            # blocked by the NEW rule
-    assert s.check_proposal(pid, ALICE, Wei(ETH))[0].allowed
-    assert not s.check_proposal(pid, ALICE, Wei(6 * ETH))[0].allowed
+    assert s.check_proposal(pid, ALICE, Wei(STRK))[0].allowed
+    assert not s.check_proposal(pid, ALICE, Wei(6 * STRK))[0].allowed
     assert s.check_send(BOB, Wei(1))[0].allowed                          # live rules unchanged
     assert s.sent == [] and s.ledger.spent_since(0) == Wei(0) and pid in s.pending
     with pytest.raises(PolicyError, match="no pending"):
@@ -436,10 +438,10 @@ def test_check_proposal_dry_runs_pending_rules():
 
 def test_send_eth_rechecks_rules():
     s = Signer(engine(block(value("gt", "1"))))
-    over = s.execute_transaction(BOB, Wei(2 * ETH))
+    over = s.execute_transaction(BOB, Wei(2 * STRK))
     assert not over.allowed and over.tx_hash is None and s.sent == []
-    ok_ = s.execute_transaction(BOB, Wei(ETH))
-    assert ok_.allowed and ok_.tx_hash is not None and s.sent == [(BOB, Wei(ETH))]
+    ok_ = s.execute_transaction(BOB, Wei(STRK))
+    assert ok_.allowed and ok_.tx_hash is not None and s.sent == [(BOB, Wei(STRK))]
 
 
 def test_reject_and_expiry(monkeypatch):
@@ -513,22 +515,22 @@ def test_invalid_send_args_rejected():
 
 def test_send_eth_records_ledger():
     s = Signer(engine())
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
-    assert s.ledger.spent_since(0) == Wei(ETH)
-    assert s.sent == [(BOB, Wei(ETH))]
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
+    assert s.ledger.spent_since(0) == Wei(STRK)
+    assert s.sent == [(BOB, Wei(STRK))]
 
 
 def test_handle_send_eth_multiple_records():
     s = Signer(engine())
-    s.execute_transaction(BOB, Wei(ETH))
-    s.execute_transaction(ALICE, Wei(2 * ETH))
-    assert s.sent == [(BOB, Wei(ETH)), (ALICE, Wei(2 * ETH))]
-    assert s.ledger.spent_since(0) == Wei(3 * ETH)
+    s.execute_transaction(BOB, Wei(STRK))
+    s.execute_transaction(ALICE, Wei(2 * STRK))
+    assert s.sent == [(BOB, Wei(STRK)), (ALICE, Wei(2 * STRK))]
+    assert s.ledger.spent_since(0) == Wei(3 * STRK)
 
 
 def test_handle_check_send_does_not_record():
     s = Signer(engine())
-    s.check_send(BOB, Wei(ETH))
+    s.check_send(BOB, Wei(STRK))
     assert s.sent == []
     assert s.ledger.spent_since(0) == Wei(0)
 
@@ -604,19 +606,19 @@ def test_handle_confirm_rule_nonexistent():
 def test_handle_with_custom_clock():
     t = [1000.0]
     s = Signer(engine(), clock=lambda: t[0])
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
-    assert s.sent == [(BOB, Wei(ETH))]
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
+    assert s.sent == [(BOB, Wei(STRK))]
 
 
 def test_handle_explanation_on_denied():
     s = Signer(engine(block(value("gt", "1"))))
-    v, expl = s.check_send(BOB, Wei(2 * ETH))
+    v, expl = s.check_send(BOB, Wei(2 * STRK))
     assert not v.allowed and expl != ""
 
 
 def test_handle_explanation_on_allowed():
     s = Signer(engine())
-    v, expl = s.check_send(BOB, Wei(ETH))
+    v, expl = s.check_send(BOB, Wei(STRK))
     assert v.allowed and expl == ""
 
 
@@ -674,7 +676,7 @@ def test_failed_save_changes_nothing_and_keeps_proposal_pending(tmp_path, monkey
         s.confirm_rule(pid, code_of(s, pid))
     assert s.engine.rules == () and s.engine.version == 0
     assert store.load(path) == ((), 0)
-    assert s.check_send(BOB, Wei(2 * ETH))[0].allowed
+    assert s.check_send(BOB, Wei(2 * STRK))[0].allowed
     assert [p.id for p in s.list_pending()] == [pid]
     monkeypatch.setattr(store, "save", real_save)
     s.confirm_rule(pid, code_of(s, pid))
@@ -766,12 +768,12 @@ def test_ledger_write_failure_does_not_count_the_send(tmp_path, monkeypatch):
     from signing import ledger as ledger_mod
     path = tmp_path / "sent_log.json"
     led = Ledger(path)
-    led.record(100.0, Wei(ETH))
+    led.record(100.0, Wei(STRK))
     monkeypatch.setattr(ledger_mod, "write_json", _raise(OSError("disk full")))
     with pytest.raises(OSError):
-        led.record(200.0, Wei(2 * ETH))
-    assert led.spent_since(0) == Wei(ETH)                             # memory still matches the file
-    assert Ledger(path).spent_since(0) == Wei(ETH)
+        led.record(200.0, Wei(2 * STRK))
+    assert led.spent_since(0) == Wei(STRK)                             # memory still matches the file
+    assert Ledger(path).spent_since(0) == Wei(STRK)
 
 
 def test_send_eth_with_failed_ledger_write_is_not_reported_sent(tmp_path, monkeypatch):
@@ -779,7 +781,7 @@ def test_send_eth_with_failed_ledger_write_is_not_reported_sent(tmp_path, monkey
     s = Signer(engine(), ledger=Ledger(tmp_path / "sent_log.json"))
     monkeypatch.setattr(ledger_mod, "write_json", _raise(OSError("disk full")))
     with pytest.raises(OSError, match="disk full"):
-        s.execute_transaction(BOB, Wei(ETH))
+        s.execute_transaction(BOB, Wei(STRK))
     assert s.sent == []
 
 
@@ -831,8 +833,8 @@ def test_reads_answer_while_a_proposal_is_being_checked(monkeypatch):
     t.start()
     assert started.wait(3)
     t0 = time.perf_counter()
-    assert s.current_rules() == [] and s.check_send(BOB, Wei(ETH))[0].allowed
-    assert s.execute_transaction(BOB, Wei(ETH)).allowed
+    assert s.current_rules() == [] and s.check_send(BOB, Wei(STRK))[0].allowed
+    assert s.execute_transaction(BOB, Wei(STRK)).allowed
     assert time.perf_counter() - t0 < 1
     with pytest.raises(PolicyError, match="being checked"):
         s.propose_rule(edit(add(block(value("gt", "2")))))
@@ -856,7 +858,7 @@ def test_list_and_check_proposal_do_not_modify_pending(monkeypatch):
     monkeypatch.setattr(core, "PROPOSAL_TTL_S", -1)
     assert s.list_pending() == []
     with pytest.raises(PolicyError, match="no pending"):
-        s.check_proposal(pid, BOB, Wei(ETH))
+        s.check_proposal(pid, BOB, Wei(STRK))
     assert pid in s.pending
     with pytest.raises(PolicyError, match="no pending"):
         s.confirm_rule(pid, code)
@@ -870,8 +872,8 @@ def test_concurrent_reads_give_consistent_answers():
 
     def go():
         for _ in range(30):
-            results.append((s.check_send(BOB, Wei(ETH // 2))[0].allowed,
-                            s.check_send(BOB, Wei(2 * ETH))[0].allowed))
+            results.append((s.check_send(BOB, Wei(STRK // 2))[0].allowed,
+                            s.check_send(BOB, Wei(2 * STRK))[0].allowed))
 
     ts = [threading.Thread(target=go) for _ in range(8)]
     [t.start() for t in ts]

@@ -1,4 +1,4 @@
-"""core.chain: address forms, units and chain-following patterns on both chains."""
+"""core.chain: the one chain this build serves (Starknet Sepolia): address form, units, patterns, networks it refuses."""
 import re
 
 import pytest
@@ -14,18 +14,25 @@ def starknet():
 
 
 STRK_TOKEN = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d"
-ETH_ADDR = "0x5290Ef4d7e0A7AE5e2c9a1B0D9a9C7Ad4b1e8c3F"
+ETH_ADDR = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"   # an Ethereum address (40 digits): not an address here
 
 
-def test_default_chain_is_ethereum_sepolia():
-    assert chain.active().key == "ethereum-sepolia"
-    assert chain.active().cedar_chain_id == 11155111
+def test_the_only_chain_is_starknet_sepolia():
+    assert list(chain.CHAINS) == ["starknet-sepolia"]
+    assert chain.active().key == "starknet-sepolia"
+    assert chain.active().cedar_chain_id == int.from_bytes(b"SN_SEPOL", "big")
 
 
-def test_unknown_chain_is_refused():
+@pytest.mark.parametrize("key", ["ethereum-sepolia", "starknet-mainnet"])
+def test_unknown_chain_is_refused(key):
     with pytest.raises(chain.ChainError):
-        chain.set_active("starknet-mainnet")
-    assert chain.active().key == "ethereum-sepolia"
+        chain.set_active(key)
+    assert chain.active().key == "starknet-sepolia"
+
+
+def test_ethereum_is_a_network_named_but_not_served():
+    assert chain.other_networks() == {"ethereum sepolia": 11155111, "ethereum": 11155111}
+    assert not set(chain.other_networks().values()) & {s.cedar_chain_id for s in chain.CHAINS.values()}
 
 
 def test_unknown_chain_in_the_environment_is_refused(monkeypatch):
@@ -34,11 +41,8 @@ def test_unknown_chain_in_the_environment_is_refused(monkeypatch):
         chain._from_env()
 
 
-def test_ethereum_canonical_is_lowercase_and_exactly_40_digits():
-    assert chain.canonical_address(ETH_ADDR) == ETH_ADDR.lower()
-    for bad in (ETH_ADDR[:-1], ETH_ADDR + "0", "0x" + "g" * 40, STRK_TOKEN, 42, None):
-        with pytest.raises(chain.ChainError):
-            chain.canonical_address(bad)
+def test_an_ethereum_address_is_not_a_starknet_address_in_text(starknet):
+    assert chain.ADDRESS_IN_TEXT.findall(f"pay {ETH_ADDR}") == []
 
 
 def test_starknet_canonical_pads_to_64_digits(starknet):
@@ -60,18 +64,14 @@ def test_starknet_largest_address_is_accepted(starknet):
     assert int(chain.canonical_address(top), 16) == chain.STARKNET_ADDRESS_BOUND - 1
 
 
-def test_ethereum_address_fragment_is_the_engines_old_fragment():
-    assert chain.address_regex_source() == "0x[0-9a-fA-F]{40}"
+def test_address_fragment_has_variable_length_guards(starknet):
+    n = chain.STARKNET_MIN_HEX_DIGITS
+    assert chain.address_regex_source() == f"(?<![0-9a-zA-Z])0x[0-9a-fA-F]{{{n},64}}(?![0-9a-fA-F])"
 
 
-def test_address_in_text_follows_the_active_chain(starknet):
+def test_address_in_text_finds_starknet_addresses_only(starknet):
     text = f"pay {STRK_TOKEN} and {ETH_ADDR}"
     assert chain.ADDRESS_IN_TEXT.findall(text) == [STRK_TOKEN]
-    chain.set_active("ethereum-sepolia")
-    try:
-        assert chain.ADDRESS_IN_TEXT.findall(text) == [ETH_ADDR]
-    finally:
-        chain.set_active("starknet-sepolia")
 
 
 def test_starknet_address_in_text_needs_enough_digits(starknet):
@@ -86,28 +86,18 @@ def test_starknet_address_in_text_is_never_part_of_a_longer_run(starknet):
     assert chain.ADDRESS_IN_TEXT.findall("0x" + "a" * 60 + "g") == []  # glued to a word on the right
 
 
-def test_chain_pattern_keeps_one_compiled_pattern_per_chain(starknet):
+def test_chain_pattern_compiles_once_and_matches_whole_addresses(starknet):
     p = chain.chain_pattern(lambda a: rf"to ({a})", re.I)
     assert p.search(f"TO {STRK_TOKEN}").group(1) == STRK_TOKEN
-    chain.set_active("ethereum-sepolia")
-    try:
-        assert p.pattern == "to (0x[0-9a-fA-F]{40})"
-        # the call site's own pattern has no right boundary, exactly as before: the first 40 digits match
-        assert p.search(f"to {STRK_TOKEN}").group(1) == STRK_TOKEN[:42]
-    finally:
-        chain.set_active("starknet-sepolia")
+    assert p.compiled() is p.compiled()
+    assert p.search(f"to {STRK_TOKEN}0") is None           # 65 digits: not cut to 64
 
 
-def test_units_follow_the_active_chain(starknet):
+def test_units_are_strk_and_fri(starknet):
     assert dict(chain.UNIT_DECIMALS) == {"STRK": 18, "fri": 0}
-    assert chain.UNIT_WORDS["strk"] == "STRK"
-    assert "ETH" not in chain.UNIT_DECIMALS
-    chain.set_active("ethereum-sepolia")
-    try:
-        assert dict(chain.UNIT_DECIMALS) == {"ETH": 18, "gwei": 9, "wei": 0}
-        assert dict(chain.UNIT_WORDS) == {"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"}
-    finally:
-        chain.set_active("starknet-sepolia")
+    assert dict(chain.UNIT_WORDS) == {"strk": "STRK", "fri": "fri"}
+    assert "gwei" not in chain.UNIT_WORDS and "wei" not in chain.UNIT_WORDS
+    assert chain.unit_list() == "STRK or fri"
 
 
 def test_capabilities(starknet):

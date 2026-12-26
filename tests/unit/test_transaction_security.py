@@ -21,7 +21,7 @@ import pytest
 
 from agent.wallet_stub import StubWallet
 from bridge import CedarConnector, PolicyError, SendDenied
-from core import Address, Label, Labeled, Wei, parse_address
+from core import Address, Label, Labeled, Wei, chain, parse_address
 from executor import ExecContext, execute
 from executor.check import Allowed, check as base_policy_check
 from executor.node import make_interpret_node, via_signer, with_spend_rules
@@ -40,8 +40,8 @@ from signing import (
 )
 
 ETH = 10 ** 18
-BOB = parse_address("0x2222222222222222222222222222222222222222")
-STRANGER = parse_address("0x9999999999999999999999999999999999999999")
+BOB = parse_address("0x07745314187afcaca8c1531ed08571407ee37cffa787a4264fedf355caaa2c7e")
+STRANGER = parse_address("0x045bfce5f033057e57dcf44aca16239dd401b69a2b881321533f99b1135d930c")
 CONTACTS = {"bob": BOB}
 
 
@@ -84,7 +84,7 @@ def _make_module(*rules, allow_contract_calls=False, require_human_approval=Fals
 # 1. Valid transactions permitted by the rulebook
 def test_1_valid_transaction_permitted_and_recorded():
     mod, _, submitted = _make_module(
-        _block({"field_source": "ethereum_transaction", "field": "value", "operator": "gt", "value": {"amount": "2", "unit": "ETH"}})
+        _block({"field_source": "transaction", "field": "value", "operator": "gt", "value": {"amount": "2", "unit": "STRK"}})
     )
     res = mod.execute_transaction(BOB, Wei(ETH))
     assert res.allowed is True
@@ -97,7 +97,7 @@ def test_1_valid_transaction_permitted_and_recorded():
 # 2. Transactions violating amount restrictions
 def test_2_amount_restriction_blocks_transaction_and_records_nothing():
     mod, _, submitted = _make_module(
-        _block({"field_source": "ethereum_transaction", "field": "value", "operator": "gt", "value": {"amount": "1", "unit": "ETH"}})
+        _block({"field_source": "transaction", "field": "value", "operator": "gt", "value": {"amount": "1", "unit": "STRK"}})
     )
     res = mod.execute_transaction(BOB, Wei(2 * ETH))
     assert res.allowed is False
@@ -128,7 +128,7 @@ def test_4_unauthorized_contract_interaction_rejected():
 # 5. Invalid chain IDs
 def test_5_invalid_or_mismatched_chain_id_rejected():
     mod, _, submitted = _make_module()
-    for bad_chain in (1, 137, 0, -1, "11155111", True):
+    for bad_chain in (1, 137, 11155111, 0, -1, "11155111", True):   # 11155111: Ethereum Sepolia
         with pytest.raises(PolicyError, match="chain"):
             mod.execute_transaction(BOB, Wei(ETH // 10), chain_id=bad_chain)
     assert submitted == []
@@ -148,7 +148,7 @@ def test_6_malicious_qllm_arguments_rejected_by_provenance_and_validation():
     assert "disallowed source" in " ".join(v.errors) or "not one of your contacts" in v.explanation
     # Even if someone tries to pass malformed types directly to execute_transaction:
     with pytest.raises(PolicyError):
-        mod.execute_transaction("0x2222222222222222222222222222222222222222", Wei(ETH))  # type: ignore[arg-type]
+        mod.execute_transaction("0x07745314187afcaca8c1531ed08571407ee37cffa787a4264fedf355caaa2c7e", Wei(ETH))  # type: ignore[arg-type]
     with pytest.raises(PolicyError):
         mod.execute_transaction(BOB, Wei(0))
     assert submitted == []
@@ -168,7 +168,7 @@ def test_7_toctou_parameter_tampering_prevented():
     # Tighten rules before point-of-execution
     p = mod.propose_rule(
         {"kind": "policy_edit", "changes": [{"op": "add", "rule": {"conditions": [
-            {"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": {"contact": "bob"}}
+            {"field_source": "transaction", "field": "to", "operator": "eq", "value": {"contact": "bob"}}
         ]}}]}
     )
     # Wait: get code via callback? Let's use a module with on_code!
@@ -176,12 +176,12 @@ def test_7_toctou_parameter_tampering_prevented():
     conn2 = CedarConnector(mod2)
     p2 = mod2.propose_rule(
         {"kind": "policy_edit", "changes": [{"op": "add", "rule": {"conditions": [
-            {"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": {"contact": "bob"}}
+            {"field_source": "transaction", "field": "to", "operator": "eq", "value": {"contact": "bob"}}
         ]}}]}
     )
     mod2.confirm_rule(p2.id, codes2[p2.id])
     with pytest.raises(SendDenied):
-        conn2.send_eth(BOB, Wei(ETH))
+        conn2.send_native(BOB, Wei(ETH))
     assert submitted2 == []
 
     # Case B: Attempt to tamper with ApprovedTransaction after minting
@@ -206,12 +206,12 @@ def test_8_bypass_attempts_blocked():
     wallet.send_transaction = raw_send_should_not_run
     node = make_interpret_node(lambda: wallet, extract=None, spend_rules=None)
     from types import SimpleNamespace
-    text = "send 0.1 eth to bob"
+    text = "send 0.1 strk to bob"
     plan = {
         "kind": "plan",
         "steps": [
-            {"id": "s1", "op": "contact", "name": {"span": {"segment": 0, "start": 16, "end": 19, "text": "bob"}}},
-            {"id": "s2", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 8, "text": "0.1"}}, "unit": "ETH"},
+            {"id": "s1", "op": "contact", "name": {"span": {"segment": 0, "start": 17, "end": 20, "text": "bob"}}},
+            {"id": "s2", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 8, "text": "0.1"}}, "unit": "STRK"},
             {"id": "s3", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "s1"}, "amount": {"ref": "s2"}}},
         ],
     }
@@ -224,7 +224,7 @@ def test_8_bypass_attempts_blocked():
     assert called_via_node == []  # raw wallet.send_transaction was NEVER called!
 
     # B: Forging an ApprovedTransaction without TransactionSecurityModule fails
-    tx = ValidatedTransaction(to=BOB, value_wei=Wei(ETH), chain_id=11155111)
+    tx = ValidatedTransaction(to=BOB, value_wei=Wei(ETH), chain_id=chain.active().cedar_chain_id)
     with pytest.raises(TransactionError, match="cannot be constructed directly"):
         ApprovedTransaction(tx=tx, tx_digest=tx.digest(), approved_at=0.0, _seal=object())
 
@@ -241,7 +241,7 @@ def test_9_unauthorized_rule_modifications_blocked():
 
     # Untrusted caller (QLLM) cannot propose rules
     edit_json = {"kind": "policy_edit", "changes": [{"op": "add", "rule": {"conditions": [
-        {"field_source": "ethereum_transaction", "field": "value", "operator": "gt", "value": {"amount": "1", "unit": "ETH"}}
+        {"field_source": "transaction", "field": "value", "operator": "gt", "value": {"amount": "1", "unit": "STRK"}}
     ]}}]}
     with pytest.raises(PolicyError, match="not trusted"):
         conn.propose(Labeled(edit_json, frozenset({Label.PLLM})), caller=Label.QLLM)
@@ -285,14 +285,14 @@ def test_10_missing_invalid_or_expired_human_approval_blocks_execution():
     assert len(submitted) == 1
 
 
-# 12. Audit: no other code path invokes window.ethereum or eth_sendTransaction directly
-def test_12_only_the_owner_bridge_contains_window_ethereum_submission():
+# 12. Audit: no other code path asks a browser wallet (window.starknet, or an Ethereum window.ethereum) to send
+def test_12_only_the_owner_bridge_contains_a_browser_wallet_submission():
     root = (Path(__file__).resolve().parent.parent.parent / "source")
     hits = []
     for folder in ("src", "ui"):
         for path in (root / folder).rglob("*.py"):
             text = path.read_text(encoding="utf-8")
-            if "window.ethereum" in text or "eth_sendTransaction" in text:
+            if any(w in text for w in ("window.starknet", "window.ethereum", "eth_sendTransaction")):
                 hits.append(path.relative_to(root).as_posix())
     # owner_bridge.py: the admin panel's page for OWNER transactions (deploy, limits, allowlist), started only
     # by the human from the native UI. Agent payments must never reach it, so nothing on the agent, signer or

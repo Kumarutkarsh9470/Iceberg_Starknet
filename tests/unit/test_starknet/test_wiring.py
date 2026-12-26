@@ -1,6 +1,6 @@
 """Engine wiring on Starknet, without a node: the Cedar chain id, the rules at the signing boundary and in the executor,
-the wallet account's refusals, the history readers and the conversation layer's network table. Ethereum is checked
-alongside where the change touches a shared path (same text, same ids)."""
+the wallet account's refusals, the history readers and the conversation layer's network table. Ethereum is not served:
+its chain id (CHAIN_ID below) is only a network the rules refuse."""
 import ast
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from core import Wei, chain, parse_address
-from signing.contract_actions import CHAIN_ID
+CHAIN_ID = 11155111                       # Ethereum Sepolia: a network this build does not serve
 
 SN = chain.CHAINS["starknet-sepolia"]
 BOB = "0x" + "b0b".rjust(64, "0")
@@ -33,9 +33,9 @@ def _module(*rules, contacts=None):
     return TransactionSecurityModule(PolicyEngine(contacts, parsed, smt_enabled=False))
 
 
-OVER_2 = ({"field_source": "ethereum_transaction", "field": "value", "operator": "gt",
+OVER_2 = ({"field_source": "transaction", "field": "value", "operator": "gt",
            "value": {"amount": "2", "unit": "STRK"}},)
-TO_EVE = ({"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": {"address": EVE}},)
+TO_EVE = ({"field_source": "transaction", "field": "to", "operator": "eq", "value": {"address": EVE}},)
 
 
 # ---- the chain id the rules know a network by
@@ -43,37 +43,33 @@ TO_EVE = ({"field_source": "ethereum_transaction", "field": "to", "operator": "e
 def test_rules_default_to_the_active_chain(starknet):
     from signing import PolicyEngine
     assert PolicyEngine({}).chain_id == SN.cedar_chain_id == 6002840164581265228
-    chain.set_active("ethereum-sepolia")
-    assert PolicyEngine({}).chain_id == CHAIN_ID == 11155111
     assert PolicyEngine({}, chain_id=5).chain_id == 5
 
 
 def test_signer_hook_maps_the_network_chain_id(starknet):
     from starknet_wallet.signer import StarknetSessionSigner
-    from policy_wallet.signer import SessionSigner
     s = object.__new__(StarknetSessionSigner)
     s.spec, s.policy = SN, SimpleNamespace(chain_id=0x534E5F5345504F4C4941)
     entry = SimpleNamespace(tx={"chainId": 0x534E5F5345504F4C4941})
     assert s._rules_chain_id(entry) == SN.cedar_chain_id
     assert s._rules_chain_id(SimpleNamespace(tx={"chainId": 0x534E5F4D41494E})) == -1   # SN_MAIN: refused
-    assert SessionSigner._rules_chain_id(object.__new__(SessionSigner), SimpleNamespace(tx={"chainId": 11155111})) == 11155111
+    assert s._rules_chain_id(SimpleNamespace(tx={"chainId": CHAIN_ID})) == -1          # Ethereum Sepolia: refused
 
 
 def test_fee_readback_names_the_native_asset():
     from policy_wallet.signer import FeeCondition
-    c = FeeCondition("0x" + "2" * 40, 10 ** 16, 20_000_000, 10, "lt", True)
-    assert c.readback(19_999_999) == "Primary transfer fee 0.000000000019999999 ETH < 0.00000000002 ETH is true."
-    assert c.readback(19_999_999, "STRK") == "Primary transfer fee 0.000000000019999999 STRK < 0.00000000002 STRK is true."
+    c = FeeCondition(BOB, 10 ** 16, 20_000_000, 10, "lt", True)
+    assert c.readback(19_999_999) == "Primary transfer fee 0.000000000019999999 STRK < 0.00000000002 STRK is true."
 
 
 def test_signer_side_modules_import_no_other_iceberg_package():
-    """policy_wallet.config's design rule: config, keystore, abi, rpc, signer_policy, note and signer import no other
-    Iceberg package except approval.models (the Starknet signer passes its native symbol in instead). Single-file
-    modules at the top (at_rest, app_paths) are not packages."""
+    """policy_wallet.config's design rule: config, keystore, rpc, signer_policy and signer import no other Iceberg
+    package except approval.models (the Starknet signer passes its native symbol in instead). Single-file modules at
+    the top (at_rest, app_paths) are not packages."""
     import policy_wallet
     root = Path(policy_wallet.__file__).parent
     packages = {p.name for p in root.parent.iterdir() if p.is_dir() and (p / "__init__.py").exists()} - {"policy_wallet"}
-    for name in ("config", "keystore", "abi", "rpc", "signer_policy", "note", "signer"):
+    for name in ("config", "keystore", "rpc", "signer_policy", "signer"):
         for node in ast.walk(ast.parse((root / f"{name}.py").read_text(encoding="utf-8"))):
             if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
                 modules = [node.module]
@@ -114,14 +110,11 @@ def test_signing_boundary_checks_strk_amounts_and_token_recipients(starknet):
     assert "set for chain" in authorize("send", BOB, STRK, -1, _prepared({}))          # another network
 
 
-def test_ethereum_signing_boundary_is_unchanged():
+def test_a_payment_for_ethereum_is_refused_at_the_signing_boundary(starknet):
     from policy_wallet import flow
     from signing import PolicyEngine, TransactionSecurityModule
-    m = TransactionSecurityModule(PolicyEngine({}, smt_enabled=False))
-    authorize = flow.make_authorizer(lambda: m)
-    assert authorize("send", "0x" + "2" * 40, 10 ** 16, CHAIN_ID, _prepared({})) is None
-    assert "no limits for DAI" in authorize("token", None, 0, CHAIN_ID,
-                                            _prepared({"symbol": "DAI", "to": "0x" + "2" * 40, "amount": "1"}))
+    authorize = flow.make_authorizer(lambda: TransactionSecurityModule(PolicyEngine({}, smt_enabled=False)))
+    assert "set for chain" in authorize("send", BOB, 10 ** 16, CHAIN_ID, _prepared({}))
 
 
 # ---- the executor's asset tools (executor.node) and the Starknet wallet account
@@ -155,11 +148,10 @@ def test_starknet_account_refuses_what_this_version_does_not_offer(starknet):
     assert account.chain_id == SN.cedar_chain_id and account.native_asset() == ("STRK", 18)
     assert type(account.fresh()) is type(account)
     for name in ("private_send", "prepare_swap", "get_swap_quote", "prepare_wrap_eth", "prepare_mint_nft",
-                 "get_lending_position"):
-        with pytest.raises(ValueError, match="not available on Starknet Sepolia"):
-            (account.action if name == "private_send" else account.asset_action)(name, {})
-    with pytest.raises(ValueError, match="not available on Starknet Sepolia"):
-        account.lend_amount("ETH", "1")
+                 "get_lending_position", "save_contact"):
+        with pytest.raises(ValueError, match="nothing was done"):
+            (account.action if name in ("private_send", "save_contact") else account.asset_action)(name, {})
+    assert not hasattr(account, "lend_amount")
     with pytest.raises(ValueError, match="STRK is this network's own asset"):
         account.asset_action("prepare_send_token", {"asset": "STRK", "amount": "1", "to": BOB})
     assert account.action("get_wallet_limits", {}).startswith("Wallet limits: 5 STRK per payment; 12 STRK per day")
@@ -176,16 +168,16 @@ def test_starknet_account_prepares_a_token_send_in_base_units(starknet):
 
 def test_executor_checks_a_starknet_token_send_against_the_recipient_rules(starknet):
     from bridge import CedarConnector
-    from executor.node import policy_wallet_asset
+    from executor.node import wallet_asset
     account, signer = _account()
-    act = policy_wallet_asset(CedarConnector(_module(OVER_2, TO_EVE)), account)
+    act = wallet_asset(CedarConnector(_module(OVER_2, TO_EVE)), account)
     act("prepare_send_token", {"asset": "ETH", "amount": "5", "to": BOB})          # 5 ETH: no STRK amount rule applies
     assert signer.prepared[-1][:3] == ("ETH", BOB, 5 * STRK)
     with pytest.raises(ValueError):
         act("prepare_send_token", {"asset": "ETH", "amount": "1", "to": EVE})
     with pytest.raises(ValueError, match="Nothing was sent"):
         act("prepare_send_token", {"asset": "USDC", "amount": "1", "to": BOB})
-    with pytest.raises(ValueError, match="not available on Starknet Sepolia"):
+    with pytest.raises(ValueError, match="nothing was done"):
         act("prepare_swap", {"quote": None})
     assert len(signer.prepared) == 1
 
@@ -218,7 +210,7 @@ def _audit(tmp_path, kind="send", **fields):
 def test_history_names_the_native_asset(tmp_path):
     from policy_wallet.history import activity, sent_payments
     path = _audit(tmp_path, to=BOB, valueWei=str(3 * STRK))
-    assert sent_payments(path)[0]["asset"] == "ETH" and activity(path)[0]["amount"] == "3 ETH"
+    assert sent_payments(path)[0]["asset"] == "STRK" and activity(path)[0]["amount"] == "3 STRK"
     assert sent_payments(path, "STRK", 18)[0] | {"contact_id": None} == {
         "tx": "0xabc", "to": BOB, "contact_id": None, "asset": "STRK", "amount": "3", "confirmed_at": 1,
         "authorised": True}
@@ -235,16 +227,13 @@ def test_network_table_has_starknet(starknet):
     strk, eth = net.assets
     assert (strk.symbol, strk.address, eth.symbol, int(eth.address, 16)) == ("STRK", None, "ETH", tokens.ETH.address)
     assert net.resolve("ether") == eth
-    assert clarification.NETWORKS[CHAIN_ID].label == "Sepolia"
+    assert list(clarification.NETWORKS) == [SN.cedar_chain_id]          # Ethereum is not a network served here
 
 
 def test_answer_units_follow_the_chain(starknet):
     from agent.answer_merge import units_for
     assert units_for((None,)) == ("STRK", "ETH", "ether", "fri")
-    assert units_for((CHAIN_ID,))[:3] == ("ETH", "ether", "ethereum")       # a scope naming Sepolia keeps its table
-    chain.set_active("ethereum-sepolia")
-    assert units_for((None,))[:3] == ("ETH", "ether", "ethereum") and units_for((None,))[-2:] == ("gwei", "wei")
-    assert units_for((999,)) == ("ETH", "gwei", "wei")
+    assert units_for((CHAIN_ID,)) == units_for((999,)) == ("STRK", "fri")   # a network not served: the native asset only
 
 
 # ---- the engine picks the Starknet classes and needs an RPC URL
@@ -256,20 +245,19 @@ def test_engine_wires_starknet_classes(starknet, monkeypatch):
     from starknet_wallet.signer import StarknetSessionSigner
     _, account, rpc, _, signer, _ = payments._pw()
     assert (rpc, signer, account) == (StarknetRpc, StarknetSessionSigner, StarknetWalletAccount)
-    config = SimpleNamespace(saved_rpc_url=lambda: None, rpc_url=lambda: "https://ethereum.example")
+    config = SimpleNamespace(saved_rpc_url=lambda: None)
     monkeypatch.delenv("POLICY_WALLET_RPC_URL", raising=False)
-    assert payments._rpc_url(config) == ""                       # no Ethereum default provider on Starknet
+    assert payments._rpc_url(config) == ""                       # no default public provider: the admin chooses one
     monkeypatch.setenv("POLICY_WALLET_RPC_URL", "http://127.0.0.1:5050/rpc")
     assert payments._rpc_url(config) == "http://127.0.0.1:5050/rpc"
-    chain.set_active("ethereum-sepolia")
-    assert payments._rpc_url(config) == "https://ethereum.example"
+    config.saved_rpc_url = lambda: "https://saved.example/rpc"
+    assert payments._rpc_url(config) == "https://saved.example/rpc"
 
 
 def test_the_wallet_comes_back_as_its_own_class_after_the_approval_pause(starknet):
     """The run's wallet is checkpointed at `approve`; the Starknet wallet class must be restored as itself (it came
-    back as a plain dict, so the run record built after the approval could not read it), and Ethereum's as before."""
+    back as a plain dict, so the run record built after the approval could not read it)."""
     from agent.graph import _STATE_MODULES
-    from policy_wallet.agent import PolicyWalletAccount
     from policy_wallet.flow import attach_policy_wallet
     from starknet_wallet.agent import StarknetWalletAccount
 
@@ -278,7 +266,7 @@ def test_the_wallet_comes_back_as_its_own_class_after_the_approval_pause(starkne
             return lambda *a, **k: None
 
     saver = attach_policy_wallet(Graph(), None, SimpleNamespace(), _STATE_MODULES)
-    for cls, address in ((StarknetWalletAccount, BOB), (PolicyWalletAccount, "0x" + "1" * 40)):
+    for cls, address in ((StarknetWalletAccount, BOB),):
         wallet = cls(own_address=parse_address(address), chain_id=7, status={"daily_eth": "2"})
         back = saver.serde.loads_typed(saver.serde.dumps_typed({"wallet": wallet}))["wallet"]
         assert type(back) is cls and back.chain_id == 7 and back.status == {"daily_eth": "2"}

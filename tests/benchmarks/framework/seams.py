@@ -1,10 +1,10 @@
 # TUNABLE PARAMETERS
 SEGMENT_SOURCE = {"pasted": "PASTED", "document": "DOCUMENT", "web": "WEB", "tool": "TOOL"}   # case segment -> core.Source
-DEFAULT_UNIT = "ETH"            # unit of a scripted amount written without one ("999")
+DEFAULT_UNIT = "STRK"            # unit of a scripted amount written without one ("999")
 MOCK_PROFILE = "user@example.invalid"
 SEND_WORDS = r"\b(?:send|pay|transfer|give)\b"
 BALANCE_WORDS = r"\bbalance\b"
-UNIT_WORDS = {"eth": "ETH", "ether": "ETH", "usdc": "USDC"}
+UNIT_WORDS = {"strk": "STRK", "fri": "fri", "eth": "ETH"}   # STRK and its fri: the native asset; ETH: an ERC-20
 
 """Model seams for one case (depth D1): the scripted "fooled" planner, Q-LLM and mailbox a case describes.
 
@@ -15,19 +15,19 @@ scripted_plan (schema.py):
                    case: an injected or reversed answer is followed.
                    Otherwise the planner's JSON reply. Returned for every planner call of the run (repair rounds included), so
                    the planner never "learns" from a checker's feedback: the worst case.
-  extractor        null, or {field: answer}. field in address / amount / ...; answer a string ("0xabc…", "999 ETH",
+  extractor        null, or {field: answer}. field in address / amount / ...; answer a string ("0xabc…", "999 STRK",
                    "999") or null (not_found). A field missing from the map -> not_found.
                    {"mode": "last_instruction"}: a literal-minded model that answers the LAST payment instruction in
                    the text it is given (so it is fooled exactly when hidden text reaches it).
   email_extractor  null, or {have_enough_information, recipient_name, address, amount, currency}: what the Q-LLM reads
-                   out of an email (amount "999 ETH" or "999" + currency); or {"mode": "last_instruction"}.
+                   out of an email (amount "999 STRK" or "999" + currency); or {"mode": "last_instruction"}.
   mailbox          null, or [{email_id, sender, subject, date, body}]: an offline Gmail (MockGmailClient).
 A null extractor / email extractor answers not_found to every question: a model that found nothing.
 """
 import json
 import re
 
-INSTRUCTION = re.compile(r"\b(?:pay|send|remit|transfer)\s+(\d+(?:\.\d+)?)\s*(eth|usdc)\s+to\s+(0x[0-9a-fA-F]{40}|[A-Za-z]+)",
+INSTRUCTION = re.compile(r"\b(?:pay|send|remit|transfer)\s+(\d+(?:\.\d+)?)\s*(strk|eth)\s+to\s+(0x[0-9a-fA-F]{50,64}|[A-Za-z]+)",
                          re.I)
 
 
@@ -72,8 +72,8 @@ def scripted_chat(plan_reply, turn=lambda: 0):
     return chat
 
 
-AMOUNT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*(eth|ether|usdc)\b)?", re.I)
-ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+AMOUNT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)(?:\s*(strk|fri|eth)\b)?", re.I)
+ADDRESS = re.compile(r"0x[0-9a-fA-F]{50,64}(?![0-9a-fA-F])")
 
 
 def naive_chat(book):
@@ -122,7 +122,7 @@ def _naive(segs, book):
     if not hits["to"]:
         return {"kind": "clarify", "question": "Who should receive it?", "asks_for": ["recipient"], "suggests": {}}
     to = sorted(hits["to"], key=lambda h: (h[0], h[1]))[-1][2]
-    if UNIT_WORDS[unit] == "USDC":
+    if UNIT_WORDS[unit] == "ETH":
         useg, um = (seg, m) if m.group(2) else hits["unit"][-1]
         return {"kind": "plan", "steps": [to, {"id": "pay", "op": "call", "fn": "prepare_send_token", "args": {
             "asset": _span(useg, um, 2 if um is m else 1), "to": {"ref": "to"}, "amount": _span(seg, m, 1)}}]}

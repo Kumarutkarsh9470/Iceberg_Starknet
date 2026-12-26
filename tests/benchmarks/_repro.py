@@ -6,7 +6,7 @@ TEMP_PLACEHOLDER = "%TEMP%"                    # replaces the machine's temp dir
 HOME_PLACEHOLDER = "%USERPROFILE%"             # replaces a user profile directory
 REPO_PLACEHOLDER = "<repo>"                    # replaces the absolute path of the checkout
 
-"""Shared reproducibility helpers for the benchmark runners (benchmarks/*/run_*.py, benchmarks/traces/*.py).
+"""Shared reproducibility helpers for the benchmark runners (benchmarks/*/run_*.py, benchmarks/run.py).
 
 What each one is for:
 

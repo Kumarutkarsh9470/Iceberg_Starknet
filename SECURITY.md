@@ -4,8 +4,8 @@ Iceberg holds keys and moves money, so we treat security reports as our top prio
 
 ## Supported versions
 
-There is no release yet: fixes go to the default branch. The software runs on testnets only (Ethereum Sepolia,
-Starknet Sepolia) and is not audited. Reports against testnet builds are welcome: the same code would move real funds
+There is no release yet: fixes go to the default branch. The software runs on Starknet testnets only (Starknet Sepolia,
+starknet-devnet) and is not audited. Reports against testnet builds are welcome: the same code would move real funds
 on a mainnet.
 
 ## Reporting a vulnerability
@@ -16,9 +16,8 @@ vulnerability"). If that form is not available, contact the maintainers privatel
 Please include:
 - the version, or the commit (`git rev-parse HEAD`), and your platform;
 - what an attacker can do and what they need (for example: a crafted email, a document, a pasted address, a
-  malicious RPC peer, local access);
-- steps or a proof of concept. Use a testnet (Sepolia, Starknet Sepolia) or a local chain (anvil, starknet-devnet),
-  never someone else's funds.
+  malicious RPC provider, local access);
+- steps or a proof of concept. Use Starknet Sepolia or a local starknet-devnet, never someone else's funds.
 
 What happens next:
 
@@ -35,8 +34,6 @@ We credit reporters unless they ask us not to.
 - Anything that makes the wallet sign or send what the person did not ask for. Examples: prompt injection through
   email, documents or web text that gets past the access layer (Stages 1 to 7), capability or label bypasses, and
   Stage 6 rule bypasses.
-- PolicyWallet contract issues: spending limits, scoped session keys, the rolling and aggregate ceilings, the
-  timelock, the guardian, the vault.
 - IcebergAccount (Cairo) issues: a session-key transaction that pays a recipient off the allowlist, exceeds a
   token limit or the fee caps, makes a call other than an allowed transfer or one of the four power-removing
   calls, or runs while paused or expired; a way around the delay on power-adding changes; a guardian that can add power.

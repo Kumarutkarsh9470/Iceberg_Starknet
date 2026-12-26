@@ -4,7 +4,7 @@ PREFIX_WINDOW_CHARS = 64      # how far before an amount the approximate / range
 
 """Grounding trace: for each field of what the plan will do, the exact words of the user's message it came from.
 
-    build(walk, sketch, view, user_text) -> tuple[Group, ...]     one Group per send / swap / aave in the plan
+    build(walk, sketch, view, user_text) -> tuple[Group, ...]     one Group per send in the plan
 
 A field is grounded when its value is a span the planner copied out of the user's text (the walker checked the
 offsets) or a cue word the user wrote ("half", "all", "twice"). It is flagged when no such words exist or when the
@@ -73,7 +73,7 @@ class Row:
 
 @dataclass(frozen=True)
 class Group:
-    kind: str                      # send | swap | aave | read_balance | message
+    kind: str                      # send | message
     step_id: str | None
     summary: str                   # "This sends 1 ETH to bob."
     rows: tuple[Row, ...] = ()
@@ -160,10 +160,6 @@ def this_sentence(e: Effect) -> str:
     cond = (" only if " + " and ".join(condition_words(c) for c in e.conditions)) if e.conditions else ""
     if e.kind == "send":
         return f"This sends {plain_amount(e.args.get('amount'))} to {plain_to(e.args.get('to'))}{cond}."
-    if e.kind == "swap":
-        return f"This swaps {e.args.get('amount', '?')} {e.args.get('sell', '?')} for {e.args.get('buy', '?')}{cond}."
-    if e.kind == "aave":
-        return f"This makes an Aave {e.args.get('action', '?')} of {e.args.get('amount', '?')} {e.args.get('asset', '?')}{cond}."
     return "This looks up a balance."
 
 
@@ -191,9 +187,6 @@ def build(w: Walk, sk: IntentSketch, view: Sequence[Segment], user_text: str = "
     for e in w.effects:
         if e.kind == "send":
             groups.append(_send_group(e, sk, view, user_text, last_chance))
-        elif e.kind in ("swap", "aave"):
-            rows = _condition_rows(e, sk, last_chance) if not sends else ()
-            groups.append(Group(e.kind, e.step_id, this_sentence(e), tuple(rows)))
     if sends and not any(i.blocking for i in issues_of(groups)):
         rows = _number_rows(w, sk, this_sentence_all(w)) + _hedge_rows(w, sk, view, this_sentence_all(w))
         if rows:
@@ -202,7 +195,7 @@ def build(w: Walk, sk: IntentSketch, view: Sequence[Segment], user_text: str = "
 
 
 def this_sentence_all(w: Walk) -> str:
-    return " ".join(this_sentence(e) for e in w.effects if e.kind in ("send", "swap", "aave"))
+    return " ".join(this_sentence(e) for e in w.effects if e.kind == "send")
 
 
 def _send_group(e: Effect, sk: IntentSketch, view: Sequence[Segment], user_text: str, last_chance: bool) -> Group:

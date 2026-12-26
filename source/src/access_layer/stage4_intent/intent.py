@@ -228,8 +228,9 @@ UNPLACED_SHOWN = 4             # words quoted in the I7 flag
 PCT = re.compile(r"(?a)\b\d+(?:\.\d+)?\s*(?:%|percent\b|bps\b|basis points\b)", re.I)
 UNIT_WORD = chain.spec_pattern(lambda s: r"(?<![\w.])(" + s.asset_alternation() + r")(?![\w.])", re.I)   # a unit standing on its own ("send some strk")
 # A figure and the unit written after it ("500000 fri"): that word is the amount's unit, never a day or a time, whatever
-# else it may mean in English (Starknet's "fri" is also short for Friday).
-AMOUNT_UNIT = chain.spec_pattern(lambda s: r"(?<![\w.])\d[\d,]*(?:\.\d+)?\s*(" + s.asset_alternation() + r")(?![\w.])", re.I)
+# else it may mean in English (Starknet's "fri" is also short for Friday). A match starts only where a number starts
+# and the figure is bounded (an amount has at most 30 whole digits), so "1,1,1,..." is read in linear time.
+AMOUNT_UNIT = chain.spec_pattern(lambda s: r"(?<![\w.,])\d[\d,]{0,48}(?:\.\d{1,40})?\s{0,8}(" + s.asset_alternation() + r")(?![\w.])", re.I)
 
 
 def _digits(t):

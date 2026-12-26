@@ -1,9 +1,9 @@
 # TUNABLE PARAMETERS
 MAX_EMAIL_BODY_CHARS = 4000
 # ADDRESS_PATTERN: the active chain's address form, after the imports (core.chain)
-ENS_PATTERN = r"\b[a-zA-Z0-9][-a-zA-Z0-9]{0,62}\.eth\b"
+NAME_PATTERN = r"\b[a-zA-Z0-9][-a-zA-Z0-9]{0,62}\.(?:stark|eth)\b"   # Starknet ID and ENS names: listed, never resolved
 
-"""Deterministic email parsing, HTML stripping, and candidate Ethereum address extraction."""
+"""Deterministic email parsing, HTML stripping, and candidate Starknet address extraction."""
 
 import base64
 import email
@@ -13,8 +13,6 @@ from html.parser import HTMLParser
 import re
 from dataclasses import dataclass
 from typing import Any
-
-from Crypto.Hash import keccak
 
 from core import Address, parse_address
 from security import views as _views
@@ -160,29 +158,19 @@ def strip_html(html_content: str) -> str:
     return html_to_text(html_content)[0]
 
 
-def to_checksum_address(hex_addr: str) -> str:
-    """Convert a 0x hex address into EIP-55 checksum format."""
-    clean = hex_addr.lower().replace("0x", "")
-    k = keccak.new(digest_bits=256)
-    k.update(clean.encode("ascii"))
-    h = k.hexdigest()
-    out = ["0x"]
-    for i, ch in enumerate(clean):
-        if ch in "0123456789":
-            out.append(ch)
-        else:
-            out.append(ch.upper() if int(h[i], 16) >= 8 else ch.lower())
-    return "".join(out)
+def checksum_address(hex_addr: str) -> str:
+    """The address in the active chain's checksum form (Starknet: mixed case, 0x + 64 digits)."""
+    return chain.starknet_checksum(hex_addr)
 
 
-def is_valid_eip55(addr_str: str) -> bool:
-    """Validate address format and EIP-55 checksum if mixed case."""
+def is_valid_address(addr_str: str) -> bool:
+    """The active chain's address form; mixed-case text must also match its checksum (single case carries none)."""
     if not ADDRESS_PATTERN.fullmatch(addr_str):
         return False
     hex_part = addr_str[2:]
     if hex_part.islower() or hex_part.isupper():
         return True
-    return addr_str == to_checksum_address(addr_str)
+    return chain.active().checksum_ok(addr_str)
 
 
 _HEADER_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]")
@@ -206,7 +194,7 @@ def _raw_mime_body(text: str) -> str | None:
 
 
 def extract_candidate_addresses(text: str, *, decode_mime: bool = True) -> list[str]:
-    """Deterministically extracts candidate Ethereum addresses and .eth names via regex.
+    """Deterministically extracts candidate Starknet addresses and .stark / .eth names via regex.
 
     Candidate addresses are returned in order of appearance, de-duplicated and validated. A raw email (an attached
     .eml) is decoded first, so candidates come from the body a reader sees, not from headers or hidden markup.
@@ -219,17 +207,17 @@ def extract_candidate_addresses(text: str, *, decode_mime: bool = True) -> list[
 
     for match in ADDRESS_PATTERN.finditer(text):
         raw = match.group(0)
-        if is_valid_eip55(raw):
+        if is_valid_address(raw):
             try:
                 parsed = str(parse_address(raw))
-                checksummed = to_checksum_address(parsed)
+                checksummed = checksum_address(parsed)
                 if parsed not in seen:
                     seen.add(parsed)
                     candidates.append(checksummed)
             except Exception:
                 continue
 
-    for match in re.finditer(ENS_PATTERN, text, re.IGNORECASE):
+    for match in re.finditer(NAME_PATTERN, text, re.IGNORECASE):
         ens = match.group(0).lower()
         if ens not in seen:
             seen.add(ens)

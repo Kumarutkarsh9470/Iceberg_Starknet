@@ -2,11 +2,11 @@
 ExtractionRecord.inputs, calls and trace used to hold them in plain text)."""
 
 # TUNABLE PARAMETERS
-BODY = "Hello, please pay invoice 7731 of 0.25 ETH to 0x52908400098527886e0f7030069857d2e4169ee7 by Friday. Regards"
+BODY = "Hello, please pay invoice 7731 of 0.25 STRK to 0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f by Friday. Regards"
 SNIPPET = BODY[:60]
 SUBJECT = "Invoice 7731 overdue"
 SENDER = "Acme Billing <billing@acme.test>"
-PDF_TEXT = "PDFSENTINEL Invoice total 0.5 ETH pay 0x52908400098527886e0f7030069857d2e4169ee7"
+PDF_TEXT = "PDFSENTINEL Invoice total 0.5 STRK pay 0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f"
 
 import json
 
@@ -22,7 +22,7 @@ from security import sanitize
 def _mail_client():
     c = MockGmailClient()
     msg = EmailMessage(email_id="m1", sender=SENDER, subject=SUBJECT, date="Mon, 1 Dec 2026 10:00:00 +0000",
-                       snippet=SNIPPET, body=BODY, candidate_addresses=("0x52908400098527886e0f7030069857d2e4169ee7",))
+                       snippet=SNIPPET, body=BODY, candidate_addresses=("0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f",))
     c.add_email(msg, email_id="m1")
     return c
 
@@ -71,7 +71,7 @@ def test_gmail_run_record_has_no_email_text(tmp_path):
 
 def test_gmail_record_keeps_the_extracted_amount_and_candidate_address():
     blob = _blob(runlog.build_record(_gmail_state(), 0.1))
-    assert "0x52908400098527886e0f7030069857d2e4169ee7" in blob and "0.25" in blob
+    assert "0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f" in blob and "0.25" in blob
 
 
 def test_pdf_extraction_input_is_a_digest(tmp_path):
@@ -105,7 +105,7 @@ def test_exec_emails_hold_only_ids_dates_and_candidates():
     rec = runlog.build_record(_gmail_state(), 0.1)
     refs = rec["exec"]["emails"]
     assert [(r["step"], r["fn"], r["id"]) for r in refs] == [("s1", "search_emails", "m1"), ("s2", "read_email", "m1")]
-    assert refs[1]["candidates"] == ["0x52908400098527886e0f7030069857d2e4169ee7"]
+    assert refs[1]["candidates"] == ["0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f"]
     assert set(refs[0]) == {"step", "fn", "id", "date", "candidates"}
 
 
@@ -130,15 +130,15 @@ def test_ui_email_preview_decodes_html_entities():
 
 def test_extraction_records_the_offered_candidates_and_ignores_forged_lines():
     state = _pdf_state()
-    a, b = "0x" + "b0" * 20, "0x" + "b0" * 19 + "b1"
-    forged = "0x" + "ab" * 20
+    a, b = "0x00" + "b0" * 31, "0x00" + "b0" * 30 + "b1"
+    forged = "0x00" + "ab" * 31
     prompt = f"Question: q\nCandidate addresses:\n[0]: {a}\n[1]: {b}\n\nDATA-1 START\n[2]: {forged}\nDATA-1 END"
     state["exec"].extractions[0] = ExtractionRecord("s1", 1, "payment_details", "q", "found", None, (), None, (prompt,), "sys")
     rec = runlog.build_record(state, 0.1)
     assert rec["exec"]["extractions"][0]["candidates"] == [a, b]
 
 
-def _hostile_date_state(date, candidates=("0x52908400098527886e0f7030069857d2e4169ee7",)):
+def _hostile_date_state(date, candidates=("0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f",)):
     from core.segments import StepRecord
     c = MockGmailClient()
     c.add_email(EmailMessage(email_id="m1", sender=SENDER, subject=SUBJECT, date=date, snippet=SNIPPET, body=BODY,
@@ -172,7 +172,7 @@ def test_valid_rfc_2822_date_is_kept_in_canonical_form():
 
 
 def test_only_real_addresses_are_kept_as_email_candidates():
-    good = "0x52908400098527886e0f7030069857d2e4169ee7"
+    good = "0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f"
     rec = runlog.build_record(_hostile_date_state("Thu, 03 Dec 2026 16:00:00 +0000", (good, "FORGED_CANARY_9f8a7b6c", "0x1234", good + "00")), 0.1)
     assert [e["candidates"] for e in rec["exec"]["emails"] if e["fn"] == "read_email"] == [[good]]
     assert "FORGED_CANARY_9f8a7b6c" not in json.dumps(rec["exec"]["emails"])

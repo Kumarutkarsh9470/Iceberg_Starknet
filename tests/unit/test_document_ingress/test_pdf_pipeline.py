@@ -1,6 +1,6 @@
 # TUNABLE PARAMETERS
-ADDRESS = "0x" + "1" * 40
-OTHER_ADDRESS = "0x" + "2" * 40
+ADDRESS = "0x00" + "1" * 62
+OTHER_ADDRESS = "0x00" + "2" * 62
 PDF_LABELS = frozenset({"document", "qllm"})
 
 import base64
@@ -177,7 +177,7 @@ def test_native_conversation_passes_extracted_text_without_relabeling(monkeypatc
 
 def test_amount_from_pdf_is_a_typed_value_with_document_provenance():
     admitted = sanitize(_segments({"segments": [*PREFIX, attachment("ordinary_ascii")]}))
-    chat = Mock(return_value='{"found": true, "value": "0.5", "unit": "ETH"}')
+    chat = Mock(return_value='{"found": true, "value": "0.5", "unit": "STRK"}')
     ctx = ExecContext(admitted.segments, parse_address(OTHER_ADDRESS), {}, Mock(), Mock(), extract=QLLM(chat).extract)
     executor = Executor(ctx)
     amount_step = {"id": "total", "op": "extract", "segment": 2, "field": "amount",
@@ -190,10 +190,10 @@ def test_amount_from_pdf_is_a_typed_value_with_document_provenance():
 
 
 def test_read_only_invoice_shortcut_preserves_pdf_identity():
-    params = {"segments": [{"source": "user", "content": "Read the ETH amount on this invoice."},
+    params = {"segments": [{"source": "user", "content": "Read the STRK amount on this invoice."},
                            attachment("ordinary_accents")]}
     chat = Mock(return_value=json.dumps({
-        "recipient_name": "Café José", "address_index": 0, "amount": "0.5", "currency": "ETH",
+        "recipient_name": "Café José", "address_index": 0, "amount": "0.5", "currency": "STRK",
     }))
     qllm = QLLM(chat)
     planner_chat = Mock(side_effect=AssertionError("invoice shortcut should handle the request"))
@@ -248,5 +248,5 @@ def test_pdf_failure_releases_run_for_corrected_attachment(monkeypatch):
     execute.assert_not_called()
     assert op_run({"segments": [*PREFIX, attachment("multipage")]}, Mock()) == {"ok": True}
     extracted = execute.call_args.args[0][-1]
-    assert "Synthetic cover" in extracted.content and "0.5 ETH" in extracted.content
+    assert "Synthetic cover" in extracted.content and "0.5 STRK" in extracted.content
     assert extracted.source is Source.DOCUMENT and extracted.format == "pdf"

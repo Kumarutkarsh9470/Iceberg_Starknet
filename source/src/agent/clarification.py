@@ -218,9 +218,10 @@ def evaluate_fields(conversation, action_id, changes, book, *, fresh=False):
                 unresolved[name] = value
                 continue
             value = contact or value
-            address = str(parse_address(book.get(value, value)))
-            if int(address, 16) == 0:
+            typed = book.get(value, value)
+            if ADDRESS_EXACT.fullmatch(typed) and int(typed, 16) == 0:   # the zero address is no address to parse_address
                 raise ValueError("Choose a nonzero recipient.")
+            address = str(parse_address(typed))
             evidence = {**evidence, "address": address}
         elif not re.fullmatch(NUMBER, value):
             fields.pop(name, None)

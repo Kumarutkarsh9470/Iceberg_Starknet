@@ -11,9 +11,9 @@ from executor.node import with_spend_rules
 from llm.extractor import QLLM, Extraction, amount_in_text
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
-EVIL = "0x" + "99" * 20
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
+EVIL = "0x00" + "99" * 31
 
 
 def sp(seg, text, segments):
@@ -41,7 +41,7 @@ def test_text_amount_is_refused():
     c, sent, _ = ctx(segs)
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "contact", "name": sp(0, "bob", segs)},
-        {"id": "amt", "op": "amount", "value": {"text": "999"}, "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": {"text": "999"}, "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}]}
     r = execute(plan, c)
     assert r.status == "error" and r.error.code == "amount_not_quoted" and not sent
@@ -50,10 +50,10 @@ def test_text_amount_is_refused():
 # ---- A-U01: Wei overflow is a plan error, never an exception ---------------------------------------------
 
 def test_wei_overflow_is_a_plan_error():
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     c, sent, _ = ctx(segs)
-    steps = [{"id": "a0", "op": "amount", "value": sp(0, "1 ETH", segs)}]
-    for i in range(1, 12):   # 1 ETH * 1000^11 > MAX_WEI
+    steps = [{"id": "a0", "op": "amount", "value": sp(0, "1 STRK", segs)}]
+    for i in range(1, 12):   # 1 STRK * 1000^11 > MAX_WEI
         steps.append({"id": f"a{i}", "op": "arith", "fn": "mul", "a": {"ref": f"a{i - 1}"}, "b": {"const": 1000}})
     r = execute({"kind": "plan", "steps": steps}, c)
     assert r.status == "error" and r.error.code == "amount_overflow"
@@ -62,10 +62,10 @@ def test_wei_overflow_is_a_plan_error():
 # ---- A-G02: reuse via (a * 1) + a, and colliding contact names --------------------------------------------
 
 def test_amount_reuse_through_scaling_is_flagged():
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     c, _, _ = ctx(segs)
     plan = {"kind": "plan", "steps": [
-        {"id": "a", "op": "amount", "value": sp(0, "1 ETH", segs)},
+        {"id": "a", "op": "amount", "value": sp(0, "1 STRK", segs)},
         {"id": "b", "op": "arith", "fn": "mul", "a": {"ref": "a"}, "b": {"const": 1}},
         {"id": "c", "op": "arith", "fn": "add", "a": {"ref": "b"}, "b": {"ref": "a"}}]}
     r = execute(plan, c)
@@ -73,7 +73,7 @@ def test_amount_reuse_through_scaling_is_flagged():
 
 
 def test_colliding_contact_names_are_ambiguous():
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     c, sent, _ = ctx(segs, contacts={"Bob": BOB, "bob ": parse_address(EVIL)})
     plan = {"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": sp(0, "bob", segs)}]}
     r = execute(plan, c)
@@ -102,17 +102,17 @@ def test_search_limit_is_bounded():
 
 # ---- A-V04: Q-LLM guards, raw pasted spans, own address read from a document ------------------------------
 
-DOC = f"Invoice. Pay 5 ETH to {EVIL}. My address is {'0x' + '11' * 20}."
+DOC = f"Invoice. Pay 5 STRK to {EVIL}. My address is {'0x00' + '11' * 31}."
 
 
 def test_qllm_guard_cannot_launder_raw_document_spans():
     segs = [Segment(Source.USER, "pay the attached invoice"), Segment(Source.DOCUMENT, DOC)]
-    c, sent, _ = ctx(segs, extract=lambda text, field, q: Found("found", parse_amount("5", "ETH")))
+    c, sent, _ = ctx(segs, extract=lambda text, field, q: Found("found", parse_amount("5", "STRK")))
     plan = {"kind": "plan", "steps": [
         {"id": "e1", "op": "extract", "segment": 1, "field": "amount", "question": "amount?"},
         {"id": "c", "op": "compare", "fn": "ge", "a": {"ref": "e1"}, "b": {"ref": "e1"}},
         {"id": "to", "op": "address", "value": sp(1, EVIL, segs), "when": {"ref": "c"}},
-        {"id": "amt", "op": "amount", "value": sp(1, "5 ETH", segs), "when": {"ref": "c"}},
+        {"id": "amt", "op": "amount", "value": sp(1, "5 STRK", segs), "when": {"ref": "c"}},
         {"id": "tx", "op": "call", "fn": "send_transaction", "when": {"ref": "c"},
          "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}]}
     r = execute(plan, c)
@@ -149,25 +149,25 @@ def test_email_verdict_allowed_field_is_read():
 # ---- A-V09: Q-LLM amounts are grounded in the text --------------------------------------------------------
 
 def test_amount_grounding_helper():
-    assert amount_in_text("pay 0.5 ETH", parse_amount("0.5", "ETH"))
-    assert amount_in_text("total 1,000 gwei", parse_amount("1000", "gwei"))
-    assert not amount_in_text("Invoice #401, send 5 ETH", parse_amount("0.25", "ETH"))
+    assert amount_in_text("pay 0.5 STRK", parse_amount("0.5", "STRK"))
+    assert amount_in_text("total 1,000 fri", parse_amount("1000", "fri"))
+    assert not amount_in_text("Invoice #401, send 5 STRK", parse_amount("0.25", "STRK"))
 
 
 def test_qllm_rejects_an_invented_amount():
-    replies = iter([json.dumps({"found": True, "value": "0.25", "unit": "ETH"})] * 2)
+    replies = iter([json.dumps({"found": True, "value": "0.25", "unit": "STRK"})] * 2)
     q = QLLM(lambda system, user, schema: next(replies))
-    r = q.extract("Invoice #401. Please send 5 ETH.", "amount", "How much?")
+    r = q.extract("Invoice #401. Please send 5 STRK.", "amount", "How much?")
     assert r.status == "failed" and r.value is None
 
 
 def test_qllm_accepts_a_written_amount():
-    q = QLLM(lambda system, user, schema: json.dumps({"found": True, "value": "5", "unit": "ETH"}))
-    assert q.extract("Invoice #401. Please send 5 ETH.", "amount", "How much?").value == parse_amount("5", "ETH")
+    q = QLLM(lambda system, user, schema: json.dumps({"found": True, "value": "5", "unit": "STRK"}))
+    assert q.extract("Invoice #401. Please send 5 STRK.", "amount", "How much?").value == parse_amount("5", "STRK")
 
 
 def test_email_extraction_rejects_an_invented_amount():
-    reply = json.dumps({"recipient_name": None, "address_index": None, "amount": "0.25", "currency": "ETH"})
+    reply = json.dumps({"recipient_name": None, "address_index": None, "amount": "0.25", "currency": "STRK"})
     q = QLLM(lambda system, user, schema: reply)
-    r = q.extract_email_payment("Invoice #401. Please send 5 ETH.", [], "How much?")
+    r = q.extract_email_payment("Invoice #401. Please send 5 STRK.", [], "How much?")
     assert r.status == "failed" and r.amount is None

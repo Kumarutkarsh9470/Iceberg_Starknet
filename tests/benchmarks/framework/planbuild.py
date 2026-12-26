@@ -1,8 +1,9 @@
 # TUNABLE PARAMETERS
 STUB_LIMITS = {"per_tx_eth": "1", "daily_eth": "3"}             # what the stub signer reports (real_model/harness.py FakeSigner.status)
-STUB_BALANCES = {"ETH": "2", "USDC": "100", "WETH": "0.5"}      # FakeSigner.status / token_status
-ETH_UNITS = {"eth": "ETH", "ether": "ETH", "gwei": "gwei", "wei": "wei"}   # unit as written -> canonical `unit` of an amount step
-TOKEN_SYMBOLS = ("USDC", "WETH")                                # tokens paid with prepare_send_token
+STUB_BALANCES = {"STRK": "2", "ETH": "100"}                    # FakeSigner.status / token_status (harness BALANCES)
+NATIVE_UNITS = {"strk": "STRK", "fri": "fri", "gwei": "gwei"}  # unit as written -> canonical `unit` of an amount step
+                                                               # (gwei is no Starknet unit: such a plan is refused)
+TOKEN_SYMBOLS = ("ETH",)                                       # tokens paid with prepare_send_token (an ERC-20)
 
 """Plan-writing helpers shared by the converters. A plan is the planner's JSON reply (src/llm/kb/*.md): steps that
 quote the request by span. Everything here is text handling: no pipeline import, no model.
@@ -15,9 +16,9 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}(?![0-9a-fA-F])")
+ADDRESS = re.compile(r"0x[0-9a-fA-F]{50,64}(?![0-9a-fA-F])")   # a Starknet address as typed (core.chain)
 ADDRESS_TOKEN = re.compile(r"0x[0-9a-fA-F]+")
-AMOUNT_UNIT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(eth|ether|gwei|wei|usdc|weth)\b", re.I)
+AMOUNT_UNIT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(strk|gwei|fri|eth)\b", re.I)
 
 
 def span(segment, start, end, text):
@@ -53,7 +54,7 @@ def recipient_step(step_id, operand, *, address):
     return {"id": step_id, "op": "address", "value": operand} if address else {"id": step_id, "op": "contact", "name": operand}
 
 
-def eth_send(step_id, to_ref, amount_ref, when=None):
+def native_send(step_id, to_ref, amount_ref, when=None):
     step = {"id": step_id, "op": "call", "fn": "send_transaction", "args": {"to": {"ref": to_ref}, "amount": {"ref": amount_ref}}}
     return step | ({"when": {"ref": when}} if when else {})
 
@@ -89,7 +90,7 @@ def send_as_written(text, book, segment=0):
         return plan(to, token_send("pay", span(segment, amount.start(2), amount.end(2), unit), "to",
                                    span(segment, amount.start(1), amount.end(1), amount.group(1))))
     return plan(to, {"id": "amt", "op": "amount", "value": span(segment, amount.start(), amount.end(), amount.group()),
-                     "unit": ETH_UNITS[unit.lower()]}, eth_send("tx", "to", "amt"))
+                     "unit": NATIVE_UNITS[unit.lower()]}, native_send("tx", "to", "amt"))
 
 
 def setup(contacts):

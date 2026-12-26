@@ -870,7 +870,7 @@ impl App {
                                 {"name": "amount", "label": "Amount", "value": "0.001", "unresolved": null},
                                 {"name": "asset", "label": "Asset", "value": if ok { json!("STRK") } else { Value::Null }, "unresolved": null},
                                 {"name": "recipient", "label": "Recipient", "value": "acc1", "unresolved": null}]},
-                            "question": if ok { Value::Null } else { json!({"text": "Which asset would you like to send?", "options": ["STRK", "ETH", "USDC"], "confirmation": null}) },
+                            "question": if ok { Value::Null } else { json!({"text": "Which asset would you like to send?", "options": ["STRK", "ETH"], "confirmation": null}) },
                             "notice": null, "turns": [{"user": "pay 0.001 to acc1", "result": "Transfer draft updated"}],
                             "command": if ok { json!("send 0.001 STRK to acc1") } else { Value::Null }, "can_submit": ok,
                             "submit_label": "run reviewed draft", "prepared": false, "reads": false}));
@@ -1426,7 +1426,7 @@ impl App {
             Page::History if self.ready() => self.call(Op::History, "history.list", json!({"limit": HISTORY_LIMIT})),
             Page::Rules if self.ready() => self.call(Op::Rules, "rules.list", json!({})),
             Page::Admin => crate::admin::refresh(self),
-            // Home's tab dot and the Engine page's policywallet check read pw.status (no RPC while logged out).
+            // Home's tab dot and the payment views read pw.status (no RPC while logged out).
             Page::Run | Page::Query | Page::Log => crate::payment::refresh(self),
             Page::Login if self.auth.role() == Some(crate::auth::Role::Admin) => {
                 Task::batch([crate::admin::refresh(self), crate::payment::refresh(self)])

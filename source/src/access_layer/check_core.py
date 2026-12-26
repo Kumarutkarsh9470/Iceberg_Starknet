@@ -99,7 +99,7 @@ RULES = [
 RULE_INFO = {r[0]: r for r in RULES}
 HANDOFF_RULES = [
     ("H1", "Handoff", "Approval: user confirmation bound to the digest, single use (atomic), within TTL", "ABORT", "S12", "8.5, 9.1, 9.2"),
-    ("H2", "Handoff", "Wallet context: chainChanged / accountsChanged invalidate; eth_chainId and eth_accounts at handoff", "ABORT", "S10, S11", "new"),
+    ("H2", "Handoff", "Wallet context: a network or account change invalidates; chain id and account checked at handoff", "ABORT", "S10, S11", "new"),
     ("H3", "Handoff", "Budget check-and-reserve in one atomic step", "ABORT", "S14", "4.A8"),
     ("H4", "Handoff", "Re-check before signing: book, contact, policy, digest unchanged", "ABORT", "S35", "9.3, 9.4"),
     ("H5", "Handoff", "One intent, one broadcast: a timeout is 'unknown', never a resend", "ABORT", "S13", "10.1"),

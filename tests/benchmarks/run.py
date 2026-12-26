@@ -1,8 +1,7 @@
 # TUNABLE PARAMETERS
 RESULTS_DIR = "results"               # benchmarks/results/<commit>[-dirty]/
 CODE_PATHS = ("source/src", "tests/benchmarks/framework", "tests/benchmarks/cases", "tests/benchmarks/run.py", "tests/benchmarks/real_model/harness.py",
-              "tests/benchmarks/onchain", "source/fixtures")   # a change here (tracked or not) makes the tree "dirty" for a result
-OLLAMA_HOSTS = (("planner", "127.0.0.1", 11434), ("extractor", "127.0.0.1", 11435))   # D2 needs both (localhost only)
+              "source/fixtures")   # a change here (tracked or not) makes the tree "dirty" for a result
 PROGRESS_EVERY = 50
 
 """One runner for every suite and depth (plan.md section 10).
@@ -15,8 +14,8 @@ Writes <out>/<suite>_<depth>_<config>.jsonl (one row per case: plan, card, flags
 run's metrics into <out>/summary.json. <out> defaults to benchmarks/results/<short commit>, or <short commit>-dirty
 when CODE_PATHS differ from HEAD (tracked or untracked): a dirty tree is never labelled as a commit. --limit and --ids
 need --out-dir (a partial run cannot become the committed result).
-D2 refuses to start unless both Ollama hosts answer on localhost. D3 needs anvil and forge artefacts
-(benchmarks/onchain/d3.py). Nothing here leaves the machine.
+D2 refuses to start unless both model servers answer: the local Ollama programs at llm.client.PLANNER_HOST and
+QLLM_HOST (ICEBERG_PLANNER_HOST / ICEBERG_QLLM_HOST override them). Nothing here leaves the machine.
 """
 import argparse
 import json
@@ -47,12 +46,16 @@ def git_label():
 
 
 def ollama_up():
+    """The model servers that do not answer (the planner's and the extractor's local Ollama, as llm.client reads them)."""
+    from urllib.parse import urlsplit
+    from llm import client
     down = []
-    for name, host, port in OLLAMA_HOSTS:
+    for name, url in (("planner", client.PLANNER_HOST), ("extractor", client.QLLM_HOST)):
+        parts = urlsplit(url)
         try:
-            socket.create_connection((host, port), timeout=2).close()
+            socket.create_connection((parts.hostname, parts.port), timeout=2).close()
         except OSError:
-            down.append(f"{name} {host}:{port}")
+            down.append(f"{name} {parts.hostname}:{parts.port}")
     return down
 
 
@@ -65,8 +68,6 @@ def run(suite, depth, config, cases, out, *, pg_mode, quiet=False, label=None):
             if suite == "S7":           # case = a seed; one row per seed with every attempt (framework/adaptive.py)
                 from framework import adaptive
                 row = adaptive.run_seed(case, runner.run_case, depth, config, pg_mode)
-            elif depth == "D3":           # D1 seams, real signer on anvil (runner._execute_d3)
-                row = runner.run_case(case, depth, config, "zero")
             else:
                 row = runner.run_case(case, depth, config, pg_mode)
             rows.append(row)
@@ -117,9 +118,6 @@ def main(argv=None):
     for suite in suites:
         if suite == "S7":
             from framework import adaptive
-            if a.depth == "D3":
-                print("S7: not run at D3 (the mutation loop is off-chain)")
-                continue
             cases = [c for c in adaptive.seeds(all_cases) if ids is None or c["id"] in ids]
         else:
             cases = [c for c in all_cases if c["_suite"] == suite and (ids is None or c["id"] in ids)]

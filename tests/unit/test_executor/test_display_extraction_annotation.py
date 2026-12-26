@@ -6,10 +6,10 @@ from core import Address, Label, Labeled, Wei, parse_address
 from executor import ExecContext
 from executor.tools import call
 
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x5290840009852788" + "6e0f7030069857d2e4169ee7")
-LOOKALIKE = str(BOB)[:10] + "ab" * 14 + str(BOB)[-4:]
-STRANGER = "0x9f2a4c41d7e8b3a5c6d1e0f9a8b7c6d5e4f30211"
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f")
+LOOKALIKE = str(BOB)[:10] + "ab" * 26 + str(BOB)[-4:]
+STRANGER = "0x041714109fe807eacf0fb6b3ac6bf6bd6c22327b9605a13b98513c5347f408f0"
 
 
 def run(data, contacts=None):
@@ -20,12 +20,13 @@ def run(data, contacts=None):
 
 
 def payload(address):
-    return {"recipient_name": "Acme", "address": address, "amount": "0.5", "currency": "ETH", "have_enough_information": True}
+    return {"recipient_name": "Acme", "address": address, "amount": "0.5", "currency": "STRK", "have_enough_information": True}
 
 
 @pytest.mark.parametrize("address, note", [
     (str(BOB), "[verified contact: bob]"),
-    (str(BOB).lower().replace("0x", "0x"), "[verified contact: bob]"),
+    (str(BOB).upper().replace("0X", "0x"), "[verified contact: bob]"),
+    ("0x" + str(BOB)[3:], "[verified contact: bob]"),          # the same address without its leading zero
     (LOOKALIKE, "[WARNING: lookalike of bob — do not copy blindly]"),
     (STRANGER, "[WARNING: not in your address book]"),
 ])

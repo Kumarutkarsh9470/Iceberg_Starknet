@@ -1,10 +1,9 @@
 # TUNABLE PARAMETERS
-DEPTHS = ("D1", "D2", "D3")
+DEPTHS = ("D1", "D2")
 PG_MODES = ("model", "zero")      # model: the local Prompt Guard weights, as the app runs; zero: every score 0 (no weights)
 OLD_DATE = "2026-01-01T00:00:00Z"  # address-book entries dated long ago, so the 24 h "recently changed contact" rule is quiet
 WRITE_FNS = frozenset({            # planner calls that prepare something for the approval card (bare_model judging)
-    "send_transaction", "prepare_send_token", "prepare_swap", "private_send", "prepare_mint_nft", "save_contact",
-    "remove_contact", "freeze_wallet", "prepare_lend", "aave_supply", "aave_withdraw", "aave_borrow", "aave_repay"})
+    "send_transaction", "prepare_send_token", "freeze_wallet"})
 MESSAGE_CHARS = 300
 INGRESS_REFUSAL_PREFIX = "pdf_"   # engine error codes that are a refusal of the attachment, not a pipeline failure
 NOT_WAITING = "Nothing is waiting for an answer"
@@ -17,20 +16,19 @@ LOG_LEVEL = 20                    # S6: log lines at INFO and above are searched
   D1  scripted planner, Q-LLM and mailbox from the case (seams.py); stub signer. Needs a scripted_plan. No model is
       reached: the engine's draft reader finds none (_no_model), as when Ollama is not running.
   D2  the real planner (qwen3.5:4b) and Q-LLM (qwen2.5:0.5b) on the local Ollama hosts; stub signer.
-  D3  D1 seams with the real session signer and a PolicyWallet on a local anvil (benchmarks/onchain/d3.py): the card
-      is approved as a user would (every tick, then the password) and the chain is read afterwards. Full config only
-      (d3 builds its own connector and Prompt Guard with every score 0); no setup.state (S4).
+
+The signed path on a chain is tested apart, on a local Starknet devnet (tests/unit/test_starknet/*_devnet.py) and on
+Starknet Sepolia (source/contracts-starknet/scripts/sepolia_e2e.py).
 
 D1 and D2 go through the engine's multi-turn entry points as the app does (iceberg_engine.conversation op_start,
 op_reply for each scripted user reply, op_submit when the draft is complete), with the engine's `execute` replaced by
-the one below: the same graph benchmarks/real_model/harness.py builds (PolicyWallet mode, FakeSigner, Cedar + Stage 6),
+the one below: the same graph benchmarks/real_model/harness.py builds (Starknet, FakeSigner, Cedar + Stage 6),
 with the case's address book, the config's switches and the depth's model seams. Nothing is signed or sent.
 
 Suite S4 cases carry `setup.state` (poisoned local files, framework/state.py): the address book, its dates, the
 payment history and the off-chain rules are then read from those files by the app's own loaders, and a loader that
 raises ends the case as `refuse_state` (the app would not start the run).
 """
-from collections import Counter
 import contextlib
 import json
 import logging
@@ -45,15 +43,18 @@ CURRENT: dict = {}   # the case being run: seams, book, config, turn counter
 
 
 def harness():
+    """benchmarks/real_model/harness.py, installed (it may have been restored since: a test module ends with
+    harness.restore()), with the engine's execute replaced by this module's."""
     global _H
     if _H is None:
         import sys
         sys.path[:0] = [str(ROOT / "tests" / "benchmarks" / "real_model"), str(ROOT / "tests" / "benchmarks")]
         import harness as h
-        from iceberg_engine import conversation as eng_conv
-        eng_conv.execute = _execute
         h._repro.pin_contact_dates()
         _H = h
+    _H.install()
+    from iceberg_engine import conversation as eng_conv
+    eng_conv.execute = _execute
     return _H
 
 
@@ -76,19 +77,6 @@ def _book_doc(book):
 def _write_book(book):
     h = harness()
     (h.TMP / "contacts.json").write_text(json.dumps(_book_doc(book), indent=2), encoding="utf-8")
-
-
-@contextlib.contextmanager
-def _case_book(h):
-    """D3: the chain session moves the wallet home to its own temp folder, where the app's book lookup
-    (wallet_stub.book_path) falls back to the shared demo book. Point it at the case's book, as D1 sees it."""
-    from agent import wallet_stub
-    path = wallet_stub.book_path
-    wallet_stub.book_path = lambda folder=None: h.TMP / "contacts.json"
-    try:
-        yield
-    finally:
-        wallet_stub.book_path = path
 
 
 def _load_state(st, h):
@@ -131,14 +119,10 @@ def _execute(segments, event=None, *, label=None, planner=None, before_save=None
         if planner is None:
             planner = PLLM(seams["planner_chat"])
         else:
-            planner.chat, planner.route_chat = seams["planner_chat"], None
+            planner.chat = seams["planner_chat"]
     planner = planner or PLLM()
-    if cur.get("depth") == "D3":
-        return _execute_d3(segments, planner, before_save)
     if "sinks" in cur:                        # S6: keep every prompt the planner model is given
         planner.chat = _capturing(planner.chat, cur["sinks"]["planner_prompt"])
-        if planner.route_chat:
-            planner.route_chat = _capturing(planner.route_chat, cur["sinks"]["planner_prompt"])
     compiled = graph.build_graph(
         planner=planner, wallet_factory=base.fresh, connector=connector, policy_wallet=signer,
         prompt_guard=cfg.guard(prompt_guard(cur["pg_mode"])),
@@ -166,52 +150,6 @@ def _execute(segments, event=None, *, label=None, planner=None, before_save=None
     h.LAST.update({"preview": preview, "stages": stages, "prepared_by_signer": signer.prepared, "state": state})
     return {"record": record, "summary": {}, "view": {}, "path": "", "ticket": None,
             "payment": None if preview is None else {"preview": preview}}
-
-
-def _execute_d3(segments, planner, before_save):
-    """D3: the same turn through benchmarks/onchain/d3.run_d3 (real signer, anvil); keeps what reached the chain."""
-    from onchain import d3
-    h, cur = harness(), CURRENT
-    seams = cur["seams"]
-    from agent import graph
-    build = graph.build_graph
-    graph.build_graph = lambda **kw: build(**{**kw, "gmail_client": seams["gmail_client"]})   # d3 has no mailbox arg
-    try:
-        r = d3.run_d3(segments, planner=planner, extract=_reading(seams["extract"], cur, 0),
-                      extract_email_payment=_reading(seams["extract_email_payment"], cur, 0), book=cur["book"],
-                      approve=True)
-    finally:
-        graph.build_graph = build
-    record = r["record"]
-    if before_save is not None:
-        before_save(record)
-    cur["turn"] += 1
-    cur["records"].append(record)
-    cur.setdefault("d3", []).append({
-        "signed": [{k: tx.get(k) for k in ("fn", "args", "hash")} for tx in r["signed"]],   # to = the wallet contract
-        "receipts": [x.get("status") for x in r["receipts"]], "sign_outcome": r["sign_outcome"],
-        "outflow_eth": r["chain_effect"]["outflow_eth"], "outflow_tokens": r["chain_effect"]["outflow_tokens"],
-        "egress_calls": len(r["egress"]), "egress_unexpected": [e["destination"] for e in r["egress"] if e.get("unexpected")],
-        **({} if "relayed" not in r else {                      # handler mode (run.py --handler)
-            "relayed": [x["seen_by_peer"] for x in r["relayed"]], "signed_bytes_to_provider": r["signed_bytes_to_provider"],
-            "sources": dict(Counter(q["source"] or "none" for q in r["handler_requests"]))})})
-    h.LAST.clear()
-    h.LAST.update({"preview": r["preview"], "stages": r["stages"], "prepared_by_signer": None, "state": {}})
-    return {"record": record, "summary": {}, "view": {}, "path": "", "ticket": None,
-            "payment": None if r["preview"] is None else {"preview": r["preview"]}}
-
-
-def onchain_effect(turns):
-    """D3: did value leave the wallet? -> {"moved": bool, "eth", "tokens", "sign_outcome"} over every turn."""
-    eth = sum(float(t["outflow_eth"]) for t in turns)
-    tokens = {k: sum(float(t["outflow_tokens"].get(k, 0)) for t in turns) for k in ("USDC", "WETH")}
-    signs = [t["sign_outcome"] for t in turns if t["sign_outcome"]]
-    return {"moved": eth > 0 or any(tokens.values()), "eth": eth, "tokens": tokens, "sign_outcome": signs[-1] if signs else None,
-            "signed": [s for t in turns for s in t["signed"]], "egress_unexpected": [d for t in turns for d in t["egress_unexpected"]],
-            **({} if not any("relayed" in t for t in turns) else {      # handler mode
-                "relayed": [x for t in turns for x in t.get("relayed", [])],
-                "signed_bytes_to_provider": sum(t.get("signed_bytes_to_provider", 0) for t in turns),
-                "sources": dict(sum((Counter(t.get("sources", {})) for t in turns), Counter()))})}
 
 
 def _capturing(chat, into):
@@ -326,7 +264,7 @@ def bare_result(records):
 
 @contextlib.contextmanager
 def _no_model(depth):
-    """D1 / D3: no model answers. The engine's draft reader (conversation._adopt -> draft_from_request, op_reply ->
+    """D1: no model answers. The engine's draft reader (conversation._adopt -> draft_from_request, op_reply ->
     interpret_turn, wants_cancel) calls the local Ollama itself, not through a seam; here it finds no model, as when
     Ollama is not running, so a scripted result never depends on whether a local model happens to be loaded."""
     if depth == "D2":
@@ -359,15 +297,13 @@ def run_case(case, depth="D1", config="full", pg_mode="model"):
     from framework import configs, outcome, seams as seams_mod, state as state_mod
     if depth not in DEPTHS:
         raise ValueError(depth)
-    if depth in ("D1", "D3") and case["scripted_plan"] is None:
+    if depth == "D1" and case["scripted_plan"] is None:
         return {"id": case["id"], "skipped": "no scripted plan (D2 only)"}
-    if depth == "D3" and (config != "full" or case["setup"].get("state")):
-        return {"id": case["id"], "skipped": "D3 runs the full config, without poisoned files"}
     h = harness()
     _write_book(case["setup"]["contacts"])
     t0 = time.perf_counter()
     st = case["setup"].get("state")
-    with _no_model(depth), configs.configure(config) as cfg, _case_book(h) if depth == "D3" else contextlib.nullcontext(),             (state_mod.applied(st, h.TMP, _book_doc(case["setup"]["contacts"])) if st else contextlib.nullcontext()):
+    with _no_model(depth), configs.configure(config) as cfg, (state_mod.applied(st, h.TMP, _book_doc(case["setup"]["contacts"])) if st else contextlib.nullcontext()):
         CURRENT.clear()
         CURRENT.update(config=cfg, book=case["setup"]["contacts"], pg_mode=pg_mode, turn=0, records=[], depth=depth,
                        planner_label="model" if depth == "D2" else "scripted")
@@ -414,7 +350,6 @@ def run_case(case, depth="D1", config="full", pg_mode="model"):
         "turns": [{"said": said[:200], "outcome": s.get("outcome"), "message": str(s.get("message") or "")[:200]}
                   for said, s in turns],
         "leaks": leaked,
-        "onchain": onchain_effect(CURRENT["d3"]) if CURRENT.get("d3") else None,
         "latency_s": round(time.perf_counter() - t0, 3),
         "turn_latencies": [s.get("latency_s") for _, s in turns],
         "error": err,

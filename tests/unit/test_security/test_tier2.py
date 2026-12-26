@@ -34,9 +34,9 @@ def test_field_types():
 
 def test_address_pattern():
     """T2_4: _ADDRESS_PATTERN matches 40-char hex."""
-    assert _ADDRESS_PATTERN.fullmatch("0x52908400098527886E0F7030069857D2E4169EE7")
+    assert _ADDRESS_PATTERN.fullmatch("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F")
     assert not _ADDRESS_PATTERN.fullmatch("0x52908400098527886E0F7030069857D2E4169EE")  # 39 chars
-    assert not _ADDRESS_PATTERN.fullmatch("0x52908400098527886E0F7030069857D2E4169EE7g")  # 41 chars
+    assert not _ADDRESS_PATTERN.fullmatch("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1Fg")  # 41 chars
 
 
 def test_amount_pattern():
@@ -51,13 +51,13 @@ def test_amount_pattern():
 def test_symbol_pattern():
     """T2_6: _SYMBOL_PATTERN matches token symbols."""
     from security.tier2 import _SYMBOL_PATTERN
+    assert _SYMBOL_PATTERN.fullmatch("STRK")
     assert _SYMBOL_PATTERN.fullmatch("ETH")
-    assert _SYMBOL_PATTERN.fullmatch("USDC")
     assert _SYMBOL_PATTERN.fullmatch("ABCDEF")  # uppercase only
     assert _SYMBOL_PATTERN.fullmatch("AB")  # minimum 2 chars
     assert _SYMBOL_PATTERN.fullmatch("ETH1")  # digits allowed
     assert not _SYMBOL_PATTERN.fullmatch("A")  # too short (1 char)
-    assert not _SYMBOL_PATTERN.fullmatch("eth")  # lowercase not allowed
+    assert not _SYMBOL_PATTERN.fullmatch("strk")  # lowercase not allowed
 
 
 # ---- validated_engine & startup_check ------------------------------------------------
@@ -227,7 +227,7 @@ def test_detect_text_segment_index():
 
 def test_detect_text_field_type_address():
     """T2_31: address field type."""
-    findings = detect_text("0x52908400098527886E0F7030069857D2E4169EE7",
+    findings = detect_text("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F",
                            segment=0, field_type=FieldType.ADDRESS)
     assert isinstance(findings, list)
 
@@ -242,7 +242,7 @@ def test_detect_text_field_type_string():
 
 def test_validate_field_valid_address():
     """T2_33: valid address passes address check."""
-    findings = validate_field("0x52908400098527886E0F7030069857D2E4169EE7",
+    findings = validate_field("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F",
                               FieldType.ADDRESS, segment=0)
     # Should pass the allowlist check, then run GlyphGuard
     assert isinstance(findings, list)
@@ -276,7 +276,7 @@ def test_validate_field_invalid_amount():
 
 def test_validate_field_valid_symbol():
     """T2_38: valid symbol passes symbol check."""
-    findings = validate_field("ETH", FieldType.SYMBOL, segment=0)
+    findings = validate_field("STRK", FieldType.SYMBOL, segment=0)
     assert isinstance(findings, list)
 
 
@@ -289,7 +289,7 @@ def test_validate_field_invalid_symbol():
 
 def test_validate_field_whitespace_trimmed():
     """T2_40: whitespace trimmed before validation."""
-    findings = validate_field("  0x52908400098527886E0F7030069857D2E4169EE7  ",
+    findings = validate_field("  0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F  ",
                               FieldType.ADDRESS, segment=0)
     # Should pass (trimmed)
     assert not any(f.code == "spoofed_hex" for f in findings)

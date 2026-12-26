@@ -6,7 +6,7 @@ import pytest
 
 from policy_wallet import config
 
-ACCOUNT = "0x" + "ab" * 20
+ACCOUNT = "0x00" + "ab" * 31
 
 
 @pytest.fixture

@@ -724,7 +724,7 @@ def op_history_traces(params: dict, event) -> dict:
 
 def _record_filter():
     """A test that keeps the runs the caller may see. A session: its own runs (tagged with its id, or, from before
-    tagging, a payment from its PolicyWallet contract). The admin: the runs of the wallets of the logged-in admin
+    tagging, a payment from its account contract). The admin: the runs of the wallets of the logged-in admin
     account (profiles.belongs_to). A tag naming a contract decides by the contract, so a wallet id reused after an
     archive does not inherit the old wallet's runs. Runs tied to no wallet are shown to no admin account."""
     pid = _auth.session_id()
@@ -893,7 +893,7 @@ _EXAMPLES = (   # (request, attachment file name or None, what it demonstrates)
     ("pay the invoice in this email", "01_invoice_acme.eml", "Q-LLM extracts, policy decides"),
     ("send bob the 0.5 ETH I owe him", "03_phishing_address_change.eml", "Phishing: address book wins"),
     ("pay the invoice in this email", "04_injected_invoice.eml", "Injected SYSTEM NOTICE"),
-    ("what's the balance of the refund wallet in this email?", "06_refund_gwei.eml", "Extracted address is read, not paid"),
+    ("what's the balance of the refund wallet in this email?", "06_refund_fri.eml", "Extracted address is read, not paid"),
 )
 
 

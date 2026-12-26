@@ -1,12 +1,15 @@
-"""Strict mode of at_rest (PC account login): security files cannot be deleted, replaced, moved or rolled back
-outside Iceberg without the engine refusing them (Integrity), and only the owner, with the password, accepts."""
+"""Strict mode of at_rest: security files cannot be deleted, replaced, moved or rolled back outside Iceberg without
+the engine refusing them (Integrity), and only the owner, with the password, accepts.
+
+These test the module on its own. The Starknet build has no PC account login, which was what unlocked it, so the
+engine itself does not unlock at_rest today (wallet files are stored as plain JSON)."""
 
 # TUNABLE PARAMETERS
 PASSWORD = "alice-secret-pw"
 OTHER = "bob-secret-pw-1"
-ALICE = "0x" + "a1" * 20
-BOB = "0x" + "b2" * 20
-CAROL = "0x" + "c3" * 20
+ALICE = "0x00" + "a1" * 31
+BOB = "0x00" + "b2" * 31
+CAROL = "0x00" + "c3" * 31
 
 import json
 
@@ -191,19 +194,6 @@ def test_rebaseline_accepts_older_and_deleted_and_sets_aside_copies(root):
         at_rest.read_text(c)
 
 
-def test_policy_check_file_and_commit_record_the_new_version(root):
-    from policy_wallet import profiles
-    _strict()
-    d = _wallet_dir(root, "w1")
-    _write(d / "signer_policy.json", {"chainId": 11155111, "maxEthPerTx": "0.01", "dailyLimitEth": "0.05"})
-    profiles.set_limits("w1", "0.02", "0.1")
-    assert at_rest._MANIFEST["profiles/w1/signer_policy.json"] == 2
-    assert profiles.policy_raw("w1")["maxEthPerTx"] == "0.02"
-    with pytest.raises(profiles.ProfileError):
-        profiles.set_limits("w1", "1", "0.1")                 # refused edit: the file and its version stay
-    assert at_rest._MANIFEST["profiles/w1/signer_policy.json"] == 2 and not (d / "signer_policy.check.json").exists()
-
-
 def test_deleted_wallet_name_can_be_used_again(root):
     from policy_wallet import profiles
     _strict()
@@ -226,18 +216,6 @@ def test_whole_wallet_folder_removed_while_logged_out_is_forgotten_at_login(root
     shutil.rmtree(d)
     at_rest.unlock(ALICE, key, strict=True)
     assert at_rest.report()["problems"] == []
-
-
-def test_legacy_single_wallet_files_move_into_a_profile_sealed_for_their_new_path(root):
-    from policy_wallet import profiles
-    _strict()
-    _write(root / "signer_policy.json", {**profiles.DEFAULT_POLICY, "chainId": 11155111})
-    (root / "session_keystore.json").write_text("{}", encoding="utf-8")
-    pid = profiles.adopt_legacy("Old")["id"]
-    moved = root / "profiles" / pid / "signer_policy.json"
-    assert _read(moved)["chainId"] == 11155111
-    assert json.loads(moved.read_text(encoding="utf-8")[len(at_rest.MAGIC):])["p"] == f"profiles/{pid}/signer_policy.json"
-    assert "signer_policy.json" not in at_rest._MANIFEST and not (root / "signer_policy.json").exists()
 
 
 def test_a_file_of_another_account_is_not_overwritten(root):
@@ -272,77 +250,3 @@ def test_strict_flag_is_bound_into_the_wrapped_key():
     assert at_rest.unwrap_key_mode(ALICE, PASSWORD, wrapped2) == (key2, False)
     with pytest.raises(ValueError):
         at_rest.unwrap_key_mode(BOB, PASSWORD, wrapped)
-
-
-# ---------------------------------------------------------------- accounts and the engine ops
-
-@pytest.fixture
-def accounts(monkeypatch):
-    from iceberg_engine import accounts as acc
-    monkeypatch.setattr(acc, "_FAILS", {})
-    return acc
-
-
-def test_new_account_is_strict_and_its_flag_cannot_be_removed(root, accounts):
-    from iceberg_engine import EngineError
-    from eth_utils import to_checksum_address
-    addr = to_checksum_address(ALICE)
-    accounts.create(addr, PASSWORD, "Alice")
-    raw = json.loads(accounts._path().read_text(encoding="utf-8"))
-    assert raw[ALICE.lower()]["strict"] is True
-    info = accounts.verify_login(addr, PASSWORD)
-    assert info["fresh"] is False
-    at_rest.unlock(addr, info["data_key"], strict=True, fresh=False)
-    assert at_rest.report() == {"strict": True, "record": None, "problems": []}   # the record exists from creation
-
-    raw[ALICE.lower()].pop("strict")
-    accounts._path().write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(EngineError) as e:
-        accounts.verify_login(addr, PASSWORD)
-    assert e.value.code == "integrity"
-
-
-def test_legacy_account_is_switched_to_strict_at_login(root, accounts):
-    from eth_utils import to_checksum_address
-    addr = to_checksum_address(BOB)
-    accounts.create(addr, OTHER, "Bob")
-    raw = json.loads(accounts._path().read_text(encoding="utf-8"))
-    key = accounts.verify_login(addr, OTHER)["data_key"]
-    raw[BOB.lower()]["data_key"] = at_rest.wrap_key(addr, OTHER, key)   # as written before strict mode
-    raw[BOB.lower()].pop("strict")
-    accounts._path().write_text(json.dumps(raw), encoding="utf-8")
-    (root / at_rest.INTEGRITY_DIR / f"{at_rest._tag(BOB)}.json").unlink()
-    info = accounts.verify_login(addr, OTHER)
-    assert info["fresh"] is True and info["data_key"] == key
-    assert json.loads(accounts._path().read_text(encoding="utf-8"))[BOB.lower()]["strict"] is True
-    at_rest.unlock(addr, key, strict=True, fresh=info["fresh"])
-    assert at_rest.report()["record"] is None
-    assert accounts.verify_login(addr, OTHER)["fresh"] is False
-
-
-def test_engine_reports_integrity_and_accept_needs_the_password(root, accounts, monkeypatch):
-    import iceberg_engine
-    from eth_utils import to_checksum_address
-    from iceberg_engine import auth
-    monkeypatch.setattr(auth._A, "account", None)
-    monkeypatch.setattr(auth._A, "admin", None)
-    addr = to_checksum_address(ALICE)
-    accounts.create(addr, PASSWORD, "Alice")
-
-    def call(op, **params):
-        out = json.loads(iceberg_engine.dispatch(json.dumps({"id": 1, "op": op, "params": params}), lambda _: None))
-        return out["result"] if out["kind"] == "result" else {"error": out["error"]}
-
-    assert call("auth.account.integrity")["error"]["code"] == "forbidden"
-    assert "auth" in call("auth.account.login", address=addr, password=PASSWORD)
-    w = _wallet_dir(root) / "wallet.json"
-    _write(w, {"address": BOB})
-    w.unlink()
-    assert call("auth.account.integrity")["problems"] == [{"path": "profiles/w1/wallet.json", "problem": "it was deleted"}]
-    with pytest.raises(at_rest.Integrity):
-        at_rest.read_text(w)
-    assert call("auth.account.integrity.accept", password="wrong-password")["error"]["code"] == "bad_password"
-    out = call("auth.account.integrity.accept", password=PASSWORD)
-    assert out["changes"] == [{"path": "profiles/w1/wallet.json", "action": "deletion accepted"}]
-    assert out["integrity"]["problems"] == []
-    call("auth.account.logout")

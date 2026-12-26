@@ -17,8 +17,8 @@ from signing.rules import PolicyError
 
 # ---- Helpers -----------------------------------------------------------------------
 
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
 
 
 def make_sm():
@@ -212,9 +212,9 @@ def test_connector_requires_sm():
 def test_connector_propose_valid():
     """G2: CedarConnector.propose with valid Labeled edit returns Proposal."""
     conn = make_connector()
-    # Valid policy_edit JSON with a valid condition (source=ethereum_transaction, field=to)
+    # Valid policy_edit JSON with a valid condition (source=transaction, field=to)
     edit = Labeled(
-        '{"kind":"policy_edit","changes":[{"op":"add","rule":{"conditions":[{"field":"ethereum_transaction.to","field_source":"ethereum_transaction","operator":"eq","value":"0x1111111111111111111111111111111111111111"}]}}]}',
+        '{"kind":"policy_edit","changes":[{"op":"add","rule":{"conditions":[{"field":"transaction.to","field_source":"transaction","operator":"eq","value":"0x0011111111111111111111111111111111111111111111111111111111111111"}]}}]}',
         frozenset({Label.PLLM}),
     )
     # Just verify the API doesn't crash - the exact condition format is complex
@@ -286,12 +286,12 @@ def test_connector_current_rules_empty():
     assert isinstance(rules, list)
 
 
-def test_connector_send_eth_valid():
-    """G9: CedarConnector.send_eth with valid inputs returns tx hash."""
+def test_connector_send_native_valid():
+    """G9: CedarConnector.send_native with valid inputs returns tx hash."""
     conn = make_connector()
     # Without a signer, this may raise SendDenied - just check it doesn't crash unexpectedly
     try:
-        result = conn.send_eth(ME, Wei(100))
+        result = conn.send_native(ME, Wei(100))
         assert isinstance(result, str)
     except SendDenied:
         pass  # expected when no signer is configured

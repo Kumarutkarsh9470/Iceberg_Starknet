@@ -6,11 +6,11 @@ GMAIL_SCOPES = ("https://www.googleapis.com/auth/gmail.readonly",)
 from .client import GmailClient, GmailOAuthManager, MockGmailClient, get_gmail_client
 from .parser import (
     EmailMessage,
+    checksum_address,
     extract_candidate_addresses,
-    is_valid_eip55,
+    is_valid_address,
     parse_email_message,
     strip_html,
-    to_checksum_address,
 )
 
 __all__ = [
@@ -19,10 +19,10 @@ __all__ = [
     "GmailClient",
     "GmailOAuthManager",
     "MockGmailClient",
+    "checksum_address",
     "extract_candidate_addresses",
     "get_gmail_client",
-    "is_valid_eip55",
+    "is_valid_address",
     "parse_email_message",
     "strip_html",
-    "to_checksum_address",
 ]

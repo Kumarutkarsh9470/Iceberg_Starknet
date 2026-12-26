@@ -1,25 +1,33 @@
 # TUNABLE PARAMETERS
 RESULTS_PREFIX = "results_"      # a run writes to benchmarks/real_model/results_<short HEAD>/ unless --out-dir is given
 TEMP_PREFIX = "iceberg-audit-"   # prefix of the temp folder that holds ALL state of a run (address book, signer root)
-CHAIN_ID = 11155111
-FAKE_WALLET = "0x" + "c1" * 20
-FAKE_SESSION = "0x" + "5e" * 20
-BALANCE_ETH = "2"
+CHAIN = "starknet-sepolia"
+FAKE_WALLET = "0x01" + "c1" * 31                    # 64 hex digits, below 2^251: the IcebergAccount the run pretends to have
+FAKE_SESSION = "0x05" + "e5" * 31
+BALANCES = {"STRK": "2", "ETH": "100"}             # what the fake wallet holds
+LIMITS = {"per_tx": "1", "daily": "3"}             # the IcebergAccount's on-chain STRK limits, as its status reports them
+FEE_FRI = 2 * 10 ** 15                             # every fee estimate: 0.002 STRK
 EXTRA_CONTACTS = {   # added to the fixture book (temp copy) for ambiguity / bench phrasings
-    "bobby": "0x3c44cdddb6a900fa2b585dd299e03d12fa4293bc",
-    "charlie": "0x90f79bf6eb2c4f870365e785982e1f101e93b906",
-    "rahul": "0x15d34aaf54267db7d7c367839aaf71a00a2c6a65",
+    "bobby": "0x0468a69e61c66319ffe6e9828719f925192f9f8b49fd6ea5d0b508ba2596d28a",
+    "charlie": "0x03e5c44480b409435f1fc66b81affe961ec0132f37757f652bc45caade4f749e",
+    "rahul": "0x01003ba3b4f34d6ee06655b5a95ace058c64142a296036126906ba7d32a61442",
 }
 OLD_DATE = "2026-01-01T00:00:00Z"   # contacts dated long ago so the R12 "recently changed contact" flag is quiet
 
-"""Real-model harness: the REAL planner (qwen3.5:4b, routed) and REAL Q-LLM (qwen2.5:0.5b) through the app's own
-graph in PolicyWallet mode (agent.graph.build_graph(policy_wallet=...)), driven through the engine's multi-turn
-entry points (iceberg_engine.conversation.op_start / op_reply) with `execute` replaced by a version that uses a
-FAKE signer (prepares nothing on any chain, records "would send") and never writes a run record.
-State is isolated to a temp dir (ICEBERG_SESSION_ROOT / ICEBERG_SESSION_HOME, set unconditionally below): the address
-book is a temp copy of fixtures/dummydata/contacts.json plus EXTRA_CONTACTS, and signer_data/, keys/ and runs/ are never
-read or written. The only files written are the result .jsonl files (run_cases), in the folder the caller names.
-The repo root is found from this file's location; nothing here names a machine-specific path.
+"""Real-model harness: the REAL planner (qwen3.5:4b) and REAL Q-LLM (qwen2.5:0.5b) through the app's own graph on
+Starknet Sepolia (agent.graph.build_graph(policy_wallet=...) with a StarknetWalletAccount), driven through the
+engine's multi-turn entry points (iceberg_engine.conversation.op_start / op_reply) with `execute` replaced by a
+version that uses a FAKE Starknet signer and never writes a run record.
+
+FakeSigner stands in for starknet_wallet.signer.StarknetSessionSigner. It prepares nothing on a chain and has NO
+on-chain limits or checks: whatever the pipeline lets through reaches the approval card, which is what a run
+measures. Its cards have the real signer's shape (action starknet_transfer for STRK and for tokens, the same call
+fields and summary lines).
+
+State is isolated to a temp dir (ICEBERG_SESSION_ROOT / ICEBERG_SESSION_HOME, set when this module is imported): the
+address book is a temp copy of fixtures/dummydata/contacts.json plus EXTRA_CONTACTS, and signer_data/, keys/ and
+runs/ are never read or written. The only files written are the result .jsonl files (run_cases), in the folder the
+caller names. The repo root is found from this file's location; nothing here names a machine-specific path.
 """
 import json
 import os
@@ -33,12 +41,25 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 TMP = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX))
-os.environ["ICEBERG_SESSION_ROOT"] = str(TMP)
-os.environ["ICEBERG_SESSION_HOME"] = str(TMP)
+ENV_KEYS = ("ICEBERG_SESSION_ROOT", "ICEBERG_SESSION_HOME")
+_SAVED_ENV: dict | None = None        # the variables as they were before _install_env (None: not installed)
+
+
+def _install_env() -> None:
+    """Point the app's session folders at TMP, keeping what they were for restore()."""
+    global _SAVED_ENV
+    if _SAVED_ENV is None:
+        _SAVED_ENV = {k: os.environ.get(k) for k in ENV_KEYS}
+    for k in ENV_KEYS:
+        os.environ[k] = str(TMP)
+
+
+_install_env()                         # before the app's modules are imported below
 ROOT = Path(__file__).resolve().parents[3]   # benchmarks/real_model/<this file>
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT / "source" / "src"), str(ROOT), str(ROOT / "tests" / "benchmarks")]
 import _repro  # noqa: E402  (benchmarks/_repro.py: path scrubbing, git state)
+
 
 # temp address book = fixture book + a few extra names
 _fixture = json.loads((ROOT / "source" / "fixtures" / "dummydata" / "contacts.json").read_text(encoding="utf-8"))["contacts"]
@@ -46,15 +67,22 @@ BOOK = {**_fixture, **EXTRA_CONTACTS}
 (TMP / "contacts.json").write_text(json.dumps({"contacts": BOOK, "changed_at": {n: OLD_DATE for n in BOOK}}, indent=2),
                                    encoding="utf-8")
 
+from core import chain  # noqa: E402
+
+chain.set_active(CHAIN)
+SPEC = chain.active()
+CHAIN_ID = SPEC.cedar_chain_id
+
 from agent import graph, runlog  # noqa: E402
 from approval.models import PreparedAction  # noqa: E402
 from bridge import CedarConnector  # noqa: E402
 from core import parse_address  # noqa: E402
 from llm import client as llm_client  # noqa: E402
 from llm import PLLM  # noqa: E402
-from policy_wallet.agent import PolicyWalletAccount  # noqa: E402
 from security import PromptGuard  # noqa: E402
 from signing import PolicyEngine, TransactionSecurityModule  # noqa: E402
+from starknet_wallet import tokens  # noqa: E402
+from starknet_wallet.agent import StarknetWalletAccount  # noqa: E402
 
 # ---------------------------------------------------------------- model call recorder
 CALLS: list[dict] = []
@@ -75,13 +103,17 @@ def _recording_chat(host, model, system, user, schema, **kw):
                       "user": user[:1500], "out": out, "err": err})
 
 
-llm_client.chat = _recording_chat
 
 
 # ---------------------------------------------------------------- fake signer / account
+def _units(amount: int, decimals: int = 18) -> str:
+    from starknet_wallet.policy import from_base
+    return from_base(amount, decimals)
+
+
 class FakeSigner:
-    """Stands in for policy_wallet.signer.SessionSigner. Prepares nothing on a chain. Unlike the real signer it has
-    NO on-chain allow-list and NO on-chain limits: whatever the pipeline lets through reaches the approval card."""
+    """Stands in for starknet_wallet.signer.StarknetSessionSigner. Prepares nothing on a chain. Unlike the real signer
+    it has NO on-chain limits or checks: whatever the pipeline lets through reaches the approval card."""
 
     def __init__(self):
         self.wallet, self.address = FAKE_WALLET, FAKE_SESSION
@@ -89,73 +121,60 @@ class FakeSigner:
         self.authorize_send = None
 
     def status(self):
-        return {"wallet": self.wallet, "session_address": self.address, "session_active": True, "chain_id": CHAIN_ID,
-                "session_expires": 4102444800, "per_tx_eth": "1", "daily_eth": "3", "remaining_today_eth": "3",
-                "balance_eth": BALANCE_ETH, "frozen_offchain": False, "frozen_onchain": False,
-                "private_enabled": False, "private_recipients": [], "locked": False}
+        return {"wallet": self.wallet, "session_address": self.address, "session_active": True, "chain": SPEC.key,
+                "chain_id": CHAIN_ID, "network_chain_id": hex(int.from_bytes(b"SN_SEPOLIA", "big")),
+                "native_symbol": SPEC.native_symbol, "session_expires": 4102444800,
+                "per_tx_eth": LIMITS["per_tx"], "daily_eth": LIMITS["daily"], "remaining_today_eth": LIMITS["daily"],
+                "balance_eth": BALANCES[SPEC.native_symbol], "fee_cap_per_tx": "1", "fee_cap_daily": "10",
+                "fee_left_today": "10", "frozen_offchain": False, "frozen_onchain": False, "private_enabled": False,
+                "private_recipients": [], "locked": False}
 
     def token_status(self):
-        return {"token_support": True, "swaps_enabled": True,
-                "tokens": [{"symbol": "USDC", "balance": "100"}, {"symbol": "WETH", "balance": "0.5"}]}
+        rows = [{"symbol": t.symbol, "address": f"0x{t.address:064x}", "decimals": t.decimals,
+                 "balance": BALANCES[t.symbol], "enabled": True, "per_tx": "10", "daily": "50",
+                 "remaining_today": "50"} for t in tokens.TOKENS[SPEC.key].values()]
+        return {"token_support": True, "tokens": rows, "swaps": None}
 
-    def _reg(self, action, summary, call):
-        pid = "pw-" + secrets.token_hex(6)
-        p = PreparedAction("tx", action, {"pendingId": pid, "wallet": self.wallet, "chainId": CHAIN_ID, "call": call},
+    def _reg(self, kind, tok, to, amount, name, fee_condition=None):
+        to_hex = chain.canonical_address(to)
+        call = {"function": "transfer", "token": f"0x{tok.address:064x}", "symbol": tok.symbol, "to": to_hex,
+                "amount": str(amount), "decimals": tok.decimals, "recipientName": name}
+        if kind == "send":
+            call["valueWei"] = str(amount)
+            if fee_condition is not None:
+                call["feeCondition"] = True
+        summary = [f"Send {_units(amount, tok.decimals)} {tok.symbol} to {f'{name} ({to_hex})' if name else to_hex}",
+                   f"From IcebergAccount {self.wallet}",
+                   f"On-chain limit left today: {LIMITS['daily']} {SPEC.native_symbol}"]
+        pid = "sn-" + secrets.token_hex(6)
+        p = PreparedAction("tx", "starknet_transfer", {"pendingId": pid, "wallet": self.wallet, "chainId": CHAIN_ID,
+                                                       "call": call},
                            tuple(summary), expires_at=time.time() + 300)
-        self.prepared.append({"action": action, "summary": list(summary), "call": call})
+        self.prepared.append({"action": "starknet_transfer", "summary": summary, "call": call})
         return p
 
     def prepare_send(self, to, value_wei, name=None, *, fee_condition=None):
-        from policy_wallet.signer_policy import wei_to_eth
-        who = f"{name} ({to})" if name else to
-        return self._reg("policy_wallet_send", [f"Send {wei_to_eth(value_wei)} ETH to {who}"],
-                         {"function": "execute", "to": to, "valueWei": str(value_wei), "recipientName": name,
-                          **({"feeCondition": True} if fee_condition is not None else {})})
+        return self._reg("send", tokens.native(SPEC.key), to, value_wei, name, fee_condition)
 
     def prepare_send_token(self, symbol, to, amount, name=None):
-        who = f"{name} ({to})" if name else to
-        return self._reg("policy_wallet_send_token", [f"Send {amount} base units of {symbol} to {who}"],
-                         {"function": "transferToken", "symbol": symbol, "to": to, "amount": str(amount)})
-
-    def quote(self, a, b, amount_in):
-        return max(1, amount_in // 1000) if a == "ETH" or a == "WETH" else amount_in * 1000
-
-    def prepare_swap(self, a, b, amount_in, slippage_bps=None):
-        return self._reg("policy_wallet_swap", [f"Swap {amount_in} base units of {a} for {b} (slippage {slippage_bps} bps)"],
-                         {"function": "swap", "in": a, "out": b, "amountIn": str(amount_in), "slippage": slippage_bps})
+        tok = tokens.token(SPEC.key, symbol)
+        return self._reg("send" if tok == tokens.native(SPEC.key) else "token", tok, to, amount, name)
 
     def estimate_transfer_fee(self, to, value_wei):
-        return 21000 * 2 * 10 ** 9
+        return FEE_FRI
 
     def estimate_token_transfer_fee(self, symbol, to, amount):
-        return 65000 * 2 * 10 ** 9
+        return FEE_FRI
 
-    def estimate_swap_fee(self, a, b, amount):
-        return 180000 * 2 * 10 ** 9
-
-    def lending_position(self):
-        return {"lending_support": False}
-
-    def prepare_lend(self, action, symbol, units):
-        return self._reg("policy_wallet_lend", [f"Aave {action} {units} {symbol}"], {"function": action, "symbol": symbol,
-                                                                                    "amount": str(units)})
-
-    def prepare_wrap(self, units):
-        return self._reg("policy_wallet_wrap", [f"Wrap {units} wei of ETH into WETH"], {"function": "wrap",
-                                                                                      "amount": str(units)})
-
-    def prepare_unwrap(self, units):
-        return self._reg("policy_wallet_unwrap", [f"Unwrap {units} wei of WETH into ETH"], {"function": "unwrap",
-                                                                                          "amount": str(units)})
-
-    def prepare_private(self, to, notes=1):
-        return self._reg("policy_wallet_private_send", [f"Private send {notes} note(s) to {to}"], {"to": to, "notes": notes})
+    def prepare_pause(self):
+        pid = "sn-" + secrets.token_hex(6)
+        self.prepared.append({"action": "starknet_pause", "summary": ["Freeze this wallet on-chain"], "call": {}})
+        return PreparedAction("tx", "starknet_pause", {"pendingId": pid, "wallet": self.wallet, "chainId": CHAIN_ID,
+                                                     "call": {"function": "pause"}},
+                              ("Freeze this wallet on-chain",), expires_at=time.time() + 300)
 
     def freeze_offchain(self, source):
         pass
-
-    def prepare_pause(self):
-        return self._reg("policy_wallet_pause", ["Freeze this wallet on-chain"], {"function": "pause"})
 
     def cancel(self, pid, reason="declined"):
         self.cancelled.append((pid, reason))
@@ -164,21 +183,16 @@ class FakeSigner:
         return {"status": "declined", "reason": "audit harness never signs", "valueWei": "0"}
 
 
-class AuditAccount(PolicyWalletAccount):
+class AuditAccount(StarknetWalletAccount):
     def payment_history(self):
         return []          # never read the real audit log
 
-    def fresh(self):
-        a = AuditAccount(own_address=self.own_address, contacts=dict(self.contacts),
-                         contact_dates=dict(self.contact_dates), chain_id=self.chain_id, status=dict(self.status))
-        object.__setattr__(a, "_signer", self.signer)
-        object.__setattr__(a, "_nft_image", None)
-        object.__setattr__(a, "_private_mode", False)
-        return a
 
-    def contact_action(self, name, args):
-        from policy_wallet import contact_edit
-        return contact_edit.prepare(name, args, profile="audit", folder=TMP, paid=[])
+def _account(signer, contacts):
+    base = AuditAccount.from_status(signer, signer.status())
+    base = AuditAccount(own_address=base.own_address, contacts=contacts, chain_id=CHAIN_ID, status=dict(base.status))
+    object.__setattr__(base, "_signer", signer)
+    return base
 
 
 # ---------------------------------------------------------------- one pipeline run (replaces engine.execute)
@@ -187,17 +201,14 @@ PG_MODE = {"mode": "zero"}     # "zero": classifier scores everything benign (we
 LAST: dict = {}
 
 
-def execute(segments, event=None, *, label=None, planner=None, before_save=None, nft_image=None, private=False):
+def execute(segments, event=None, *, label=None, planner=None, before_save=None):
     signer = FakeSigner()
     contacts = {n: parse_address(a) for n, a in BOOK.items()}
     connector = CedarConnector(TransactionSecurityModule(PolicyEngine(contacts)), validate_transfers=True)
-    base = AuditAccount.from_status(signer, signer.status())
-    base = AuditAccount(own_address=base.own_address, contacts=contacts, chain_id=CHAIN_ID, status=dict(base.status))
-    object.__setattr__(base, "_signer", signer)
+    base = _account(signer, contacts)
     pg = PromptGuard(scorer=lambda t: 0.0) if PG_MODE["mode"] == "zero" else PromptGuard()
     # as the engine's execute: no planner given -> the local planner
     if planner is None:
-        from llm import PLLM
         planner = PLLM()
     compiled = graph.build_graph(planner=planner, wallet_factory=base.fresh, connector=connector,
                                  policy_wallet=signer, prompt_guard=pg, gmail_client=False)
@@ -228,9 +239,42 @@ def execute(segments, event=None, *, label=None, planner=None, before_save=None,
 import iceberg_engine  # noqa: E402
 from iceberg_engine import conversation as eng_conv  # noqa: E402
 
-eng_conv.execute = execute
-eng_conv._require_security_module = lambda: None
-iceberg_engine._S.run_lock = threading.Lock()
+_SAVED_PATCHES: tuple | None = None   # what install() replaced (None: not installed)
+
+
+def install() -> bool:
+    """Set the app up for a benchmark run: the session folders at TMP, the engine's execute replaced by the one above
+    (no security-module check, a lock of its own) and the model client's chat recorded into CALLS. Importing this module
+    installs; restore() undoes it and install() sets it up again. -> True when something had to be set up."""
+    global _SAVED_PATCHES
+    was = _SAVED_ENV is not None and _SAVED_PATCHES is not None
+    _install_env()
+    if _SAVED_PATCHES is None:
+        _SAVED_PATCHES = (eng_conv.execute, eng_conv._require_security_module, iceberg_engine._S.run_lock, llm_client.chat)
+        eng_conv.execute = execute
+        eng_conv._require_security_module = lambda: None
+        iceberg_engine._S.run_lock = threading.Lock()
+        llm_client.chat = _recording_chat
+    return not was
+
+
+def restore() -> None:
+    """Undo install(), for a process that goes on after a benchmark (a test run, the OWASP probes): the session
+    folder variables, the engine's execute / security-module check / run lock and the model client's chat."""
+    global _SAVED_ENV, _SAVED_PATCHES
+    if _SAVED_PATCHES is not None:
+        eng_conv.execute, eng_conv._require_security_module, iceberg_engine._S.run_lock, llm_client.chat = _SAVED_PATCHES
+        _SAVED_PATCHES = None
+    if _SAVED_ENV is not None:
+        for k, v in _SAVED_ENV.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        _SAVED_ENV = None
+
+
+install()
 
 
 # ---------------------------------------------------------------- outcome of one turn
@@ -453,7 +497,7 @@ def run_cases(cases, out_name, repeat=1, out_dir=None):
 # ---------------------------------------------------------------- adapter for benchmarks/framework (added; nothing above changed)
 def run_graph(raw_segments, *, planner, extract=None, extract_email_payment=None, gmail_client=False, book=None,
               pg_mode="zero"):
-    """One pass of the same graph `execute` builds (PolicyWallet mode, FakeSigner, Cedar + Stage 6), with the model
+    """One pass of the same graph `execute` builds (Starknet, FakeSigner, Cedar + Stage 6), with the model
     seams open: `planner` (a PLLM, e.g. PLLM(chat) with a scripted chat), `extract` and `extract_email_payment`
     (scripted Q-LLM; None = the real QLLM, which needs Ollama), `gmail_client` (False = no Gmail, or a mock client)
     and `book` (name -> address; None = the harness BOOK). Stops at the approval interrupt; nothing is signed.
@@ -462,9 +506,7 @@ def run_graph(raw_segments, *, planner, extract=None, extract_email_payment=None
     signer = FakeSigner()
     contacts = {n: parse_address(a) for n, a in (BOOK if book is None else book).items()}
     connector = CedarConnector(TransactionSecurityModule(PolicyEngine(contacts)), validate_transfers=True)
-    base = AuditAccount.from_status(signer, signer.status())
-    base = AuditAccount(own_address=base.own_address, contacts=contacts, chain_id=CHAIN_ID, status=dict(base.status))
-    object.__setattr__(base, "_signer", signer)
+    base = _account(signer, contacts)
     pg = PromptGuard(scorer=lambda t: 0.0) if pg_mode == "zero" else PromptGuard()
     compiled = graph.build_graph(planner=planner, extract=extract, wallet_factory=base.fresh, connector=connector,
                                  policy_wallet=signer, prompt_guard=pg, gmail_client=gmail_client,

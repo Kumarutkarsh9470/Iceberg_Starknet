@@ -7,9 +7,9 @@ from signing import PolicyEngine, make_resolver
 from fixtures.ui import rule_templates as rt
 
 ETH = 10 ** 18
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
-OTHER = parse_address("0x" + "22" * 20)
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
+OTHER = parse_address("0x00" + "22" * 31)
 CONTACTS = {"Bob": BOB, "Alice": ALICE}
 NOON = 12 * 3600.0
 
@@ -38,10 +38,10 @@ def ok(e, to, wei, now=NOON, spent=0):
 
 
 def test_max_per_tx_anyone_keeps_exact_amount_text():
-    rule = rt.max_per_tx(" 1.5 ", "ETH")
-    assert rule["conditions"][0]["value"] == {"amount": "1.5", "unit": "ETH"}       # copied, not converted
+    rule = rt.max_per_tx(" 1.5 ", "STRK")
+    assert rule["conditions"][0]["value"] == {"amount": "1.5", "unit": "STRK"}       # copied, not converted
     e, line = accepted(rule)
-    assert "1.5 ETH" in line and ok(e, BOB, 3 * ETH // 2) and not ok(e, BOB, 3 * ETH // 2 + 1)
+    assert "1.5 STRK" in line and ok(e, BOB, 3 * ETH // 2) and not ok(e, BOB, 3 * ETH // 2 + 1)
 
 
 @pytest.mark.parametrize("scope, kw, blocked, free", [
@@ -50,12 +50,12 @@ def test_max_per_tx_anyone_keeps_exact_amount_text():
     (rt.NOT_CONTACTS, {}, OTHER, BOB),
 ])
 def test_max_per_tx_scopes(scope, kw, blocked, free):
-    e, _ = accepted(rt.max_per_tx("1", "ETH", scope, **kw))
+    e, _ = accepted(rt.max_per_tx("1", "STRK", scope, **kw))
     assert not ok(e, blocked, 2 * ETH) and ok(e, blocked, ETH) and ok(e, free, 2 * ETH)
 
 
 def test_daily_limit():
-    e, line = accepted(rt.daily_limit("2", "ETH"))
+    e, line = accepted(rt.daily_limit("2", "STRK"))
     assert "24h" in line and ok(e, BOB, ETH, spent=ETH) and not ok(e, BOB, ETH + 1, spent=ETH)
 
 
@@ -72,7 +72,7 @@ def test_only_recipients():
     e, _ = accepted(rt.only_recipients(whole_book=True))
     assert ok(e, ALICE, 1) and not ok(e, OTHER, 1)
     e, _ = accepted(rt.only_recipients(addresses=[str(OTHER), " "], whole_book=True))
-    assert ok(e, ALICE, 1) and ok(e, OTHER, 1) and not ok(e, parse("0x" + "33" * 20), 1)
+    assert ok(e, ALICE, 1) and ok(e, OTHER, 1) and not ok(e, parse("0x00" + "33" * 31), 1)
 
 
 def parse(a):
@@ -87,15 +87,15 @@ def test_quiet_hours_wraps_midnight():
 
 
 def test_advanced_exact_json():
-    e, _ = accepted(rt.advanced('[{"field_source": "ethereum_transaction", "field": "value", '
-                                '"operator": "gte", "value": {"amount": "3", "unit": "ETH"}}]'))
+    e, _ = accepted(rt.advanced('[{"field_source": "transaction", "field": "value", '
+                                '"operator": "gte", "value": {"amount": "3", "unit": "STRK"}}]'))
     assert ok(e, BOB, 3 * ETH - 1) and not ok(e, BOB, 3 * ETH)
 
 
 @pytest.mark.parametrize("make, match", [
-    (lambda: rt.max_per_tx("", "ETH"), "amount"),
+    (lambda: rt.max_per_tx("", "STRK"), "amount"),
     (lambda: rt.max_per_tx("1", "BTC"), "unit"),
-    (lambda: rt.max_per_tx("1", "ETH", rt.AN_ADDRESS, address=" "), "address"),
+    (lambda: rt.max_per_tx("1", "STRK", rt.AN_ADDRESS, address=" "), "address"),
     (lambda: rt.block_recipient(rt.ANYONE), "recipient must be"),
     (lambda: rt.only_recipients(), "at least one"),
     (lambda: rt.only_recipients(addresses=[str(OTHER)] * 21), "at most"),
@@ -110,16 +110,16 @@ def test_incomplete_forms_raise(make, match):
 
 
 def test_remove_edit():
-    e, _ = accepted(rt.daily_limit("2", "ETH"))
+    e, _ = accepted(rt.daily_limit("2", "STRK"))
     rid = e.rules[0].id
     p = e.propose(rt.remove_edit(rid))
     assert p.loosens and p.new_rules == ()
 
 
 def test_replace_edit_is_one_atomic_proposal():
-    e, _ = accepted(rt.max_per_tx("5", "ETH"))
+    e, _ = accepted(rt.max_per_tx("5", "STRK"))
     old = e.rules[0].id
-    p = e.propose(rt.replace_edit(old, rt.max_per_tx("1", "ETH")))
+    p = e.propose(rt.replace_edit(old, rt.max_per_tx("1", "STRK")))
     assert [l.split(" (")[0] for l in p.readback[:2]] == ["REMOVE", "ADD"]
     e.commit(p)
     assert len(e.rules) == 1 and e.rules[0].id != old
@@ -129,6 +129,6 @@ def test_replace_edit_is_one_atomic_proposal():
 @needs_cedar
 def test_replace_edit_loosens_only_when_it_does():
     e = PolicyEngine(CONTACTS)                                      # solver on: loosens is exact
-    e.commit(e.propose(rt.add_edit(rt.max_per_tx("5", "ETH"))))
-    assert not e.propose(rt.replace_edit(e.rules[0].id, rt.max_per_tx("1", "ETH"))).loosens
-    assert e.propose(rt.replace_edit(e.rules[0].id, rt.max_per_tx("9", "ETH"))).loosens
+    e.commit(e.propose(rt.add_edit(rt.max_per_tx("5", "STRK"))))
+    assert not e.propose(rt.replace_edit(e.rules[0].id, rt.max_per_tx("1", "STRK"))).loosens
+    assert e.propose(rt.replace_edit(e.rules[0].id, rt.max_per_tx("9", "STRK"))).loosens

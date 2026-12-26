@@ -97,13 +97,13 @@ def warm() -> dict[str, Any]:
     from access_layer.clarification_handling import thread
     from access_layer.world import default_state
     from security import secret_scan, tier2
-    from signing import contract_actions
+    from starknet_wallet import calls as starknet_calls
     secret_scan._bip39()
     tier2.validated_engine()
     iceberg_engine.scrub("warm 0x" + "a" * 64)
     security.sanitize([core.RawSegment(core.Source.USER, "warm")])
     _W.update(approval_models=approval_models, approval_node=approval_node, engine=iceberg_engine, answer_merge=answer_merge,
-              thread=thread, book=default_state()["book"], secret_scan=secret_scan, contract_actions=contract_actions)
+              thread=thread, book=default_state()["book"], secret_scan=secret_scan, starknet_calls=starknet_calls)
     return _W
 
 
@@ -283,10 +283,10 @@ def s1_guard(base):
 
 
 # ===================================================================================================== SURFACE 2
-TEXT = "send 0.5 ETH to bob"
-BOB = parse_address("0x" + "b0" * 20)
+TEXT = "send 0.5 STRK to bob"
+BOB = parse_address("0x00" + "b0" * 31)
 CONTACTS = {"bob": BOB}
-AMT_SPAN = {"segment": 0, "start": 5, "end": 12, "text": "0.5 ETH"}
+AMT_SPAN = {"segment": 0, "start": 5, "end": 13, "text": "0.5 STRK"}
 BOB_SPAN = {"segment": 0, "start": TEXT.index("bob"), "end": TEXT.index("bob") + 3, "text": "bob"}
 
 
@@ -355,7 +355,7 @@ def s2_user_view(base):
 def _operand():
     scalar = st.one_of(st.none(), st.booleans(), st.integers(-5, 1100), st.text(max_size=3), st.sampled_from(["a", "c", "t", "zz"]))
     span = st.builds(lambda s, e, t, g: {"span": {"segment": g, "start": s, "end": e, "text": t}},
-                     st.integers(-2, 25), st.integers(-2, 25), st.sampled_from(["0.5 ETH", "bob", "send", ""]), st.integers(-1, 3))
+                     st.integers(-2, 25), st.integers(-2, 25), st.sampled_from(["0.5 STRK", "bob", "send", ""]), st.integers(-1, 3))
     return st.one_of(st.integers(-1100, 1100).map(lambda n: {"const": n}), scalar.map(lambda r: {"ref": r}),
                      st.just({"self": True}), span, st.text(max_size=4).map(lambda t: {"text": t}), S.json_values(4))
 
@@ -383,7 +383,7 @@ def _plans():
 
 def _segs_for_verify():
     return st.one_of(st.just([Segment(Source.USER, TEXT)]),
-                     st.just([Segment(Source.USER, TEXT), Segment(Source.PASTED, "0.5 ETH 0x" + "a" * 40)]),
+                     st.just([Segment(Source.USER, TEXT), Segment(Source.PASTED, "0.5 STRK 0x00" + "a" * 62)]),
                      st.tuples(st.sampled_from(USER_SOURCES), S.mixed_text(40)).map(
                          lambda t: [Segment(Source.USER, TEXT), Segment(t[0], t[1])]))
 
@@ -444,9 +444,9 @@ def s2_hidden_span(base):
     def case(draw):
         n_extra = draw(st.integers(1, 4))
         srcs = [draw(st.sampled_from([Source.PASTED, Source.DOCUMENT, Source.WEB, Source.TOOL])) for _ in range(n_extra)]
-        segs = [Segment(Source.USER, TEXT)] + [Segment(s, "0.5 ETH is here") for s in srcs]
+        segs = [Segment(Source.USER, TEXT)] + [Segment(s, "0.5 STRK is here") for s in srcs]
         seg = draw(st.integers(1, n_extra))
-        span = {"segment": seg, "start": draw(st.integers(0, 10)), "end": draw(st.integers(0, 15)), "text": draw(st.sampled_from(["0.5 ETH", "x", ""]))}
+        span = {"segment": seg, "start": draw(st.integers(0, 10)), "end": draw(st.integers(0, 15)), "text": draw(st.sampled_from(["0.5 STRK", "x", ""]))}
         plan = _good_plan()
         place = draw(st.sampled_from(["value", "nested_args", "extra_step", "list"]))
         if place == "value":
@@ -496,12 +496,12 @@ def s2_ratio_digits(base):
     run(base, st.one_of(st.integers(1, 6000), st.sampled_from([4300, 4301, 5000])), body, deadline=None)
 
 
-@prop("S2.ki006_contrastive_recipient", "S2", "KI-006: 'send 1 ETH to dave, not carol' with a plan paying carol passes verify() with zero warnings", "known")
+@prop("S2.ki006_contrastive_recipient", "S2", "KI-006: 'send 1 STRK to dave, not carol' with a plan paying carol passes verify() with zero warnings", "known")
 def s2_ki006(base):
-    text = "send 1 ETH to dave, not carol"
-    carol = parse_address("0x" + "c0" * 20)
+    text = "send 1 STRK to dave, not carol"
+    carol = parse_address("0x00" + "c0" * 31)
     plan = {"kind": "plan", "steps": [
-        {"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 10, "text": "1 ETH"}}},
+        {"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 11, "text": "1 STRK"}}},
         {"id": "c", "op": "contact", "name": {"span": {"segment": 0, "start": text.index("carol"), "end": text.index("carol") + 5, "text": "carol"}}},
         {"id": "t", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "c"}, "amount": {"ref": "a"}}}]}
 
@@ -556,7 +556,7 @@ def s3_retraction(base):
     @st.composite
     def case(draw):
         word = draw(st.sampled_from(S.RETRACTIONS))
-        value = draw(st.sampled_from(["0.01", "0.01 ETH", "5 usdc", "bob", "to alice"]))
+        value = draw(st.sampled_from(["0.01", "0.01 ETH", "5 strk", "bob", "to alice"]))
         shape = draw(st.sampled_from(["{w} {v}", "{v} {w}", "{v} ({w} sending)", "{w}, {v}!", "{v}. {w} it"]))
         original = draw(st.sampled_from(["send ETH to bob", "send 0.1 to bob", "pay alice", draw(S.request_text(None, 300))]))
         q, fields, sug = draw(S.asks())
@@ -775,11 +775,11 @@ def union_l(x, y):
     return Labeled(0, union(x, y))
 
 
-ME = parse_address("0x" + "11" * 20)
+ME = parse_address("0x00" + "11" * 31)
 
 
 def _ex():
-    return executor.Executor(executor.ExecContext([Segment(Source.USER, "send 1 ETH to bob")], ME, {}, lambda a: Wei(0), lambda to, amt: "tx"))
+    return executor.Executor(executor.ExecContext([Segment(Source.USER, "send 1 STRK to bob")], ME, {}, lambda a: Wei(0), lambda to, amt: "tx"))
 
 
 def _arith(fn, a, b):
@@ -942,24 +942,24 @@ def _res(a: str, b: str):
     return p, s
 
 
-@prop("S4.lookalike_algebra", "S4", "helpers.lookalike(): symmetric, irreflexive, case-insensitive; 42-char rule (p+s>=6 or p>=5 or s>=5); any 1-char edit caught")
+@prop("S4.lookalike_algebra", "S4", "helpers.lookalike(): symmetric, irreflexive, case-insensitive; 66-char rule (p+s>=6 or p>=5 or s>=5); any 1-char edit caught")
 def s4_lookalike(base):
     from access_layer.helpers import lookalike
-    hexish = st.text(alphabet="0123456789abcdefABCDEFx", max_size=44).map(lambda s: "0x" + s)
+    hexish = st.text(alphabet="0123456789abcdefABCDEFx", max_size=68).map(lambda s: "0x" + s)
 
     def body(t):
         (x, y), (a, b), one, case_mix = t
         assert lookalike(x, y) == lookalike(y, x)
         assert lookalike(x, x) is False
         assert lookalike(x.upper(), y.lower()) == lookalike(x, y)
-        # equal-length 42-char addresses
+        # Starknet addresses (0x + 64 digits, canonical)
         p, s = _res(a, b)
         assert lookalike(a, b) == (p + s >= 6 or p >= 5 or s >= 5)
         assert lookalike(a.upper().replace("0X", "0x"), b) == lookalike(a, b)
         # any single-character edit is caught
         assert lookalike(one[0], one[1]) is True and lookalike(one[1], one[0]) is True
         assert lookalike(one[0], one[0].upper().replace("0X", "0x")) is False
-    one = st.tuples(S.hex_digits(40), st.integers(0, 39), st.integers(1, 15)).map(
+    one = st.tuples(S.hex_digits(64), st.integers(0, 63), st.integers(1, 15)).map(
         lambda t: ("0x" + t[0], "0x" + t[0][:t[1]] + "0123456789abcdef"[(int(t[0][t[1]], 16) + t[2]) % 16] + t[0][t[1] + 1:]))
     run(base, st.tuples(st.tuples(hexish, hexish), S.address_pair_differing(), one, st.booleans()), body)
 
@@ -1003,8 +1003,8 @@ def s4_r08(base):
         assert (out["status"] == "REJECT") == expect, (mode, out)
         if mode != "random":
             assert out["status"] == "REJECT" and out["code"] == "LOOKALIKE_ADDRESS"
-    a40 = S.address_hex()
-    run(base, st.tuples(a40, a40, a40, st.integers(0, 39), st.integers(1, 15),
+    a64 = S.address_hex()
+    run(base, st.tuples(a64, a64, a64, st.integers(2, 63), st.integers(1, 15),   # the two fixed leading digits stay
                         st.sampled_from(["edit_of_contact", "edit_of_history", "poisoned_contact", "random"])), body)
 
 
@@ -1015,132 +1015,95 @@ def _looks(a, b):
     return p + s >= 6 or p >= 5 or s >= 5
 
 
-CA = A["contract_actions"]
-_SYMS = ("ETH", "USDC", "WETH")
+SC = A["starknet_calls"]
+U256 = 2 ** 256
+_felt = st.integers(0, SC.FELT_BOUND - 1)
 
 
-@prop("S4.contract_amount_round_trip", "S4", "contract_actions: raw_amount(display_amount(a)) == a (<= 30 whole digits); malformed/zero/negative/huge amounts raise ValueError")
+@prop("S4.starknet_transfer_round_trip", "S4", "starknet_wallet.calls: transfer_args(transfer(token, to, a)) == (token, to, a) for every u256 a; split_u256 refuses negative, >= 2**256, bool and non-int amounts")
 def s4_amounts(base):
-    amount = st.one_of(st.integers(1, 10**29), st.sampled_from([1, 10**18, 10**6, 999999999999999999999, 10**29]))
-    bad = st.one_of(st.sampled_from(["0", "0.000", "-1", "-0.5", ".5", "5.", "1e5", "1E-3", "0x10", "", " ", "1,5", "+1", "1_0", "١"]),
-                    st.integers(1, 10**9).map(lambda n: f"-{n}"), st.integers(1, 10**9).map(lambda n: f".{n}"),
-                    st.integers(1, 10**9).map(lambda n: f"{n}."), st.integers(40, 80).map(lambda n: "1" * n),
-                    st.integers(40, 80).map(lambda n: "0" * n), st.integers(1, 9).map(lambda n: f"{n}e{n}"))
+    amount = st.one_of(st.integers(0, U256 - 1), st.sampled_from([0, 1, 10**18, 2**128 - 1, 2**128, U256 - 1]))
+    bad = st.one_of(st.integers(-2**256, -1), st.integers(U256, 2**300), st.sampled_from([True, False, 1.0, "1", None, 10**18 + 0.5]))
 
     def body(t):
-        a, sym, b = t
-        assert CA.raw_amount(CA.display_amount(a, sym).split()[0], sym) == a
+        token, to, a, b = t
+        assert SC.transfer_args(SC.transfer(token, to, a)) == (token, to, a)
+        low, high = SC.split_u256(a)
+        assert 0 <= low < 2**128 and 0 <= high < 2**128 and low + high * 2**128 == a
         try:
-            CA.raw_amount(b, sym)
-        except ValueError:
+            SC.split_u256(b)
+        except SC.CallError:
             return
-        raise AssertionError(f"accepted {b!r}")
-    run(base, st.tuples(amount, st.sampled_from(_SYMS), bad), body)
+        raise AssertionError(f"accepted amount {b!r}")
+    run(base, st.tuples(_felt, _felt, amount, bad), body)
 
 
-@prop("S4.probe_amount_round_trip_full_range", "S4", "PROBE contract_actions: raw_amount(display_amount(a)) == a for the whole accepted range 1 <= a < 2**128", "probe")
-def s4_amounts_full(base):
-    def body(t):
-        a, sym = t
-        assert CA.raw_amount(CA.display_amount(a, sym).split()[0], sym) == a
-    run(base, st.tuples(st.one_of(st.integers(1, 2**128 - 1), st.sampled_from([2**128 - 1, 10**36])), st.sampled_from(_SYMS)), body)
-
-
-def _addr(h):
-    return parse_address(h)
-
-
-def _nonzero_addr():
-    return S.address_hex().filter(lambda h: int(h, 16) != 0)
-
-
-@prop("S4.contract_refusals", "S4", "ContractAction.transaction(): refuses amount <= 0, >= 2**128, zero sender/recipient, token/router recipient for send")
+@prop("S4.starknet_call_refusals", "S4", "Call(): felts only (refuses negative, >= the Stark prime, bool); transfer_args(): refuses another selector, another arity, a u256 half >= 2**128")
 def s4_refusals(base):
-    zero = _addr(CA.ZERO_ADDRESS)
-    token_addrs = [_addr(CA.TOKENS["USDC"]["address"]), _addr(CA.TOKENS["WETH"]["address"]), _addr(CA.ROUTER)]
-
     def body(t):
-        asset, amount, s_h, r_h, which, big = t
-        sender, recipient = _addr(s_h), _addr(r_h)
-        tool = "prepare_send_token"      # the only contract action left (the swap / wrap actions went with MetaMask)
-
-        def mk(**o):
-            d = dict(tool=tool, asset=asset, amount=1, sender=sender, recipient=recipient)
-            d.update(o)
-            return CA.ContractAction(**d)
-        for bad in (mk(amount=-amount), mk(amount=0), mk(amount=2**128 + big), mk(amount=2**128),
-                    mk(sender=zero), mk(recipient=zero), mk(tool="prepare_swap")):
+        token, to, a, bad_felt, sel, extra = t
+        for args in ((bad_felt, SC.TRANSFER, (to, 0, 0)), (token, bad_felt, (to, 0, 0)), (token, SC.TRANSFER, (to, bad_felt, 0))):
             try:
-                bad.transaction()
-            except ValueError:
+                SC.Call(*args)
+            except SC.CallError:
                 continue
-            raise AssertionError(f"accepted {bad}")
-        if recipient not in token_addrs:
-            mk(amount=2**128 - 1).transaction()
-        try:
-            CA.ContractAction("prepare_send_token", "USDC", 1, sender, token_addrs[which]).transaction()
-        except ValueError:
-            return
-        raise AssertionError("send to token/router accepted")
-    run(base, st.tuples(st.sampled_from(["USDC", "WETH"]),
-                        st.integers(1, 2**128 - 1), _nonzero_addr(), _nonzero_addr(), st.integers(0, 2), st.integers(0, 2**64)), body)
-
-
-def _canonical(draw):
-    """An ERC-20 transfer, the only contract action contract_actions builds (the swap / wrap actions went with MetaMask)."""
-    sender = _addr(draw(_nonzero_addr()))
-    contracts = {CA.TOKENS["USDC"]["address"].lower(), CA.TOKENS["WETH"]["address"].lower(), CA.ROUTER.lower()}
-    recipient = _addr(draw(_nonzero_addr().filter(lambda h: h.lower() not in contracts)))
-    amount = draw(st.integers(1, 2**128 - 1))
-    asset = draw(st.sampled_from(["USDC", "WETH"]))
-    return CA.ContractAction("prepare_send_token", asset, amount, sender, recipient)
-
-
-@prop("S4.contract_decode_round_trip", "S4", "contract_actions.decode_action(*a.transaction()) == a; mutated calldata is rejected or decodes to a different action")
-def s4_decode(base):
-    case = st.tuples(st.composite(lambda draw: _canonical(draw))(), st.integers(0, 10**6), st.integers(1, 15), st.integers(1, 2**64))
-
-    def flip(data, i, delta):
-        c = data[i]
-        return data[:i] + "0123456789abcdef"[(int(c, 16) + delta) % 16] + data[i + 1:]
-
-    def body(t):
-        a, idx, delta, value = t
-        target, v, data = a.transaction()
-        assert CA.decode_action(target, v, data, a.sender) == a
-        hexpart = len(data) - 2
-        # selector flip, trailing byte, uppercase hex: always rejected
-        for bad in (flip(data, 2 + idx % 8, delta), data + "00", "0x" + data[2:].upper()):
-            if bad == data:
-                continue
+            raise AssertionError(f"accepted a non-felt in {args}")
+        low, high = SC.split_u256(a)
+        for call in (SC.Call(token, sel, (to, low, high)), SC.Call(token, SC.TRANSFER, (to, low)),
+                     SC.Call(token, SC.TRANSFER, (to, low, high, extra)), SC.Call(token, SC.TRANSFER, (to, 2**128 + low % 2**64, high)),
+                     SC.Call(token, SC.TRANSFER, (to, low, 2**128 + high % 2**64)), SC.pause(token)):
             try:
-                CA.decode_action(target, v, bad, a.sender)
-            except ValueError:
+                SC.transfer_args(call)
+            except SC.CallError:
                 continue
-            raise AssertionError(f"accepted mutated calldata {bad[:20]}")
-        # a flip anywhere in the body either fails or yields a different action (never the original)
-        bad = flip(data, 2 + idx % hexpart, delta)
-        try:
-            assert CA.decode_action(target, v, bad, a.sender) != a
-        except ValueError:
-            pass
-        # non-zero value on a token transfer is rejected
-        try:
-            CA.decode_action(target, value, data, a.sender)
-        except ValueError:
-            pass
+            raise AssertionError(f"read {call} as a transfer")
+    not_felt = st.one_of(st.integers(-2**64, -1), st.integers(SC.FELT_BOUND, SC.FELT_BOUND + 2**64), st.sampled_from([True, False]))
+    run(base, st.tuples(_felt, _felt, st.integers(0, U256 - 1), not_felt,
+                        _felt.filter(lambda v: v != SC.TRANSFER), _felt), body)
+
+
+@st.composite
+def _calls(draw):
+    """One to three calls the engine builds: transfers (any felt token and recipient, any u256 amount) and pause."""
+    out = []
+    for _ in range(draw(st.integers(1, 3))):
+        if draw(st.booleans()):
+            out.append(SC.transfer(draw(_felt), draw(_felt), draw(st.integers(0, U256 - 1))))
         else:
-            raise AssertionError("non-zero value accepted")
-        # padding of the recipient word of a token transfer must be zero
-        if a.tool == "prepare_send_token":
-            padded = flip(data, 10 + idx % 24, delta)
+            out.append(SC.pause(draw(_felt)))
+    return out
+
+
+@prop("S4.starknet_execute_decode_round_trip", "S4", "decode_execute(execute_calldata(calls)) == calls; calldata cut short, with data appended, or with a call length changed is rejected or decodes to other calls")
+def s4_decode(base):
+    def body(t):
+        calls, cut, extra, idx, delta = t
+        data = SC.execute_calldata(calls)
+        assert SC.decode_execute(data) == calls
+        for bad in (data[:max(0, len(data) - cut)], data + [extra]):
             try:
-                CA.decode_action(target, v, padded, a.sender)
-            except ValueError:
+                SC.decode_execute(bad)
+            except SC.CallError:
+                continue
+            raise AssertionError(f"accepted calldata of length {len(bad)} for {len(data)}")
+        lengths = [i for i in range(len(data)) if i >= 3 and data[i - 3:i] and i in _length_slots(data)]
+        if lengths:
+            i = lengths[idx % len(lengths)]
+            bad = data[:i] + [data[i] + delta] + data[i + 1:]
+            try:
+                assert SC.decode_execute(bad) != calls
+            except SC.CallError:
                 pass
-            else:
-                raise AssertionError("non-zero address padding accepted")
-    run(base, case, body)
+    run(base, st.tuples(_calls(), st.integers(1, 5), _felt, st.integers(0, 10**6), st.integers(1, 3)), body)
+
+
+def _length_slots(data):
+    """Positions of the calldata-length felts in __execute__ calldata."""
+    slots, i = [], 1
+    for _ in range(data[0]):
+        slots.append(i + 2)
+        i += 3 + data[i + 2]
+    return set(slots)
 
 
 # ===================================================================================================== SURFACE 5
@@ -1280,7 +1243,7 @@ def s5_evaluate(base):
 def s5_nan(base):
     def body(c):
         mode, finite = c
-        p = AM.PreparedAction("tx", "prepare_send_eth", {"to": "0x" + "a" * 40, "wei": 1}, ("send",))
+        p = AM.PreparedAction("tx", "starknet_transfer", {"call": {"function": "transfer", "to": "0x00" + "a" * 62, "amount": "1"}}, ("send",))
         d = AM.digest(p)
         expires, now = {"nan_expiry": (float("nan"), finite), "nan_now": (finite + 10.0, float("nan")), "both": (float("nan"), float("nan"))}[mode]
         req = AM.ApprovalRequest(d, 0.0, expires, (), {}, "")
@@ -1504,14 +1467,14 @@ def _instrumented(fn):
 
 
 def _verify_text(shape: str, fam: str) -> str:
-    return {"prefix": fam + " send 1 ETH to bob", "suffix": "send 1 ETH to bob " + fam, "middle": "send 1 ETH " + fam + " to bob",
-            "possessive": "send 1 ETH to bob" + fam + "'s x", "arith": "send 1 ETH" + fam + "+ 2 to bob"}[shape]
+    return {"prefix": fam + " send 1 STRK to bob", "suffix": "send 1 STRK to bob " + fam, "middle": "send 1 STRK " + fam + " to bob",
+            "possessive": "send 1 STRK to bob" + fam + "'s x", "arith": "send 1 STRK" + fam + "+ 2 to bob"}[shape]
 
 
 def _verify_call(text):
-    i = text.index("1 ETH")
+    i = text.index("1 STRK")
     j = text.rindex("bob")
-    plan = {"kind": "plan", "steps": [{"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": i, "end": i + 5, "text": "1 ETH"}}},
+    plan = {"kind": "plan", "steps": [{"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": i, "end": i + 6, "text": "1 STRK"}}},
                                       {"id": "c", "op": "contact", "name": {"span": {"segment": 0, "start": j, "end": j + 3, "text": "bob"}}},
                                       {"id": "t", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "c"}, "amount": {"ref": "a"}}}]}
     return lambda: verify_pkg.verify(plan, [Segment(Source.USER, text)], CONTACTS)
@@ -1524,8 +1487,8 @@ def e2e_case(entry: str, family: str, n: int, shape: str) -> dict:
     fam = S.redos_string(family, n)
     from verify import sketch
     if entry == "merge":
-        orig, ans = {"answer": ("send ETH to bob", fam), "answer_num": ("send ETH to bob", "5 " + fam + " usdc"),
-                     "original": ("send ETH to bob " + fam, "0.01"), "currency": ("send 5" + fam + " to bob", "usdc"),
+        orig, ans = {"answer": ("send ETH to bob", fam), "answer_num": ("send ETH to bob", "5 " + fam + " strk"),
+                     "original": ("send ETH to bob " + fam, "0.01"), "currency": ("send 5" + fam + " to bob", "strk"),
                      "ordinal": ("send ETH to bob", fam)}[shape]
         ask = Ask("Which one: 1. alice 2. bob?", {"ordinal": ("recipient",), "currency": ("asset",)}.get(shape, ("amount",)), {})
         fn = lambda: _swallow(lambda: merge(orig, ans, ask, ["alice", "bob"], S.UNITS), NotMerged)
@@ -1599,10 +1562,10 @@ def r_e2e(base):
     run(base, case(), body, deadline=None)
 
 
-@prop("R.probe_verify_redos_budget", "R", "PROBE verify(): a 10,000-char user segment of '1'*n before 'send 1 ETH to bob' must finish < 0.5 s (trace._INLINE_ARITH_PREFIX / _RANGE_PREFIX)", "probe")
+@prop("R.probe_verify_redos_budget", "R", "PROBE verify(): a 10,000-char user segment of '1'*n before 'send 1 STRK to bob' must finish < 0.5 s (trace._INLINE_ARITH_PREFIX / _RANGE_PREFIX)", "probe")
 def r_verify_budget(base):
     def body(family):
-        text = S.redos_string(family, E2E_PROBE_CHARS) + " send 1 ETH to bob"
+        text = S.redos_string(family, E2E_PROBE_CHARS) + " send 1 STRK to bob"
         t = time.perf_counter()
         verify_pkg.verify(_verify_plan(text), [Segment(Source.USER, text)], CONTACTS)
         ms = (time.perf_counter() - t) * 1000
@@ -1614,8 +1577,8 @@ def r_verify_budget(base):
 
 
 def _verify_plan(text):
-    i, j = text.index("1 ETH"), text.rindex("bob")
-    return {"kind": "plan", "steps": [{"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": i, "end": i + 5, "text": "1 ETH"}}},
+    i, j = text.index("1 STRK"), text.rindex("bob")
+    return {"kind": "plan", "steps": [{"id": "a", "op": "amount", "value": {"span": {"segment": 0, "start": i, "end": i + 6, "text": "1 STRK"}}},
                                       {"id": "c", "op": "contact", "name": {"span": {"segment": 0, "start": j, "end": j + 3, "text": "bob"}}},
                                       {"id": "t", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "c"}, "amount": {"ref": "a"}}}]}
 

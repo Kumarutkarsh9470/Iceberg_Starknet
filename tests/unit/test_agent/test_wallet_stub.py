@@ -27,7 +27,7 @@ def test_stub_wallet_balance_self():
 def test_stub_wallet_balance_other():
     """A3: get_balance returns STUB_OTHER_BALANCE_WEI for other addresses."""
     w = StubWallet()
-    other = parse_address("0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")
+    other = parse_address("0x05e2fd4aafbf2987aca199ac6246a879beb9388ddf02ed376205804f72932b01")
     bal = w.get_balance(other)
     assert bal == Wei(STUB_OTHER_BALANCE_WEI)
 
@@ -35,7 +35,7 @@ def test_stub_wallet_balance_other():
 def test_stub_wallet_send_transaction_records():
     """A4: send_transaction appends to would_send."""
     w = StubWallet()
-    to = parse_address("0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")
+    to = parse_address("0x05e2fd4aafbf2987aca199ac6246a879beb9388ddf02ed376205804f72932b01")
     amt = Wei(10 ** 18)
     result = w.send_transaction(to, amt)
     assert len(w.would_send) == 1
@@ -47,7 +47,7 @@ def test_stub_wallet_send_multiple():
     """A5: send_transaction records multiple sends."""
     w = StubWallet()
     for i in range(3):
-        to = parse_address("0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")
+        to = parse_address("0x05e2fd4aafbf2987aca199ac6246a879beb9388ddf02ed376205804f72932b01")
         w.send_transaction(to, Wei(100 * (i + 1)))
     assert len(w.would_send) == 3
 
@@ -75,21 +75,19 @@ def test_stub_wallet_is_dataclass():
 
 
 def test_stub_own_balance_constants():
-    """A9: STUB_OWN_BALANCE_WEI is 2 ETH."""
+    """A9: STUB_OWN_BALANCE_WEI is 2 STRK."""
     assert STUB_OWN_BALANCE_WEI == 2 * 10 ** 18
 
 
 def test_stub_other_balance_constants():
-    """A10: STUB_OTHER_BALANCE_WEI is 5 ETH."""
+    """A10: STUB_OTHER_BALANCE_WEI is 5 STRK."""
     assert STUB_OTHER_BALANCE_WEI == 5 * 10 ** 18
 
 
 def test_stub_own_address_hex():
-    """A11: STUB_OWN_ADDRESS is a valid 20-byte hex address."""
+    """A11: STUB_OWN_ADDRESS is a valid Starknet address, written in full as the request reader takes it."""
     addr = parse_address(STUB_OWN_ADDRESS)
-    # Address.hex includes '0x' prefix, so 42 chars total
-    assert addr.hex.startswith("0x")
-    assert len(addr.hex) == 42  # 0x + 40 hex chars
+    assert addr.hex == STUB_OWN_ADDRESS and len(addr.hex) == 66   # 0x + 64 hex chars
 
 
 def test_load_address_book_returns_dict():

@@ -18,9 +18,9 @@ def pipeline(tmp_path, text, proposal, extra=()):
 
 
 def test_transfer_validated_inline_before_signer(tmp_path):
-    text = "send 0.1 ETH to bob"
+    text = "send 0.1 STRK to bob"
     steps = [{"id":"bob","op":"contact","name":{"span":{"segment":0,"text":"bob"}}},
-             {"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1"}},"unit":"ETH"},
+             {"id":"amt","op":"amount","value":{"span":{"segment":0,"text":"0.1"}},"unit":"STRK"},
              {"id":"pay","op":"call","fn":"send_transaction","args":{"to":{"ref":"bob"},"amount":{"ref":"amt"}}}]
     state, _, signer = pipeline(tmp_path, text, {"kind":"plan","steps":steps})
     assert state["wallet_review"]["review"]["value_wei"] == str(10**17)

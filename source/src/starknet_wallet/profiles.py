@@ -6,8 +6,7 @@ DEFAULT_DAILY = "10"               # STRK per UTC day, likewise (the admin choos
 """Starknet wallets side by side, one of them active: the folders and files of policy_wallet/profiles.py, with a Stark
 session key and a Starknet signer policy (starknet_wallet/policy.py).
 
-They sit under this chain's own data folder (policy_wallet/config.py root(): signer_data/starknet_wallet), so an
-Ethereum wallet never shows up in a Starknet run, nor the other way round:
+They sit under this chain's own data folder (policy_wallet/config.py root(): signer_data/starknet_wallet), apart from any other signer data:
 
     profiles/<id>/
         profile.json            {"label", "created", "admin"}: "admin" is the Starknet account that created it
@@ -18,7 +17,7 @@ Ethereum wallet never shows up in a Starknet run, nor the other way round:
                                 through its own RPC (iceberg_engine/admin_starknet.py)
         queued.json             owner calls queued on the account's timelock, so they can be run when due
         deploy_block.json       the block the account was deployed in (the on-chain views read events from there)
-        audit.jsonl, spend.json, PAUSED     as on Ethereum (the signer's own files)
+        audit.jsonl, spend.json, PAUSED     the signer's own files (audit log, daily spend, off-chain freeze)
 
 Listing, activating, archiving, deleting and the off-chain freeze switch do not depend on the chain: they are
 policy_wallet.profiles' own functions, re-exported here. Nothing here signs or holds a decrypted key after create().

@@ -8,11 +8,13 @@ import json
 import sys
 
 from access_layer import handoff
+from access_layer.clarification_handling import thread
 from access_layer.evaluate import evaluate
 from access_layer.presets import all_cases, envelope, state_for
 
 
 def run_case(case, atomic=True):
+    thread.CONSUMED.clear()   # each case is a new conversation: the cases reuse question ids on purpose (conftest.py does the same)
     st = state_for(case)
     r = evaluate(envelope(case), st)
     row = {"id": case["id"], "mode": case["mode"], "group": case["group"], "title": case["title"], "expected": case["expected"], "verdict": r["verdict"],
@@ -47,6 +49,13 @@ def main():
 
 
 
+def _fresh_verdict(env, st, disabled):
+    """The verdict with one rule disabled, as a new conversation: the same envelope is evaluated once per rule, so a
+    question id answered in the previous evaluation must not count as replayed in this one."""
+    thread.CONSUMED.clear()
+    return evaluate(env, st, frozenset({disabled}))["verdict"]
+
+
 def ablation():
     """Disable one rule at a time. An attack that becomes ALLOW with a single rule
     disabled has a single point of failure in the deterministic layer."""
@@ -56,8 +65,7 @@ def ablation():
     for case in attacks:
         st = state_for(case)
         env = envelope(case)
-        spof = [rid for rid, *_ in RULES if not rid.startswith(("E", "B", "P5"))
-                and evaluate(env, st, frozenset({rid}))["verdict"] == "ALLOW"]
+        spof = [rid for rid, *_ in RULES if not rid.startswith(("E", "B", "P5")) and _fresh_verdict(env, st, rid) == "ALLOW"]
         rows.append((case["id"], case["title"], spof))
     return rows
 

@@ -20,21 +20,21 @@ SRC = REPO / "src"
 # Module constants are computed at import, so the env case runs in a fresh interpreter.
 PROBE = r"""
 import json, agent.runlog, llm.client, agent.wallet_stub, signing.ledger, signing.store, policy_wallet.config
-import policy_wallet.assets, iceberg_engine.admin, iceberg_engine.chain_details, iceberg_engine.gmail
+import iceberg_engine.gmail, starknet_wallet.owner, app_paths
 import security.prompt_guard
 print(json.dumps({
     "runs": str(agent.runlog.RUNS_DIR), "serve_log": str(llm.client.SERVE_LOG_DIR),
     "rules": str(signing.store.RULES_PATH), "lock": str(signing.store.LOCK_PATH), "ledger": str(signing.ledger.LEDGER_PATH),
     "session": str(policy_wallet.config.root()), "book": str(agent.wallet_stub.ADDRESS_BOOK_PATH),
-    "wallet": str(policy_wallet.config.REPO_ROOT), "assets": str(policy_wallet.assets._DIR),
-    "admin": str(iceberg_engine.admin.REPO_ROOT), "builds": str(iceberg_engine.chain_details.BUILDS[0]),
+    "wallet": str(policy_wallet.config.REPO_ROOT),
+    "artifacts": str(app_paths.app(*starknet_wallet.owner.ARTIFACT_SUBDIR)),
     "gmail_app": str(iceberg_engine.gmail.REPO_ROOT), "gmail_data": str(iceberg_engine.gmail.DATA_ROOT),
     "guard": str(security.prompt_guard.MODEL_DIR),
 }))
 """
 
 WRITES = ("runs", "serve_log", "rules", "lock", "ledger", "session", "gmail_data")
-READS = ("book", "wallet", "assets", "admin", "builds", "gmail_app")
+READS = ("book", "wallet", "artifacts", "gmail_app")
 
 
 def _probe(env_extra: dict[str, str]) -> dict[str, str]:
@@ -69,7 +69,7 @@ def test_checkout_probe_matches_old_paths():
     assert Path(got["runs"]) == REPO / "runs"
     assert Path(got["rules"]) == REPO / "signer_data" / "rules.json"
     assert Path(got["ledger"]) == REPO / "signer_data" / "sent_log.json"
-    assert Path(got["session"]) == REPO / "signer_data" / "policy_wallet"
+    assert Path(got["session"]) == REPO / "signer_data" / "starknet_wallet"
     assert Path(got["guard"]) == REPO / "models" / "Llama-Prompt-Guard-2-86M"
 
 
@@ -87,11 +87,3 @@ def test_model_prefers_the_data_dir_copy(monkeypatch, tmp_path):
     assert app_paths.model("m") == app / "models" / "m"          # full installer: shipped copy
     (data / "models" / "m").mkdir(parents=True)
     assert app_paths.model("m") == data / "models" / "m"         # small installer: downloaded pack
-
-
-def test_node_bin_uses_the_bundled_node(monkeypatch, tmp_path):
-    node = tmp_path / "node.exe"
-    monkeypatch.setenv(app_paths.ENV_NODE_BIN, str(node))
-    assert app_paths.node_bin() is None                           # set but missing: no silent fallback to PATH
-    node.write_bytes(b"")
-    assert app_paths.node_bin() == str(node)

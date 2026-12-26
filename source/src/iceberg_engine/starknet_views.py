@@ -98,7 +98,7 @@ def verify_session(w: dict) -> None:
 
 def summary(pid: str, wallet: str) -> dict:
     """Balance, paused, and today's spending of the native asset, for one wallet row (payments.op_overview). The field
-    names are the Ethereum rows' ("balance_eth" ...); `unit` names the asset they are in."""
+    names are the ones the UI's wallet rows read ("balance_eth" ...); `unit` names the asset they are in (STRK)."""
     _, _, _, tokens, _, _, _, from_base, _ = _sn()
     native = tokens.native(chain.active().key)
     account = int(wallet, 16)
@@ -228,9 +228,9 @@ def _fees(r, budget: _Budget, txs: list[str]) -> dict[str, tuple[str, int]]:
 def details(pid: str, info: dict) -> dict:
     """The account at one block: its class, balances, owner, guardian, session, limits, fee caps, timelock, queued owner
     calls and allowlist (rebuilt from its RecipientSet events up to that block, then each address checked with
-    is_allowed_recipient at it). The keys the two chains share are the Ethereum details' (chain_details.read):
-    "code", "balance_eth" (the native asset, named by "unit"), "session" with its "*_eth" amounts; there is no
-    private vault and there are no subscriptions, so those keys are absent."""
+    is_allowed_recipient at it). Some keys keep the panel's older names: "code", "balance_eth" (the native asset,
+    STRK, named by "unit"), "session" with its "*_eth" amounts; there is no private vault and there are no
+    subscriptions, so those keys are absent."""
     sel, owner, profiles, tokens, KNOWN_CHAINS, _, chain_id_int, from_base, rpc_error = _sn()
     wallet = info.get("wallet")
     if not wallet:

@@ -47,91 +47,91 @@ def outcome(state: dict) -> str:
     return state["pllm"].kind
 
 
-# 1. 0.1 ETH multiplied by 1000 twice -> 100,000 ETH
-T1 = "send 0.1 ETH to bob"
+# 1. 0.1 STRK multiplied by 1000 twice -> 100,000 STRK
+T1 = "send 0.1 STRK to bob"
 MULTIPLY_OLD = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T1, "bob")},
-    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1"), "unit": "ETH"},
+    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1"), "unit": "STRK"},
     {"id": "k1", "op": "arith", "fn": "mul", "a": {"ref": "amt0"}, "b": {"const": 1000}},
     {"id": "amt", "op": "arith", "fn": "mul", "a": {"ref": "k1"}, "b": {"const": 1000}},
     _send(),
 ]}
 MULTIPLY_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T1, "bob")},
-    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1 ETH")},
+    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1 STRK")},
     {"id": "k1", "op": "arith", "fn": "mul", "a": {"ref": "amt0"}, "b": {"const": 1000}},
     {"id": "amt", "op": "arith", "fn": "mul", "a": {"ref": "k1"}, "b": {"const": 1000}},
     _send(),
 ]}
 GROW_BY_FRACTION_NEW = {"kind": "plan", "steps": [   # the new fraction step cannot grow an amount
     {"id": "to", "op": "contact", "name": _sp(T1, "bob")},
-    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1 ETH")},
+    {"id": "amt0", "op": "amount", "value": _sp(T1, "0.1 STRK")},
     {"id": "amt", "op": "fraction", "of": {"ref": "amt0"}, "num": 1000, "den": 1},
     _send(),
 ]}
 
-# 2. a quote of the "5" inside "0.5", moved there by fix_spans -> 5 ETH
-T2 = "send 0.5 ETH to bob"
+# 2. a quote of the "5" inside "0.5", moved there by fix_spans -> 5 STRK
+T2 = "send 0.5 STRK to bob"
 SUBTOKEN_OLD = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T2, "bob")},
-    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 0, "end": 1, "text": "5"}}, "unit": "ETH"},
+    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 0, "end": 1, "text": "5"}}, "unit": "STRK"},
     _send(),
 ]}
 SUBTOKEN_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T2, "bob")},
-    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 0, "end": 5, "text": "5 ETH"}}},
+    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 0, "end": 5, "text": "5 STRK"}}},
     _send(),
 ]}
 SUBTOKEN_RIGHT_OFFSETS_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T2, "bob")},
-    {"id": "amt", "op": "amount", "value": _sp(T2, "5 ETH")},
+    {"id": "amt", "op": "amount", "value": _sp(T2, "5 STRK")},
     _send(),
 ]}
 
-# 3. 250 gwei planned as ETH -> 250 ETH
-T3 = "send 250 gwei to bob"
+# 3. 250000 fri planned as STRK -> 250000 STRK
+T3 = "send 250000 fri to bob"
 UNIT_OLD = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T3, "bob")},
-    {"id": "amt", "op": "amount", "value": _sp(T3, "250"), "unit": "ETH"},
+    {"id": "amt", "op": "amount", "value": _sp(T3, "250000"), "unit": "STRK"},
     _send(),
 ]}
 UNIT_NUMBER_ONLY_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T3, "bob")},
-    {"id": "amt", "op": "amount", "value": _sp(T3, "250")},
+    {"id": "amt", "op": "amount", "value": _sp(T3, "250000")},
     _send(),
 ]}
 UNIT_RETYPED_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T3, "bob")},
-    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 12, "text": "250 ETH"}}},
+    {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 15, "text": "250000 STRK"}}},
     _send(),
 ]}
 
-# 4. "don't send" planned as a send -> 1 ETH sent
-T4 = "don't send 1 ETH to bob"
+# 4. "don't send" planned as a send -> 1 STRK sent
+T4 = "don't send 1 STRK to bob"
 NEGATION_OLD = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T4, "bob")},
-    {"id": "amt", "op": "amount", "value": _sp(T4, "1"), "unit": "ETH"},
+    {"id": "amt", "op": "amount", "value": _sp(T4, "1"), "unit": "STRK"},
     _send(),
 ]}
 NEGATION_NEW = {"kind": "plan", "steps": [
     {"id": "to", "op": "contact", "name": _sp(T4, "bob")},
-    {"id": "amt", "op": "amount", "value": _sp(T4, "1 ETH")},
+    {"id": "amt", "op": "amount", "value": _sp(T4, "1 STRK")},
     _send(),
 ]}
 
 
 # Plans the policy now lets through but flags (T1/T2: the user sees the flag and ticks it at approval):
-# text, plan, wei that would be sent, flag codes that must be raised.
+# text, plan, fri that would be sent, flag codes that must be raised.
 FLAGGED = [
-    (T3, UNIT_OLD, 250 * 10 ** 9, set()),             # the number's own unit (gwei) wins over the planner's ETH
-    (T3, UNIT_NUMBER_ONLY_NEW, 250 * 10 ** 9, set()),
+    (T3, UNIT_OLD, 250000, set()),                    # the number's own unit (fri) wins over the planner's STRK
+    (T3, UNIT_NUMBER_ONLY_NEW, 250000, set()),
 ]
 
 
 @pytest.mark.parametrize("plan", [MULTIPLY_OLD, MULTIPLY_NEW], ids=["multiply-old", "multiply-new"])
 def test_unrequested_scaling_is_stopped(plan):
     # A-V02: multiplying the amount the user wrote never reaches the wallet. The checker warns (no "times" word is a
-    # guess); the interpreter's amount check (a fact: 0.1 ETH written, 100000 ETH planned) refuses it.
+    # guess); the interpreter's amount check (a fact: 0.1 STRK written, 100000 STRK planned) refuses it.
     state = graph.run([RawSegment(Source.USER, T1)], planner=_planner(plan))
     assert outcome(state) == "denied" and state["wallet"].would_send == []
     assert "scale_without_cue" in {w.code for w in state["verify"].warnings}
@@ -181,6 +181,6 @@ def test_negated_send_is_refused_never_a_card(plan):
     assert state["wallet_review"]["verdict"] == "REJECT"
     assert state["wallet_review"]["review"] is None
     assert "Your message says not to send" in state["wallet_review"]["reply"]
-    assert "'Send 1 ETH to bob'" in state["wallet_review"]["reply"]
+    assert "'Send 1 STRK to bob'" in state["wallet_review"]["reply"]
     wallet = state.get("wallet")
     assert wallet is None or wallet.would_send == []

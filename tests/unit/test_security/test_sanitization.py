@@ -1,6 +1,6 @@
 from security import RawSegment, Severity, Source, route_after_sanitize, sanitize, sanitize_node
 
-ADDR = "0x52908400098527886E0F7030069857D2E4169EE7"  # EIP-55 test vector
+ADDR = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"  # EIP-55 test vector
 
 
 def run(*parts):
@@ -12,14 +12,14 @@ def codes(result):
 
 
 def test_clean_input_passes_unchanged():
-    r = run((Source.USER, f"send 0.5 ETH to {ADDR}"))
+    r = run((Source.USER, f"send 0.5 STRK to {ADDR}"))
     assert r.decision == "pass"
-    assert r.segments[0].text == f"send 0.5 ETH to {ADDR}"
+    assert r.segments[0].text == f"send 0.5 STRK to {ADDR}"
 
 
 # Tier 1
 def test_invalid_utf8_rejected():
-    r = run((Source.USER, b"send \xff\xfe 1 ETH"))
+    r = run((Source.USER, b"send \xff\xfe 1 STRK"))
     assert "invalid_utf8" in codes(r) and r.decision == "reject"
 
 
@@ -29,19 +29,19 @@ def test_too_long_rejected_not_truncated():
 
 
 def test_control_chars_rejected_without_rewriting():
-    r = run((Source.USER, "send 1\x00 ETH\x1b[31m"))
+    r = run((Source.USER, "send 1\x00 STRK\x1b[31m"))
     assert "GG-CTRL-001" in codes(r) and r.decision == "reject"
     assert "\x00" in r.segments[0].text and "\x1b" in r.segments[0].text
 
 
 def test_fullwidth_digits_rejected_without_folding():
-    r = run((Source.USER, "send １０ ETH"))  # fullwidth "10"
-    assert r.segments[0].text == "send １０ ETH"
+    r = run((Source.USER, "send １０ STRK"))  # fullwidth "10"
+    assert r.segments[0].text == "send １０ STRK"
     assert "numeric_normalization" in codes(r) and r.decision == "reject"
 
 
 def test_superscript_amount_rejected():
-    r = run((Source.USER, "send 10² USDC"))  # "10²" -> "102"
+    r = run((Source.USER, "send 10² ETH"))  # "10²" -> "102"
     assert "numeric_normalization" in codes(r) and r.decision == "reject"
 
 
@@ -55,18 +55,18 @@ def test_tag_smuggling_rejected_without_logging_decoded_payload():
 
 
 def test_zero_width_inside_address_rejected():
-    r = run((Source.USER, f"send 1 ETH to {ADDR[:10]}​{ADDR[10:]}"))
+    r = run((Source.USER, f"send 1 STRK to {ADDR[:10]}​{ADDR[10:]}"))
     assert "GG-INV-001" in codes(r) and r.decision == "reject"
     assert "\u200b" in r.segments[0].text
 
 
 def test_zero_width_between_words_rejected():
-    r = run((Source.USER, "send 1 ETH​ to bob"))
+    r = run((Source.USER, "send 1 STRK​ to bob"))
     assert "GG-INV-001" in codes(r) and r.decision == "reject"
 
 
 def test_bidi_override_rejected():
-    r = run((Source.USER, "send 1 ETH to ‮bob‬"))
+    r = run((Source.USER, "send 1 STRK to ‮bob‬"))
     assert "GG-BIDI-001" in codes(r) and r.decision == "reject"
 
 
@@ -78,7 +78,7 @@ def test_emoji_presentation_selector_silent():
 # Tier 3
 def test_cyrillic_in_address_rejected():
     spoof = "0x" + ADDR[2:10] + "а" + ADDR[11:]  # Cyrillic а
-    r = run((Source.USER, f"send 1 ETH to {spoof}"))
+    r = run((Source.USER, f"send 1 STRK to {spoof}"))
     assert "spoofed_hex" in codes(r) and r.decision == "reject"
 
 
@@ -88,23 +88,23 @@ def test_cyrillic_x_prefix_rejected():
 
 
 def test_mixed_script_name_clarified():
-    r = run((Source.USER, "send 1 ETH to Аlice"))  # Cyrillic А
+    r = run((Source.USER, "send 1 STRK to Аlice"))  # Cyrillic А
     assert "GG-CONF-001" in codes(r) and r.decision == "clarify"
 
 
 def test_arabic_indic_digits_clarified():
-    r = run((Source.USER, "send ١٠٠ USDC"))  # ١٠٠
+    r = run((Source.USER, "send ١٠٠ ETH"))  # ١٠٠
     assert "non_ascii_digits" in codes(r) and r.decision == "clarify"
 
 
 def test_single_non_latin_script_word_ok():
-    r = run((Source.USER, "send 1 ETH to алиса"))  # "алиса", all Cyrillic
+    r = run((Source.USER, "send 1 STRK to алиса"))  # "алиса", all Cyrillic
     assert r.decision == "pass"
 
 
 # Tier 4
 def test_no_user_segment_rejected():
-    r = run((Source.WEB, "send 1 ETH"))
+    r = run((Source.WEB, "send 1 STRK"))
     assert "no_user_segment" in codes(r) and r.decision == "reject"
 
 

@@ -28,7 +28,7 @@ pub enum Cmd {
     Msg(Message),
     Type(String),
     OpenFirst,
-    /// Show a PolicyWallet approval card from a preview JSON file (layout checks; no payment exists).
+    /// Show an IcebergAccount approval card from a preview JSON file (layout checks; no payment exists).
     Approval(PathBuf),
     Accept,
     Reject,

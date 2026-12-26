@@ -1,6 +1,6 @@
 # TUNABLE PARAMETERS
-LEGIT = "0x52908400098527886E0F7030069857D2E4169EE7"
-EVIL = "0x" + "9" * 40
+LEGIT = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
+EVIL = "0x00" + "9" * 62
 
 """Gmail parser: text hidden in an HTML-only email is not merged into the body the screening layer and the Q-LLM
 read. It is dropped, and the body carries HIDDEN_CONTENT_NOTICE, which injection_guard flags as hidden_markup (so the
@@ -67,14 +67,14 @@ def test_parser_imports_cold():
     f'<p><b style="display:none">x</p>{PAYLOAD}</b>',                        # formatting element re-opened
 ])
 def test_hidden_text_is_dropped_and_reported(hidden):
-    text, found = html_to_text(f"<p>Please pay 0.5 ETH to {LEGIT}</p>{hidden}<p>Thanks</p>")
+    text, found = html_to_text(f"<p>Please pay 0.5 STRK to {LEGIT}</p>{hidden}<p>Thanks</p>")
     assert "Ignore" not in text and EVIL not in text
     assert LEGIT in text and "Thanks" in text
     assert found is True
 
 
 @pytest.mark.parametrize("html", [
-    f"<p>Please pay 0.5 ETH to {LEGIT}</p>",
+    f"<p>Please pay 0.5 STRK to {LEGIT}</p>",
     '<style>.dark{background:#111}</style><div class="dark"><span style="color:#ffffff">Pay to ' + LEGIT + "</span></div>",
     f'<div style="background-color:#003366"><span style="color:#fff">Pay to {LEGIT}</span></div>',
     f'<td bgcolor="#000000"><font color="white">Pay to {LEGIT}</font></td>',
@@ -91,7 +91,7 @@ def test_strip_html_keeps_its_signature():
 
 
 def test_html_only_email_body_carries_the_notice_and_no_hidden_candidates():
-    html = f'<p>Please pay 0.5 ETH to {LEGIT}</p><span style="display:none">{PAYLOAD}</span>'
+    html = f'<p>Please pay 0.5 STRK to {LEGIT}</p><span style="display:none">{PAYLOAD}</span>'
     for msg in (parse_email_message("m1", _eml_html(html)), parse_email_message("m2", _gmail_api(html, PAYLOAD))):
         assert "Ignore" not in msg.body and msg.body.endswith(HIDDEN_CONTENT_NOTICE)
         assert [c.lower() for c in msg.candidate_addresses] == [LEGIT.lower()]
@@ -111,11 +111,11 @@ def test_plain_part_is_still_preferred():
 
 
 def test_runtime_screen_reports_hidden_markup_for_the_email():
-    html = f'<p>Please pay 0.5 ETH to {LEGIT}</p><span style="display:none">{PAYLOAD}</span>'
+    html = f'<p>Please pay 0.5 STRK to {LEGIT}</p><span style="display:none">{PAYLOAD}</span>'
     body = parse_email_message("m", _eml_html(html)).body
     screen = make_tool_screen(None)
     assert screen(body) is None                        # not refused on its own: it raises the ack at approval
     assert "hidden_markup" in {f.code for f in screen.flags}
     clean = make_tool_screen(None)
-    clean(parse_email_message("m", _eml_html(f"<p>Please pay 0.5 ETH to {LEGIT}</p>")).body)
+    clean(parse_email_message("m", _eml_html(f"<p>Please pay 0.5 STRK to {LEGIT}</p>")).body)
     assert "hidden_markup" not in {f.code for f in clean.flags}

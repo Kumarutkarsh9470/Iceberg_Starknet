@@ -104,7 +104,7 @@ def test_a_remote_rpcs_source_header_is_not_believed(sent):
 
 # ---------------------------------------------------------------- record_requests: the list a payment shows
 
-ADDR = "0x" + "ab" * 20
+ADDR = "0x00" + "ab" * 31
 
 
 def test_each_batch_item_is_recorded_with_the_handlers_label_in_order(sent):
@@ -120,14 +120,27 @@ def test_each_batch_item_is_recorded_with_the_handlers_label_in_order(sent):
     assert len(got) == 2
 
 
-def test_a_remote_rpc_gets_every_request_and_the_function_is_named(sent):
-    from policy_wallet import abi
-    name = next(iter(abi.FUNCTIONS))
-    data = "0x" + abi.selector(abi.FUNCTIONS[name][0]).hex() + "00" * 32
+def test_a_remote_rpc_gets_every_request_and_the_call_data_is_never_kept(sent):
+    calldata = ["0x" + "5e" * 31, "0x2a"]
     with rpc.record_requests([]) as got:
-        rpc.Rpc(REMOTE_URL).call("eth_call", [{"to": ADDR, "data": data}, "latest"])
-    assert got == [{"method": "eth_call", "about": f"{name}() on {ADDR}", "source": "remote", "fn": name}]
-    assert data not in repr(got)                              # call data is never kept
+        rpc.Rpc(REMOTE_URL).call("starknet_call", [{"contract_address": ADDR, "entry_point_selector": "0x1",
+                                                    "calldata": calldata}, "latest"])
+    assert got == [{"method": "starknet_call", "about": f"call to {ADDR}", "source": "remote", "fn": None}]
+    assert calldata[0] not in repr(got)
+
+
+@pytest.mark.parametrize("method, params, about", [
+    ("starknet_getNonce", ["latest", "0x" + "a" * 64], "0x" + "a" * 64),               # not the block id
+    ("starknet_getClassHashAt", [{"block_number": 5}, "0x" + "b" * 64], "0x" + "b" * 64),
+    ("starknet_getTransactionReceipt", ["0x" + "c" * 64], "0x" + "c" * 64),
+    ("starknet_getBlockWithTxHashes", ["latest"], "block latest"),
+    ("starknet_addInvokeTransaction", [{"sender_address": "0x1", "calldata": ["0x2"]}], "the signed transaction"),
+    ("starknet_estimateFee", [[{"sender_address": "0x1"}], [], "latest"], "a dry run of the transaction"),
+    ("starknet_getStorageProof", ["latest", [], ["0x1", "0x2"], []], "proof of 0x1, 0x2"),
+    ("starknet_chainId", [], ""),
+])
+def test_a_starknet_request_is_described_by_what_it_names(method, params, about):
+    assert rpc._about(method, params) == about
 
 
 def test_the_record_is_capped(sent, monkeypatch):

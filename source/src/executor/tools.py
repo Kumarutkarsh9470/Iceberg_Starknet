@@ -142,11 +142,11 @@ def _annotate_addresses(text: Any, contacts: Mapping[str, Any]) -> Any:
     never blocks, and the text around the address is unchanged."""
     if not isinstance(text, str) or "0x" not in text:
         return text
-    from access_layer.helpers import lookalike
-    book = {str(a).lower(): name for name, a in contacts.items()}
+    from access_layer.helpers import _canon, lookalike
+    book = {_canon(str(a)): name for name, a in contacts.items()}
 
     def tag(m: re.Match) -> str:
-        addr = m.group().lower()
+        addr = _canon(m.group())     # with or without leading zeros, in any case: the same address
         if addr in book:
             note = NOTE_KNOWN.format(name=book[addr])
         else:

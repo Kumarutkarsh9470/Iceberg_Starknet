@@ -18,6 +18,3 @@ def _fresh_answered_questions():
     yield
     thread.CONSUMED.clear()
 
-
-def pytest_configure(config):
-    config.addinivalue_line("markers", "fork: needs the local anvil mainnet fork (started automatically if anvil is installed)")

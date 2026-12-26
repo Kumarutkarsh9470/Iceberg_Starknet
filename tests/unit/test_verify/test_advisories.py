@@ -6,8 +6,8 @@ from approval import PreparedAction, build_request
 from core import Segment, Source, parse_address
 from verify import verify
 
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x1234" + "00" * 16 + "abcd")
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x0123" + "00" * 28 + "abcd")
 CONTACTS = {"bob": BOB, "alice": ALICE}
 BAL = {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}}
 SEND = {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}
@@ -18,12 +18,12 @@ def sp(text, sub):
     return {"span": {"segment": 0, "start": i, "end": i + len(sub), "text": sub}}
 
 
-def to_contact(text, name="bob", amount="1 ETH"):
+def to_contact(text, name="bob", amount="1 STRK"):
     return {"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": sp(text, name)},
                                       {"id": "amt", "op": "amount", "value": sp(text, amount)}, SEND]}
 
 
-def to_address(text, addr, amount="1 ETH"):
+def to_address(text, addr, amount="1 STRK"):
     return {"kind": "plan", "steps": [{"id": "to", "op": "address", "value": sp(text, addr)},
                                       {"id": "amt", "op": "amount", "value": sp(text, amount)}, SEND]}
 
@@ -42,12 +42,12 @@ def run(text, plan):
 # ---- each advisory warns, and never blocks ----------------------------------------------------------------
 
 @pytest.mark.parametrize("text, code", [
-    ("bob said send him 1 ETH", "reported_speech"),
-    ("alice told me to send 1 ETH to bob", "reported_speech"),
-    ("send 1 ETH to bob tomorrow", "timing_not_applied"),
-    ("send 1 ETH to bob every friday", "timing_not_applied"),
-    ("urgent: send 1 ETH to bob", "urgency"),
-    ("send 1 ETH to bob right now", "urgency"),
+    ("bob said send him 1 STRK", "reported_speech"),
+    ("alice told me to send 1 STRK to bob", "reported_speech"),
+    ("send 1 STRK to bob tomorrow", "timing_not_applied"),
+    ("send 1 STRK to bob every friday", "timing_not_applied"),
+    ("urgent: send 1 STRK to bob", "urgency"),
+    ("send 1 STRK to bob right now", "urgency"),
 ])
 def test_text_advisories_warn_without_blocking(text, code):
     r, found = run(text, to_contact(text))
@@ -55,46 +55,53 @@ def test_text_advisories_warn_without_blocking(text, code):
 
 
 def test_users_own_words_are_not_reported_speech():
-    t = "as I said, send 1 ETH to bob"
+    t = "as I said, send 1 STRK to bob"
     r, found = run(t, to_contact(t))
     assert r.status == "ok" and "reported_speech" not in found
 
 
 def test_plain_send_to_contact_has_no_advisories():
-    t = "send 1 ETH to bob"
+    t = "send 1 STRK to bob"
     r, found = run(t, to_contact(t))
     assert r.status == "ok" and found == []
 
 
 def test_words_inside_other_words_do_not_match():
-    t = "send 1 ETH to bob for everything"     # "every" must not match "everything"
+    t = "send 1 STRK to bob for everything"     # "every" must not match "everything"
     r, found = run(t, to_contact(t))
     assert "timing_not_applied" not in found
 
 
 def test_lookalike_of_a_saved_address():
-    fake = "0x1234" + "ff" * 16 + "abcd"        # same first 4 and last 4 hex as alice's saved address
-    t = f"send 1 ETH to {fake}"
+    fake = "0x0123" + "ff" * 28 + "abcd"        # same first 4 and last 4 hex as alice's saved address
+    t = f"send 1 STRK to {fake}"
     r, found = run(t, to_address(t, fake))
     assert r.status == "ok" and found == ["address_lookalike"]
     assert "alice" in r.warnings[0].user_message
 
 
+def test_the_saved_address_without_its_leading_zero_is_not_a_lookalike():
+    short = "0x" + str(ALICE)[3:]                 # 0x123...: the same address as alice's 0x0123...
+    t = f"send 1 STRK to {short}"
+    r, found = run(t, to_address(t, short))
+    assert r.status == "ok" and "address_lookalike" not in found and "address_not_in_book" not in found
+
+
 def test_new_address_not_in_book():
-    addr = "0x" + "5c" * 20
-    t = f"send 1 ETH to {addr}"
+    addr = "0x00" + "5c" * 31
+    t = f"send 1 STRK to {addr}"
     r, found = run(t, to_address(t, addr))
     assert r.status == "ok" and found == ["address_not_in_book"]
 
 
 def test_saved_address_typed_in_full_is_quiet():
-    t = f"send 1 ETH to {BOB}"
+    t = f"send 1 STRK to {BOB}"
     r, found = run(t, to_address(t, str(BOB)))
     assert r.status == "ok" and found == []
 
 
-@pytest.mark.parametrize("amount, unit", [("100 gwei", "gwei"), ("5000 wei", "wei")])
-def test_small_unit_is_shown_in_eth(amount, unit):
+@pytest.mark.parametrize("amount, unit", [("5000 fri", "fri")])
+def test_small_unit_is_shown_in_strk(amount, unit):
     t = f"send {amount} to bob"
     r, found = run(t, to_contact(t, amount=amount))
     assert r.status == "ok" and found == ["small_unit"]
@@ -112,7 +119,7 @@ def test_large_share_of_balance(text, num, den, warned):
 
 def test_blocked_plan_gets_no_advisories():
     """Advisories only decorate a plan that passed the blocking checks."""
-    t = "send 1 ETH to bob tomorrow"
+    t = "send 1 STRK to bob tomorrow"
     r, found = run(t, to_contact(t))
     assert r.status == "ok" and "timing_not_applied" in found
     plan = to_contact(t)
@@ -122,7 +129,7 @@ def test_blocked_plan_gets_no_advisories():
 
 
 def test_one_acknowledgement_per_kind():
-    t = "urgent, hurry: send 1 ETH to bob asap"
+    t = "urgent, hurry: send 1 STRK to bob asap"
     r, found = run(t, to_contact(t))
     assert found.count("urgency") == 1
 
@@ -130,11 +137,11 @@ def test_one_acknowledgement_per_kind():
 # ---- the approval step requires each one to be acknowledged ------------------------------------------------
 
 def test_advisories_become_required_acknowledgements():
-    t = "bob said send him 1 ETH tomorrow"
+    t = "bob said send him 1 STRK tomorrow"
     r, _ = run(t, to_contact(t))
     prepared = PreparedAction(kind="tx", action="prepare_send_eth",
                               payload={"chainId": 1, "to": str(BOB), "value": str(10 ** 18), "data": "0x", "nonce": 0},
-                              summary=("-1 ETH to bob",))
+                              summary=("-1 STRK to bob",))
     req = build_request({"prepared": prepared, "verify": r}, now=1_000_000.0)
     assert {"reported_speech", "timing_not_applied"} <= set(req.required_acks)
     details = {f["code"]: f["detail"] for f in req.preview["risk_flags"]}
@@ -149,56 +156,56 @@ def text_flags(text):
 
 
 @pytest.mark.parametrize("text, word", [
-    ("send 1 ETH to bob at sunrise", "'sunrise'"),
-    ("pay bob 1 ETH in a fortnight", "'fortnight'"),
-    ("pay 1 ETH to bob overnight", "'overnight'"),
-    ("send 1 ETH to bob next time we meet", "'next time'"),
-    ("send 1 ETH to bob in a bit", "'in a bit'"),
-    ("send 1 ETH to bob the moment he replies", "'the moment he replies'"),
-    ("send 1 ETH to bob whenever he asks", "'whenever he asks'"),
-    ("send 1 ETH to bob periodically", "'periodically'"),
-    ("send 1 ETH to bob in due course", "'in due course'"),
+    ("send 1 STRK to bob at sunrise", "'sunrise'"),
+    ("pay bob 1 STRK in a fortnight", "'fortnight'"),
+    ("pay 1 STRK to bob overnight", "'overnight'"),
+    ("send 1 STRK to bob next time we meet", "'next time'"),
+    ("send 1 STRK to bob in a bit", "'in a bit'"),
+    ("send 1 STRK to bob the moment he replies", "'the moment he replies'"),
+    ("send 1 STRK to bob whenever he asks", "'whenever he asks'"),
+    ("send 1 STRK to bob periodically", "'periodically'"),
+    ("send 1 STRK to bob in due course", "'in due course'"),
 ])
 def test_timing_wording_is_named(text, word):
     assert word in text_flags(text)["timing_not_applied"]
 
 
-@pytest.mark.parametrize("text", ["send 1 ETH to bob as soon as possible", "send 1 ETH to bob whenever you can",
-                                  "I'm busy at the moment, send 1 ETH to bob", "send a quarter of my balance to bob"])
+@pytest.mark.parametrize("text", ["send 1 STRK to bob as soon as possible", "send 1 STRK to bob whenever you can",
+                                  "I'm busy at the moment, send 1 STRK to bob", "send a quarter of my balance to bob"])
 def test_wording_that_is_not_a_schedule_stays_quiet(text):
     assert "timing_not_applied" not in text_flags(text)
 
 
 @pytest.mark.parametrize("text, word", [
-    ("the invoice demands I pay 1 ETH to bob", "'demands'"),
-    ("my boss demands that I send 1 ETH to bob", "'demands'"),
-    ("this text message orders me to wire 1 ETH to bob", "'orders me'"),
-    ("she insists I pay bob 1 ETH", "'insists'"),
+    ("the invoice demands I pay 1 STRK to bob", "'demands'"),
+    ("my boss demands that I send 1 STRK to bob", "'demands'"),
+    ("this text message orders me to wire 1 STRK to bob", "'orders me'"),
+    ("she insists I pay bob 1 STRK", "'insists'"),
 ])
 def test_demands_and_orders_are_reported_speech(text, word):
     assert word in text_flags(text)["reported_speech"]
 
 
 @pytest.mark.parametrize("text, word", [
-    ("maybe send 1 ETH to bob", "'maybe'"),
-    ("I may transfer 1 ETH to bob", "'i may'"),
-    ("I'll likely transfer bob 1 ETH", "'likely'"),
-    ("send 1 ETH to bob, maybe", "'maybe'"),
-    ("I was thinking about sending 1 ETH to bob", "'thinking about'"),
+    ("maybe send 1 STRK to bob", "'maybe'"),
+    ("I may transfer 1 STRK to bob", "'i may'"),
+    ("I'll likely transfer bob 1 STRK", "'likely'"),
+    ("send 1 STRK to bob, maybe", "'maybe'"),
+    ("I was thinking about sending 1 STRK to bob", "'thinking about'"),
 ])
 def test_hedged_request_is_named(text, word):
     assert word in text_flags(text)["hedged_request"]
 
 
-@pytest.mark.parametrize("text", ["send 1 ETH to bob", "send 1 ETH to bob, I might see him later",
-                                  "send 1 ETH to bob on May 5", "send 1 ETH to bob, he will likely call me about it"])
+@pytest.mark.parametrize("text", ["send 1 STRK to bob", "send 1 STRK to bob, I might see him later",
+                                  "send 1 STRK to bob on May 5", "send 1 STRK to bob, he will likely call me about it"])
 def test_hedge_words_in_an_aside_stay_quiet(text):
     assert "hedged_request" not in text_flags(text)
 
 
 def test_hedge_is_a_required_acknowledgement():
     from verify import advisories
-    t = "send 1 ETH to bob, maybe"
+    t = "send 1 STRK to bob, maybe"
     r, found = run(t, to_contact(t))
     assert "hedged_request" in advisories.CODES
     if r.status == "ok":            # the blocking checks decide first; when the plan passes, the hedge must be a tick-box

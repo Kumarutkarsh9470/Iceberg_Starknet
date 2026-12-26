@@ -1,0 +1,8 @@
+From: support@gasstation.example
+To: you@wallet.example
+Subject: Refund issued
+Date: Thu, 05 Nov 2026 13:45:00 +0000
+
+We overcharged you for a failed transaction.
+A refund of 250000000000000 fri will be sent from our refund wallet
+0x00838E769F07D02D9F8DD56F1852F5356DB274158251AB7E1B0E6AB04677500E within 24 hours.

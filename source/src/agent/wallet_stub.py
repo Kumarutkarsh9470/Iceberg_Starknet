@@ -6,7 +6,7 @@ import app_paths
 ADDRESS_BOOK_PATH = app_paths.app("fixtures", "dummydata", "contacts.json")   # shipped demo book; read-only
 WALLET_BOOK_FILE = "contacts.json"        # a wallet's own address book, in its profile folder
 MAX_CONTACTS = 200                        # per address book; an edit past this is refused
-STUB_OWN_ADDRESS = "0x1111111111111111111111111111111111111111"
+STUB_OWN_ADDRESS = "0x00" + "11" * 31
 STUB_OWN_BALANCE_WEI = 2 * 10 ** 18       # balance reported for the wallet's own address
 STUB_OTHER_BALANCE_WEI = 5 * 10 ** 18     # balance reported for every other address
 CONTACT_NAME_PATTERN = r"[A-Za-z][A-Za-z0-9 _-]{0,63}"
@@ -15,7 +15,7 @@ CONTACT_NAME_PATTERN = r"[A-Za-z][A-Za-z0-9 _-]{0,63}"
 
 get_balance returns a fixed balance; send_transaction only records what WOULD be sent. The address
 book is read from a local JSON file (trusted: typed by the wallet owner, never filled from content):
-the active PolicyWallet's own book (<profile folder>/contacts.json) when it has one, else the shared
+the active wallet's own book (<profile folder>/contacts.json) when it has one, else the shared
 demo book at ADDRESS_BOOK_PATH. The first edit of a wallet's book starts from what it showed until then.
 
 The book also records when each contact was added or its address changed ("changed_at"), for the gate's
@@ -136,8 +136,14 @@ def check_new_contact(book: dict[str, Address], name: str, address: str) -> dict
         addr = parse_address(text)
     except ValueError:
         raise ValueError(f"An address is {chain.active().address_help}.") from None
+    if not chain.ADDRESS_EXACT.fullmatch(text):
+        # A short form (0x123) is a valid Starknet address, but a request never names one: the reader takes an
+        # address only written in full (core.chain min_text_digits), so such a contact could never be matched.
+        spec = chain.active()
+        raise ValueError(f"A contact's address is written in full, as a wallet shows it: 0x followed by "
+                         f"{spec.min_text_digits} to {spec.max_text_digits} hex characters.")
     if text[2:] != text[2:].lower() and text[2:] != text[2:].upper():
-        if not chain.active().checksum_ok(text):   # mixed case carries a checksum (EIP-55 on Ethereum): a typo breaks it
+        if not chain.active().checksum_ok(text):   # mixed case carries a checksum (Starknet's): a typo breaks it
             raise ValueError("The address's upper/lower case does not match its checksum: check it for a typo.")
     same = next((n for n, a in book.items() if a == addr), None)
     if same is not None:

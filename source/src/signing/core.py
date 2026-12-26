@@ -3,7 +3,7 @@
 Holds the independent PolicyEngine (Cedar rulebook), Send Ledger and pending rule proposals.
 Called directly by the deterministic interpreter and trusted UI via hardwired Python method
 calls—no localhost server, no IPC sockets, no session keys, and no HMAC challenge-response
-protocol. The PolicyWallet signer signs real transactions; execute_transaction() here only
+protocol. The Starknet session signer signs real transactions; execute_transaction() here only
 records a simulated send (tests and offline runs).
 
 Security invariants:
@@ -428,7 +428,7 @@ class TransactionSecurityModule:
         """Validate arguments, enforce policy + human approval under write lock, and record a simulated send.
 
         The exact ValidatedTransaction checked by PolicyEngine is minted into an ApprovedTransaction; the
-        returned tx_hash is "SIMULATED:<digest prefix>" (nothing is broadcast: the PolicyWallet signer sends
+        returned tx_hash is "SIMULATED:<digest prefix>" (nothing is broadcast: the Starknet session signer sends
         real transactions).
         """
         with self._write():

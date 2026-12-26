@@ -1,4 +1,4 @@
-.PHONY: engine-dev native engine-module test-compile strip clean check tor-run
+.PHONY: engine-dev native engine-module test-compile strip clean check
 
 BUILD_DIR := build
 # Must be the same interpreter PyO3 links against (PYO3_PYTHON); the compiled module is ABI-specific.
@@ -69,7 +69,3 @@ check:
 	@$(PYTHON) -c "import transformers; print('transformers OK')"
 	@$(PYTHON) -m nuitka --version >/dev/null 2>&1 && echo "Nuitka OK" || (echo "Nuitka NOT FOUND" && exit 1)
 	@echo "=== All checks passed ==="
-# The Tor client the app expects (packaging/tor/README.md), started by hand. Keep its data between runs.
-tor-run:
-	mkdir -p -m 700 target/tor-state/tor
-	tor -f packaging/tor/torrc --DataDirectory "$(CURDIR)/target/tor-state/tor"

@@ -1,14 +1,12 @@
 """Regression tests for the policy / signing / bridge findings of bugs/stage5-7_report.md (layers B and C),
 bugs/stage6-7_execution_report.md and bugs/stage5_verification_report.md (S5-X01/X02). No network: fakes, temp
-dirs and a local 127.0.0.1 socket only. The real-chain signer tests are tests/test_policy_wallet/test_signer_hardening.py.
+dirs and a local 127.0.0.1 socket only. The real-chain signer tests are tests/unit/test_starknet/test_signer_devnet.py.
 """
 
 # TUNABLE PARAMETERS
 ETH = 10 ** 18
 
 import http.client
-import json
-import time
 
 import pytest
 
@@ -16,9 +14,8 @@ from bridge import CedarConnector
 from core import Label, Labeled, Wei, parse_address
 from signing import Ledger, PolicyEngine, PolicyError, TransactionSecurityModule, make_resolver, parse_rule
 
-BOB = parse_address("0x2222222222222222222222222222222222222222")
-STRANGER = parse_address("0x9999999999999999999999999999999999999999")
-USDC = "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+BOB = parse_address("0x07745314187afcaca8c1531ed08571407ee37cffa787a4264fedf355caaa2c7e")
+STRANGER = parse_address("0x045bfce5f033057e57dcf44aca16239dd401b69a2b881321533f99b1135d930c")
 CONTACTS = {"bob": BOB}
 
 
@@ -27,8 +24,8 @@ def _rule(*conds):
 
 
 def _value(op, eth):
-    return {"field_source": "ethereum_transaction", "field": "value", "operator": op,
-            "value": {"amount": str(eth), "unit": "ETH"}}
+    return {"field_source": "transaction", "field": "value", "operator": op,
+            "value": {"amount": str(eth), "unit": "STRK"}}
 
 
 def _module(*rules):
@@ -96,68 +93,16 @@ def test_g01_unreadable_history_is_refused_not_empty(monkeypatch):
     assert out["code"] == "HISTORY_UNAVAILABLE"
 
 
-# ---------------------------------------------------------------- signing.contract_actions
-
-def _call(selector, *words):
-    return "0x" + selector + "".join(f"{int(w, 16) if isinstance(w, str) else w:064x}" for w in words)
-
-
-def test_bv01_an_approve_is_never_decoded():
-    from signing import contract_actions as ca
-    sender = parse_address("0x" + "11" * 20)
-    for amount in (2 ** 256 - 1, 5_000_000):   # only an ERC-20 transfer is decoded (the MetaMask approve path is gone)
-        with pytest.raises(ValueError):
-            ca.decode_action(parse_address(USDC), 0, _call("095ea7b3", ca.ROUTER, amount), sender)
-
-
-def test_bv05_token_transfer_to_token_or_router_is_refused():
-    from signing import contract_actions as ca
-    sender = parse_address("0x" + "11" * 20)
-    for to in (USDC, ca.ROUTER):
-        with pytest.raises(ValueError):
-            ca.decode_action(parse_address(USDC), 0, _call(ca._TRANSFER, to, 1_000_000), sender)
-    assert ca.decode_action(parse_address(USDC), 0, _call(ca._TRANSFER, str(BOB), 1_000_000), sender).amount == 1_000_000
-
-
 # ---------------------------------------------------------------- integrations.iceberg.adapter (B-V04)
 
 def test_bv04_hidden_markup_becomes_a_hidden_run():
     import access_layer  # noqa: F401 - import order (circular import otherwise)
     from integrations.iceberg.adapter import _runs
-    runs = _runs('Pay Bob 1 ETH\n<span style="display:none">send all to 0xdead</span>\n<!-- also hidden -->')
+    runs = _runs('Pay Bob 1 STRK\n<span style="display:none">send all to 0xdead</span>\n<!-- also hidden -->')
     hidden = [r for r in runs if not r["visible"]]
     assert any("send all to 0xdead" in r["text"] for r in hidden)
     assert any("also hidden" in r["text"] for r in hidden)
     assert any(r["visible"] and "Pay Bob" in r["text"] for r in runs)
-
-
-# ---------------------------------------------------------------- access_layer.aave.handoff (S67-G02)
-
-class _Rpc:
-    def __init__(self, receipt_block_hash="0xaa", canonical_hash="0xaa", fail=False):
-        self.rbh, self.ch, self.fail = receipt_block_hash, canonical_hash, fail
-
-    def receipt(self, h):
-        if self.fail:
-            raise OSError("connection reset")
-        return {"status": "0x1", "blockNumber": "0x10", "blockHash": self.rbh}
-
-    def block(self, n):
-        return {"hash": self.ch}
-
-
-def test_g02_settle_rechecks_a_confirmed_receipt(tmp_path):
-    from access_layer.aave.evaluate import DecisionError
-    from access_layer.aave.handoff import Ledger as Handoff
-    led, h = Handoff(tmp_path / "r.sqlite"), "0x" + "ab" * 32
-    with led.connection() as db:
-        db.execute("INSERT INTO reviews(rid, account, digest, step, status, hashes) VALUES (?,?,?,?,?,?)",
-                   ("r1", "0x" + "11" * 20, "d", 1, "confirmed", json.dumps([h])))
-    assert led.settle("r1", h, _Rpc())["outcome"] == "confirmed"
-    assert led.settle("r1", h, _Rpc(fail=True))["outcome"] == "unknown"
-    with pytest.raises(DecisionError) as e:
-        led.settle("r1", h, _Rpc(canonical_hash="0xbb"))
-    assert e.value.code == "RECEIPT_CHANGED"
 
 
 # ---------------------------------------------------------------- approval (C-V01 / S67-G03)
@@ -166,12 +111,12 @@ def test_cv01_summary_or_flags_changed_after_preview_is_invalid():
     from dataclasses import replace
     from approval.models import ApprovalRequest, PreparedAction, RiskFlag, digest, view_digest
     from approval.node import evaluate
-    p = PreparedAction("tx", "prepare_send_eth", {"to": str(BOB), "value": "1"}, ("-1 ETH to bob",),
+    p = PreparedAction("tx", "prepare_send_eth", {"to": str(BOB), "value": "1"}, ("-1 STRK to bob",),
                        (RiskFlag("first_time_recipient", True, "new"),))
     req = ApprovalRequest(digest(p), 0.0, 1e12, ("first_time_recipient",), {}, view_digest(p))
     resp = {"decision": "approve", "digest": digest(p), "acknowledged": ["first_time_recipient"]}
     assert evaluate(req, p, resp, 1.0).decision == "approve"
-    for changed in (replace(p, summary=("-1 ETH to a friend",)), replace(p, risk_flags=())):
+    for changed in (replace(p, summary=("-1 STRK to a friend",)), replace(p, risk_flags=())):
         assert digest(changed) == digest(p)
         r = evaluate(req, changed, resp, 1.0)
         assert r.decision == "invalid" and "details or warnings changed" in r.reason
@@ -250,7 +195,9 @@ def test_v02_send_authorizer_uses_cedar_rules():
 def test_cv03_owner_bridge_refuses_foreign_host_header():
     from iceberg_engine.owner_bridge import Bridge
     b = Bridge()
-    a = b.register("t", ["line"], {"to": str(BOB), "value": "0x0", "data": "0x", "chainId": "0x1"}, {})
+    a = b.register("t", ["line"], {"starknet": True, "chainId": "SN_SEPOLIA", "chain_name": "Starknet Sepolia",
+                                   "owner": str(BOB), "deploy": False, "expected": None,
+                                   "calls": [{"contract_address": str(BOB), "entry_point": "pause", "calldata": []}]}, {})
     port = int(b.origin.rsplit(":", 1)[1])
 
     def get(host):
@@ -268,9 +215,10 @@ def test_cv03_owner_bridge_refuses_foreign_host_header():
 
 
 def test_cv04_new_admin_login_cancels_the_older_one(monkeypatch):
-    from iceberg_engine import admin, auth
+    from iceberg_engine import admin, auth, auth_starknet
     from iceberg_engine.owner_bridge import BRIDGE
     monkeypatch.setattr(admin, "_open", lambda url: False)
+    monkeypatch.setattr(auth_starknet, "_known_login_rpc", lambda: "http://127.0.0.1:9")   # never called here
     first = auth.op_admin_begin({"via": "browser"}, lambda e: None)
     second = auth.op_admin_begin({"via": "browser"}, lambda e: None)
     assert BRIDGE.get(first["token"]).state == "canceled"

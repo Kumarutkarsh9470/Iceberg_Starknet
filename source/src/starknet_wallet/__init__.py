@@ -5,7 +5,7 @@
     rpc      Starknet JSON-RPC client on the shared transport of policy_wallet.rpc
     tx       version 3 invoke: fee bounds, hash, signature, broadcast form
     policy   the signer's own limits (signer_policy.json of a Starknet wallet)
-    signer   StarknetSessionSigner: prepare -> approve_and_send, same contract as the Ethereum SessionSigner
+    signer   StarknetSessionSigner: prepare -> approve_and_send (the signer interface the engine calls)
     deploy   declare / deploy an IcebergAccount and write a wallet folder (tests, scripted deployments)
     owner    what the OWNER signs in their own wallet: the deployment through the Universal Deployer and the
              owner calls (the admin panel builds them, iceberg_engine/admin_starknet.py)

@@ -22,9 +22,9 @@ from signing.policy import BASE_PERMIT_ID
 from bridge import node as policy_node
 
 ETH = 10 ** 18
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
-OTHER = parse_address("0x" + "22" * 20)
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
+OTHER = parse_address("0x00" + "22" * 31)
 CONTACTS = {"Bob": BOB, "Alice": ALICE}
 USER_L = frozenset({Label.USER})
 
@@ -61,20 +61,20 @@ def edit(*changes):
     return {"kind": "policy_edit", "changes": list(changes)}
 
 
-def cap_json(to, amount, unit="ETH"):
+def cap_json(to, amount, unit="STRK"):
     """deny a send to `to` above `amount` (the old max-per-tx rule, in the condition language)."""
     return {"conditions": [
-        {"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": to},
-        {"field_source": "ethereum_transaction", "field": "value", "operator": "gt",
+        {"field_source": "transaction", "field": "to", "operator": "eq", "value": to},
+        {"field_source": "transaction", "field": "value", "operator": "gt",
          "value": {"amount": amount, "unit": unit}}]}
 
 
 def block_json(to):
     return {"conditions": [
-        {"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": to}]}
+        {"field_source": "transaction", "field": "to", "operator": "eq", "value": to}]}
 
 
-def cap(to, amount, unit="ETH"):
+def cap(to, amount, unit="STRK"):
     return {"op": "add", "rule": cap_json(to, amount, unit)}
 
 
@@ -105,11 +105,11 @@ def connector(*rules):
 def test_propose_then_console_confirm_applies():
     c, s = local()
     p = c.propose(pl(edit(cap({"contact": "Bob"}, "1"))), caller=Label.PLLM)
-    assert p.id and "1 ETH" in p.readback[0] and not p.loosens
+    assert p.id and "1 STRK" in p.readback[0] and not p.loosens
     assert auth(c, BOB, Wei(2 * ETH)).allowed                # pending, not applied
     s.confirm_ui(p.id)
     v = auth(c, BOB, Wei(2 * ETH))
-    assert not v.allowed and v.reasons == (cap_rule(BOB, "1").id,) and "1 ETH" in c.explain(v)
+    assert not v.allowed and v.reasons == (cap_rule(BOB, "1").id,) and "1 STRK" in c.explain(v)
     assert auth(c, BOB, Wei(ETH)).reasons == (BASE_PERMIT_ID,)
     assert [r["id"] for r in c.current_rules()] == [cap_rule(BOB, "1").id]
 
@@ -123,13 +123,13 @@ def test_signer_rejection_becomes_policy_error():
         connector().propose(pl(edit(block({"contact": "Carol"}))), caller=Label.PLLM)
 
 
-def test_send_eth_denied_and_allowed():
+def test_send_native_denied_and_allowed():
     c = connector(cap_rule(BOB, "1"))
-    with pytest.raises(SendDenied, match="1 ETH"):
-        c.send_eth(BOB, Wei(2 * ETH))
-    assert c.send_eth(BOB, Wei(ETH)).startswith("SIMULATED:")
+    with pytest.raises(SendDenied, match="1 STRK"):
+        c.send_native(BOB, Wei(2 * ETH))
+    assert c.send_native(BOB, Wei(ETH)).startswith("SIMULATED:")
     with pytest.raises(SendDenied):
-        c.send_eth(str(BOB), Wei(1))
+        c.send_native(str(BOB), Wei(1))
 
 
 def test_signer_down_fails_closed():
@@ -140,7 +140,7 @@ def test_signer_down_fails_closed():
     v = auth(c, BOB, Wei(1))
     assert not v.allowed and "shutting down" in " ".join(v.errors) and "nothing was done" in c.explain(v)
     with pytest.raises(SendDenied):
-        c.send_eth(BOB, Wei(1))
+        c.send_native(BOB, Wei(1))
     assert c.current_rules() == []
 
 
@@ -151,7 +151,7 @@ def test_planner_returns_policy_edit_and_sees_current_rules():
     chat, calls = stub(out_json)
     old = cap_rule(ALICE, "1")
     c = connector(old)
-    r = PLLM(chat).plan(user("never send more than 1 ETH to Bob"), CONTACTS, c.current_rules())
+    r = PLLM(chat).plan(user("never send more than 1 STRK to Bob"), CONTACTS, c.current_rules())
     assert r.kind == "policy_edit" and r.edit == out_json and r.plan is None
     assert old.id in calls[0]["user"]
     assert route_after_pllm({"pllm": r}) == "policy"
@@ -189,7 +189,7 @@ def _rule_examples():
 
 
 def test_prompt_has_no_policy_edit_shape():
-    for mode in ("policy_wallet",):
+    for mode in ("starknet_wallet",):
         prompt = system_prompt_for(mode)
         assert "policy_edit" not in prompt and '"changes"' not in prompt
         assert "## Spending rules" in prompt and "Rules panel" in prompt
@@ -209,7 +209,7 @@ def test_prompt_rule_request_examples_refuse_and_point_to_the_ui():
 def test_model_that_ignores_the_prompt_is_still_redirected_by_the_graph():
     """Defence in depth: even if a model emits policy_edit anyway, nothing reaches the signer."""
     c, ls = local()
-    state = graph.run([RawSegment(Source.USER, "never send more than 1 ETH to bob")],
+    state = graph.run([RawSegment(Source.USER, "never send more than 1 STRK to bob")],
                       planner=_planner(edit(cap({"contact": "Bob"}, "10"))), connector=c)
     assert state["policy"].status == "redirected" and ls.pending == {} and ls.engine.rules == ()
     assert "Propose rule" in state["policy"].error
@@ -224,7 +224,7 @@ def _planner(reply):
 def test_graph_policy_edit_is_redirected_by_default():
     """The model's rule JSON never reaches the signer: rules come from the UI templates."""
     c, ls = local()
-    state = graph.run([RawSegment(Source.USER, "never send more than 1 ETH to bob")],
+    state = graph.run([RawSegment(Source.USER, "never send more than 1 STRK to bob")],
                       planner=_planner(edit(cap({"contact": "Bob"}, "10"))), connector=c)
     assert state["stopped_at"] == "policy" and state["policy"].status == "redirected"
     assert "Rules panel" in state["policy"].error
@@ -240,7 +240,7 @@ def test_graph_policy_edit_proposes_without_confirm(llm_rule_edits):
     w = StubWallet()
     bob = next(n for n in w.contacts if n.lower() == "bob")
     c, ls = local(w.contacts)
-    state = graph.run([RawSegment(Source.USER, "never send more than 1 ETH to bob")],
+    state = graph.run([RawSegment(Source.USER, "never send more than 1 STRK to bob")],
                       planner=_planner(edit(cap({"contact": bob}, "1"))), connector=c)
     assert state["stopped_at"] == "policy" and state["policy"].status == "proposed"
     assert ls.engine.rules == ()                    # owner must confirm at the UI
@@ -255,10 +255,10 @@ def test_graph_rejected_policy_edit(llm_rule_edits):
 
 
 def _send_plan(text_amount):
-    seg = f"send {text_amount} ETH to bob"
+    seg = f"send {text_amount} STRK to bob"
     return seg, {"kind": "plan", "steps": [
         {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "start": len(seg) - 3, "end": len(seg), "text": "bob"}}},
-        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 5 + len(text_amount), "text": text_amount}}, "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 5 + len(text_amount), "text": text_amount}}, "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
 
@@ -301,11 +301,11 @@ def test_label_policy_still_runs_first():
     w = StubWallet()
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "extract", "segment": 1, "field": "address", "question": "who?"},
-        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 4, "end": 5, "text": "1"}}, "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 4, "end": 5, "text": "1"}}, "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
     c = local(w.contacts)[0]
-    ctx = ExecContext([Segment(Source.USER, "pay 1 ETH"), Segment(Source.PASTED, "x")], w.own_address, w.contacts,
+    ctx = ExecContext([Segment(Source.USER, "pay 1 STRK"), Segment(Source.PASTED, "x")], w.own_address, w.contacts,
                       w.get_balance, via_signer(c, w), check=with_spend_rules(c),
                       extract=lambda t, f, q: Extraction("found", OTHER, ()))
     r = execute(plan, ctx)
@@ -372,10 +372,10 @@ def test_raw_values_refused():
 
 
 def test_builtin_send_ceiling_holds_with_an_empty_rulebook():
-    """KI-013: no rules loaded still refuses an absurd send (>= 1000 ETH) while ordinary sends stay allowed."""
+    """KI-013: no rules loaded still refuses an absurd send (>= 1000 STRK) while ordinary sends stay allowed."""
     from core import Wei, parse_address
     from signing import PolicyEngine
-    to = parse_address("0x" + "b0" * 20)
+    to = parse_address("0x00" + "b0" * 31)
     engine = PolicyEngine({})
     assert engine.authorize(to, Wei(100 * 10 ** 18)).allowed
     assert engine.authorize(to, Wei(1000 * 10 ** 18)).allowed

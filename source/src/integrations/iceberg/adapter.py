@@ -41,7 +41,7 @@ from access_layer.helpers import checksum
 from access_layer.world import REGISTRY
 
 ADDR = chain.chain_pattern(lambda a: a)
-UNIT_DECIMALS = chain.UNIT_DECIMALS   # the active chain's units (Ethereum: ETH, gwei, wei; Starknet: STRK, fri)
+UNIT_DECIMALS = chain.UNIT_DECIMALS   # the active chain's units (STRK and fri)
 
 
 def _native() -> str:

@@ -8,7 +8,7 @@ import pytest
 
 from signing import PolicyEngine, PolicyError, smt
 from signing.smt import AnalysisUnavailable, parse_output
-from test_signer import CONTACTS, add, block, chain, contacts, edit, hour, spent, to_is, value
+from test_signer import CHAIN_ID, CONTACTS, add, block, chain, contacts, edit, hour, spent, to_is, value
 
 needs_cedar = pytest.mark.skipif(not (shutil.which(smt.CEDAR_BIN) and os.environ.get("CVC5")),
                                  reason="cedar CLI (--features analyze) + CVC5 not installed")
@@ -50,11 +50,11 @@ def test_dead_rule_rejected(conds):
 
 @needs_cedar
 @pytest.mark.parametrize("conds", [
-    (value("gte", "1"), value("lte", "1")),                 # exactly 1 ETH: one point, not empty
+    (value("gte", "1"), value("lte", "1")),                 # exactly 1 STRK: one point, not empty
     (hour("gte", 23),),
     (spent("lte", "1"), value("lte", "1")),
     (to_is("eq", {"contact": "Bob"}), contacts("not_in")),  # contacts link not encoded (book can change)
-    (value("gt", "0.000000001", "ETH"),),
+    (value("gt", "0.000000001", "STRK"),),
 ])
 def test_satisfiable_rule_accepted(conds):
     w = warnings(engine().propose(edit(add(block(*conds)))))
@@ -65,7 +65,7 @@ def test_satisfiable_rule_accepted(conds):
 
 @needs_cedar
 def test_nothing_sendable_warning():
-    assert "NOTHING can be sent" in warnings(engine().propose(edit(add(block(chain("eq", 11155111))))))
+    assert "NOTHING can be sent" in warnings(engine().propose(edit(add(block(chain("eq", CHAIN_ID))))))
     assert "NOTHING can be sent" in warnings(engine(block(value("lt", "1"))).propose(edit(add(block(value("gte", "1"))))))
     assert "NOTHING" not in warnings(engine().propose(edit(add(block(value("gt", "1"))))))
 
@@ -94,7 +94,7 @@ def test_partial_overlap_has_effect():
 
 @needs_cedar
 def test_user_example_cap_then_block_acme():
-    """allow everyone but max 1 ETH, then block one contact: two independent block rules."""
+    """allow everyone but max 1 STRK, then block one contact: two independent block rules."""
     cap = block(value("gt", "1"))
     p = engine(cap).propose(edit(add(block(to_is("eq", {"contact": "Alice"})))))
     assert p.loosens is False and warnings(p) == ""

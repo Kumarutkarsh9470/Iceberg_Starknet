@@ -7,18 +7,20 @@ import json
 
 import pytest
 
-from core import Address, Wei, parse_address
+from core import Address, Wei, chain, parse_address
 from signing import (
     AddRule, PolicyEngine, PolicyError, Proposal, RemoveRule, Rule,
     Verdict, apply_changes, describe_change, loosens, parse_rule, to_cedar_json, validate,
 )
 from signing.conditions import Cond, make_resolver
-from signing.policy import BASE_PERMIT_ID, CHAIN_ID, PRINCIPAL, RESOURCE, ACTION_ID
+from signing.policy import BASE_PERMIT_ID, PRINCIPAL, RESOURCE, ACTION_ID
 
-ETH = 10 ** 18
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
-CHARLIE = parse_address("0x" + "c2" * 20)
+CHAIN_ID = chain.active().cedar_chain_id      # the engine's chain: Starknet Sepolia
+
+STRK = 10 ** 18
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
+CHARLIE = parse_address("0x00" + "c2" * 31)
 CONTACTS = {"bob": BOB, "alice": ALICE}
 RESOLVER = make_resolver(CONTACTS)
 NOW = 1_000_000.0
@@ -54,8 +56,8 @@ def addr_json(addr):
 
 def test_rule_sorts_conditions():
     """P1: conditions are sorted by sort_key (canonical JSON)."""
-    c1 = cond("ethereum_transaction", "to", "eq", "address", BOB)
-    c2 = cond("ethereum_transaction", "chain_id", "eq", "int", 1)
+    c1 = cond("transaction", "to", "eq", "address", BOB)
+    c2 = cond("transaction", "chain_id", "eq", "int", 1)
     r = Rule((c2, c1))
     # sort_key is JSON string; "chain_id" sorts before "to" alphabetically
     assert r.conditions[0].field == "chain_id"
@@ -64,7 +66,7 @@ def test_rule_sorts_conditions():
 
 def test_rule_id_is_deterministic():
     """P2: same conditions -> same rule id."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     r1 = make_rule((c,))
     r2 = make_rule((c,))
     assert r1.id == r2.id
@@ -72,25 +74,25 @@ def test_rule_id_is_deterministic():
 
 def test_rule_id_prefixed():
     """P3: rule ids start with 'r_'."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     assert r.id.startswith("r_")
 
 
 def test_rule_describe():
     """P4: describe() includes all conditions."""
     r = make_rule((
-        cond("ethereum_transaction", "to", "eq", "address", BOB),
-        cond("ethereum_transaction", "chain_id", "eq", "int", 1),
+        cond("transaction", "to", "eq", "address", BOB),
+        cond("transaction", "chain_id", "eq", "int", 1),
     ))
     desc = r.describe()
     assert "BLOCK" in desc
-    assert "0xb0b0" in desc
+    assert "0x00b0b0" in desc
     assert "chain" in desc.lower()
 
 
 def test_rule_to_json():
     """P5: to_json() serializes conditions."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     r = make_rule((c,))
     j = r.to_json()
     assert "conditions" in j
@@ -99,7 +101,7 @@ def test_rule_to_json():
 
 def test_rule_duplicate_conditions_rejected():
     """P6: same condition twice in a rule raises PolicyError."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     with pytest.raises(PolicyError, match="same condition"):
         Rule((c, c))
 
@@ -107,7 +109,7 @@ def test_rule_duplicate_conditions_rejected():
 def test_rule_too_many_conditions_rejected():
     """P7: more than MAX_CONDITIONS raises PolicyError."""
     from signing.edit_schema import MAX_CONDITIONS
-    conds = [cond("ethereum_transaction", "to", "eq", "address", parse_address(f"0x{i:040x}")) for i in range(MAX_CONDITIONS + 1)]
+    conds = [cond("transaction", "to", "eq", "address", parse_address(f"0x{i + 1:064x}")) for i in range(MAX_CONDITIONS + 1)]
     with pytest.raises(PolicyError, match="1.."):
         Rule(tuple(conds))
 
@@ -122,7 +124,7 @@ def test_rule_no_conditions_rejected():
 
 def test_parse_rule_valid():
     """P9: parse a valid rule."""
-    r = parse_rule({"conditions": [cond_json("ethereum_transaction", "to", "eq", addr_json(BOB))]}, "test", RESOLVER)
+    r = parse_rule({"conditions": [cond_json("transaction", "to", "eq", addr_json(BOB))]}, "test", RESOLVER)
     assert isinstance(r, Rule)
     assert len(r.conditions) == 1
 
@@ -145,21 +147,21 @@ def test_parse_rule_conditions_not_list():
 
 def test_rule_is_frozen():
     """P12: Rule is a frozen dataclass."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     with pytest.raises(Exception):
         r.conditions = ()
 
 
 def test_add_rule_is_frozen():
     """P13: AddRule is a frozen dataclass."""
-    a = AddRule(make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),)))
+    a = AddRule(make_rule((cond("transaction", "to", "eq", "address", BOB),)))
     with pytest.raises(Exception):
         a.rule = make_rule(())
 
 
 def test_remove_rule_is_frozen():
     """P14: RemoveRule is a frozen dataclass."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     rm = RemoveRule(r)
     with pytest.raises(Exception):
         rm.rule = make_rule(())
@@ -169,7 +171,7 @@ def test_remove_rule_is_frozen():
 
 def test_apply_add():
     """P15: adding a rule increases count."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     new = apply_changes((), (AddRule(r),))
     assert len(new) == 1
     assert new[0].id == r.id
@@ -177,29 +179,29 @@ def test_apply_add():
 
 def test_apply_remove():
     """P16: removing a rule decreases count."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     new = apply_changes((r,), (RemoveRule(r),))
     assert len(new) == 0
 
 
 def test_apply_add_duplicate_rejected():
     """P17: adding a rule that already exists raises PolicyError."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     with pytest.raises(PolicyError, match="already exists"):
         apply_changes((r,), (AddRule(r),))
 
 
 def test_apply_remove_nonexistent_rejected():
     """P18: removing a rule that does not exist raises PolicyError."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     with pytest.raises(PolicyError, match="does not exist"):
         apply_changes((), (RemoveRule(r),))
 
 
 def test_apply_multiple_changes():
     """P19: multiple changes applied in sequence."""
-    r1 = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
-    r2 = make_rule((cond("ethereum_transaction", "to", "eq", "address", ALICE),))
+    r1 = make_rule((cond("transaction", "to", "eq", "address", BOB),))
+    r2 = make_rule((cond("transaction", "to", "eq", "address", ALICE),))
     new = apply_changes((r1,), (AddRule(r2), RemoveRule(r1)))
     assert len(new) == 1
     assert new[0].id == r2.id
@@ -209,19 +211,19 @@ def test_apply_multiple_changes():
 
 def test_loosens_add():
     """P20: adding a rule does not loosen."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     assert not loosens((AddRule(r),))
 
 
 def test_loosens_remove():
     """P21: removing a rule loosens."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     assert loosens((RemoveRule(r),))
 
 
 def test_loosens_mixed():
     """P22: mixed add+remove loosens (any remove counts)."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     assert loosens((AddRule(r), RemoveRule(r)))
 
 
@@ -229,7 +231,7 @@ def test_loosens_mixed():
 
 def test_describe_change_add():
     """P23: describe_change for AddRule."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     desc = describe_change(AddRule(r))
     assert "ADD" in desc
     assert r.id in desc
@@ -237,21 +239,21 @@ def test_describe_change_add():
 
 def test_describe_change_remove():
     """P24: describe_change for RemoveRule."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     desc = describe_change(RemoveRule(r))
     assert "REMOVE" in desc
 
 
 def test_describe_change_loosening_tag():
     """P25: RemoveRule gets loosening tag."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     desc = describe_change(RemoveRule(r))
     assert "loosens" in desc
 
 
 def test_describe_change_no_loosening_tag_when_marked_false():
     """P26: mark_loosening=False suppresses tag."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     desc = describe_change(RemoveRule(r), mark_loosening=False)
     assert "loosens" not in desc
 
@@ -261,13 +263,13 @@ def test_describe_change_no_loosening_tag_when_marked_false():
 def test_engine_empty():
     """P27: engine with no rules allows everything."""
     eng = make_engine()
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW)
     assert v.allowed
 
 
 def test_engine_with_rules():
     """P28: engine with rules stores them."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
     assert len(eng.rules) == 1
 
@@ -289,7 +291,7 @@ def test_engine_contacts_stored():
 def test_propose_add_rule():
     """P31: propose() with add returns a Proposal."""
     eng = make_engine()
-    edit = add_rule_json(cond_json("ethereum_transaction", "to", "eq", addr_json(BOB)))
+    edit = add_rule_json(cond_json("transaction", "to", "eq", addr_json(BOB)))
     p = eng.propose(edit)
     assert isinstance(p, Proposal)
     assert len(p.changes) == 1
@@ -298,7 +300,7 @@ def test_propose_add_rule():
 
 def test_propose_remove_rule():
     """P32: propose() with remove returns a Proposal."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
     edit = remove_rule_json(r.id)
     p = eng.propose(edit)
@@ -323,7 +325,7 @@ def test_propose_exceeds_max_changes():
     """P35: more than MAX_CHANGES changes raises PolicyError."""
     from signing.edit_schema import MAX_CHANGES
     eng = make_engine()
-    changes = [{"op": "add", "rule": {"conditions": [cond_json("ethereum_transaction", "to", "eq", addr_json(BOB))]}} for _ in range(MAX_CHANGES + 1)]
+    changes = [{"op": "add", "rule": {"conditions": [cond_json("transaction", "to", "eq", addr_json(BOB))]}} for _ in range(MAX_CHANGES + 1)]
     edits = {"kind": "policy_edit", "changes": changes}
     with pytest.raises(PolicyError, match="1.."):
         eng.propose(edits)
@@ -331,7 +333,7 @@ def test_propose_exceeds_max_changes():
 
 def test_propose_duplicate_change():
     """P36: same change appearing twice raises PolicyError."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
     edit = {"kind": "policy_edit", "changes": [
         {"op": "remove", "rule_id": r.id},
@@ -354,7 +356,7 @@ def test_propose_unknown_rule_id():
 def test_commit_success():
     """P38: commit() increases version."""
     eng = make_engine()
-    edit = add_rule_json(cond_json("ethereum_transaction", "to", "eq", addr_json(BOB)))
+    edit = add_rule_json(cond_json("transaction", "to", "eq", addr_json(BOB)))
     p = eng.propose(edit)
     eng.commit(p)
     assert eng.version == 1
@@ -363,7 +365,7 @@ def test_commit_success():
 def test_commit_wrong_version():
     """P39: commit() against stale version raises PolicyError."""
     eng = make_engine()
-    edit = add_rule_json(cond_json("ethereum_transaction", "to", "eq", addr_json(BOB)))
+    edit = add_rule_json(cond_json("transaction", "to", "eq", addr_json(BOB)))
     p = eng.propose(edit)
     # Simulate version change
     eng.version = 1
@@ -376,7 +378,7 @@ def test_commit_wrong_version():
 def test_authorize_allowed_without_rules():
     """P40: no rules -> send allowed."""
     eng = make_engine()
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW)
     assert v.allowed
 
 
@@ -390,27 +392,27 @@ def test_authorize_wrong_types():
 
 def test_authorize_with_block_rule():
     """P42: rule blocking Bob -> send to Bob denied."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW)
     assert not v.allowed
 
 
 def test_authorize_rule_does_not_match():
     """P43: rule blocking Bob -> send to Alice allowed."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
-    v = eng.authorize(ALICE, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(ALICE, Wei(STRK), Wei(0), NOW)
     assert v.allowed
 
 
 def test_authorize_with_dry_run_proposal():
     """P44: authorize with proposal parameter checks proposed rules."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine()
-    edit = add_rule_json(cond_json("ethereum_transaction", "to", "eq", addr_json(BOB)))
+    edit = add_rule_json(cond_json("transaction", "to", "eq", addr_json(BOB)))
     p = eng.propose(edit)
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW, proposal=p)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW, proposal=p)
     assert not v.allowed
 
 
@@ -428,16 +430,16 @@ def test_authorize_spent_24h_too_large():
 def test_explain_allowed():
     """P46: explain for allowed verdict."""
     eng = make_engine()
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW)
     exp = eng.explain(v)
     assert exp == "Nothing was sent: your spending rules did not allow this."
 
 
 def test_explain_denied_names_rules():
     """P47: explain for denied verdict names the blocking rules."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
-    v = eng.authorize(BOB, Wei(ETH), Wei(0), NOW)
+    v = eng.authorize(BOB, Wei(STRK), Wei(0), NOW)
     assert not v.allowed
     exp = eng.explain(v)
     assert r.id in v.reasons and r.id not in exp      # the id stays in the verdict, the owner reads the rule itself
@@ -463,7 +465,7 @@ def test_current_rules_empty():
 
 def test_current_rules_populated():
     """P50: current_rules() returns rule ids and descriptions."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     eng = make_engine(rules=(r,))
     rules = eng.current_rules()
     assert len(rules) == 1
@@ -476,28 +478,28 @@ def test_current_rules_populated():
 def test_context_contains_to():
     """P51: context includes recipient address."""
     eng = make_engine()
-    ctx = eng.context(BOB, Wei(ETH), Wei(0), NOW)
+    ctx = eng.context(BOB, Wei(STRK), Wei(0), NOW)
     assert ctx["to"] == str(BOB)
 
 
 def test_context_to_is_contact():
     """P52: context to_is_contact is True for contacts."""
     eng = make_engine()
-    ctx = eng.context(BOB, Wei(ETH), Wei(0), NOW)
+    ctx = eng.context(BOB, Wei(STRK), Wei(0), NOW)
     assert ctx["to_is_contact"] is True
 
 
 def test_context_chain_id():
     """P53: context includes chain_id."""
     eng = make_engine()
-    ctx = eng.context(BOB, Wei(ETH), Wei(0), NOW)
+    ctx = eng.context(BOB, Wei(STRK), Wei(0), NOW)
     assert ctx["chain_id"] == eng.chain_id
 
 
 def test_context_value_gwei_ceil_floor():
     """P54: context includes ceil/floor gwei for amount."""
     eng = make_engine()
-    ctx = eng.context(BOB, Wei(ETH), Wei(0), NOW)
+    ctx = eng.context(BOB, Wei(STRK), Wei(0), NOW)
     assert "value_gwei_ceil" in ctx
     assert "value_gwei_floor" in ctx
 
@@ -505,7 +507,7 @@ def test_context_value_gwei_ceil_floor():
 def test_context_spent_24h_gwei():
     """P55: context includes spent_24h gwei values."""
     eng = make_engine()
-    ctx = eng.context(BOB, Wei(ETH), Wei(ETH), NOW)
+    ctx = eng.context(BOB, Wei(STRK), Wei(STRK), NOW)
     assert "spent_24h_gwei_ceil" in ctx
     assert "spent_24h_gwei_floor" in ctx
 
@@ -521,7 +523,7 @@ def test_to_cedar_json_base_permit():
 
 def test_to_cedar_json_rules():
     """P57: to_cedar_json includes rule forbids."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     j = to_cedar_json((r,))
     d = json.loads(j)
     assert r.id in d["staticPolicies"]
@@ -529,7 +531,7 @@ def test_to_cedar_json_rules():
 
 def test_to_cedar_json_duplicate_rule_id():
     """P58: duplicate rule id raises PolicyError."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     with pytest.raises(PolicyError, match="duplicate"):
         to_cedar_json((r, r))
 
@@ -542,7 +544,7 @@ def test_validate_empty():
 
 def test_validate_with_rules():
     """P60: validate() with valid rules passes."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     j = validate((r,))
     assert isinstance(j, str)
 
@@ -551,7 +553,7 @@ def test_validate_with_rules():
 
 def test_proposal_is_frozen():
     """P61: Proposal is a frozen dataclass."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     p = Proposal("abcd1234", (AddRule(r),), (r,), "{}", (), False, 0)
     with pytest.raises(Exception):
         p.id = "new"
@@ -559,7 +561,7 @@ def test_proposal_is_frozen():
 
 def test_proposal_has_warnings():
     """P62: Proposal includes warnings tuple."""
-    r = make_rule((cond("ethereum_transaction", "to", "eq", "address", BOB),))
+    r = make_rule((cond("transaction", "to", "eq", "address", BOB),))
     p = Proposal("abcd1234", (AddRule(r),), (r,), "{}", (), False, 0, warnings=("warning1",))
     assert p.warnings == ("warning1",)
 
@@ -617,8 +619,8 @@ def test_action_id():
 
 
 def test_chain_id_is_sepolia():
-    """P71: CHAIN_ID is Sepolia (11155111)."""
-    assert CHAIN_ID == 11155111
+    """P71: the engine's Cedar chain id is Starknet Sepolia's (the first 8 bytes of "SN_SEPOLIA")."""
+    assert CHAIN_ID == int.from_bytes(b"SN_SEPOL", "big")
 
 
 # ---- Helpers ------------------------------------------------------------------------

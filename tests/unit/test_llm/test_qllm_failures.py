@@ -15,8 +15,8 @@ from executor import ExecContext, execute
 from executor import ops as ops_mod
 from llm import QLLM, QLLMUnavailable, client, extractor
 
-ME = parse_address("0x52908400098527886E0F7030069857D2E4169EE7")
-GOOD_ADDR = "0x52908400098527886E0F7030069857D2E4169EE7"
+ME = parse_address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F")
+GOOD_ADDR = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
 FOUND = json.dumps({"found": True, "value": GOOD_ADDR})
 TEXT = f"please pay {GOOD_ADDR}"
 
@@ -216,7 +216,7 @@ def test_c12_detail_is_still_kept_for_the_audit():
 @pytest.mark.parametrize("raw, hint", [
     ("not json at all", "not valid JSON"),
     ("[]", "exactly the requested JSON object"),
-    (json.dumps({"found": True, "value": 5, "unit": "ETH"}), "must be a string"),
+    (json.dumps({"found": True, "value": 5, "unit": "STRK"}), "must be a string"),
     (" " * 5000, "too long"),
 ])
 def test_c12_hints_per_failure_kind(raw, hint):

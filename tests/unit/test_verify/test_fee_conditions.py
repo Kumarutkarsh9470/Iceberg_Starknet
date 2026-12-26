@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-RECIPIENT = "0x" + "2" * 40
+RECIPIENT = "0x00" + "2" * 62
 
 from copy import deepcopy
 
@@ -10,16 +10,16 @@ from verify.checks import verify
 
 
 def payment_plan(condition, *, guarded=True):
-    text = f"{condition}, send 0.01 ETH to bob"
+    text = f"{condition}, send 0.01 STRK to bob"
     def span(value, start=0):
         offset = text.index(value, start)
         return {"span": {"segment": 0, "start": offset, "end": offset + len(value), "text": value}}
     steps = [
-        {"id": "limit", "op": "amount", "value": span("0.01 ETH"), "unit": "ETH"},
+        {"id": "limit", "op": "amount", "value": span("0.01 STRK"), "unit": "STRK"},
         {"id": "balance", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}},
         {"id": "low", "op": "compare", "fn": "lt", "a": {"ref": "balance"}, "b": {"ref": "limit"}},
         {"id": "to", "op": "contact", "name": span("bob")},
-        {"id": "amount", "op": "amount", "value": span("0.01 ETH", len(condition)), "unit": "ETH"},
+        {"id": "amount", "op": "amount", "value": span("0.01 STRK", len(condition)), "unit": "STRK"},
         {"id": "pay", "op": "call", "fn": "send_transaction",
          "args": {"to": {"ref": "to"}, "amount": {"ref": "amount"}}},
     ]
@@ -29,9 +29,9 @@ def payment_plan(condition, *, guarded=True):
 
 
 @pytest.mark.parametrize("condition", [
-    "If gas price is less than 0.01 ETH",
-    "If the total network fee is below 0.01 ETH",
-    "If the fee is less than 0.01 ETH",
+    "If gas price is less than 0.01 STRK",
+    "If the total network fee is below 0.01 STRK",
+    "If the fee is less than 0.01 STRK",
 ])
 @pytest.mark.parametrize("guarded", [True, False])
 def test_fee_condition_cannot_be_replaced_or_dropped(condition, guarded):
@@ -46,8 +46,8 @@ def test_fee_condition_cannot_be_replaced_or_dropped(condition, guarded):
 
 
 def test_balance_condition_still_works_with_untrusted_fee_discussion():
-    segments, plan = payment_plan("If my balance is less than 0.01 ETH")
-    segments.append(Segment(Source.DOCUMENT, "If gas price is less than 0.01 ETH"))
+    segments, plan = payment_plan("If my balance is less than 0.01 STRK")
+    segments.append(Segment(Source.DOCUMENT, "If gas price is less than 0.01 STRK"))
     assert verify(plan, segments, {"bob": parse_address(RECIPIENT)}).status == "ok"
 
 
@@ -57,26 +57,26 @@ def test_false_balance_condition_reports_actual_value_and_threshold():
     from core import Wei
     from executor import ExecContext, execute
 
-    segments, plan = payment_plan("If my balance is less than 0.01 ETH")
+    segments, plan = payment_plan("If my balance is less than 0.01 STRK")
     bob = parse_address(RECIPIENT)
     send = Mock()
     ctx = ExecContext(segments, bob, {"bob": bob}, lambda _: Wei(4 * 10**16), send)
     result = execute(plan, ctx)
     assert result.status == "ok"
     send.assert_not_called()
-    assert "0.04 ETH < 0.01 ETH was false" in result.skipped_condition
+    assert "0.04 STRK < 0.01 STRK was false" in result.skipped_condition
     assert not result.flags
 
 
 def test_transfer_fee_wording_keeps_the_limit_in_the_condition():
     """ICE-09: "network transfer fee" is a noun phrase, not a second send verb that ends the condition early."""
-    text = "send 0.05 eth to acc1 if the network transfer fee is less than 100000 gwei"
+    text = "send 0.05 strk to acc1 if the network transfer fee is less than 100000 fri"
     def span(value):
         return {"span": {"segment": 0, "text": value}}
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "contact", "name": span("acc1")},
-        {"id": "amount", "op": "amount", "value": span("0.05 eth"), "unit": "ETH"},
-        {"id": "limit", "op": "amount", "value": span("100000 gwei"), "unit": "gwei"},
+        {"id": "amount", "op": "amount", "value": span("0.05 strk"), "unit": "STRK"},
+        {"id": "limit", "op": "amount", "value": span("100000 fri"), "unit": "fri"},
         {"id": "quote", "op": "call", "fn": "estimate_transfer_fee", "args": {"to": {"ref": "to"}, "amount": {"ref": "amount"}}},
         {"id": "within", "op": "compare", "fn": "lt", "a": {"ref": "quote"}, "b": {"ref": "limit"}},
         {"id": "pay", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amount"}},

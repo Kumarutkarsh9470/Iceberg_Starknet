@@ -21,12 +21,16 @@ REPLACE_RETRY_DELAY_S = 0.05
 """Files on this PC encrypted with the logged-in PC account's key (account wallets, address books, rules, RPC
 settings with API keys, run records, audit logs).
 
+Status in this Starknet build: the PC-account login was removed, so nothing outside the tests calls unlock() and every
+file is written and read plain. The sealing and integrity code below is kept and tested (tests/unit/test_at_rest*.py)
+for a login to be added back; until then, protect the data folder with the operating system's own disk encryption.
+
     password --scrypt--> wrapping key --XChaCha20-Poly1305--> data key (random, one per account, in accounts.json)
     data key --XChaCha20-Poly1305--> each file / each log line
 
 The data key exists in memory only while that account is logged in (unlock / lock). A password change re-wraps the
-data key; nothing else is rewritten. Writes are sealed while an account is unlocked; with no account logged in (an
-admin by MetaMask only, the CLI, tests) they stay plain. Reads accept both, so plain files written before this are
+data key; nothing else is rewritten. Writes are sealed while an account is unlocked; with no account logged in (the
+CLI, tests, and every run of this build) they stay plain. Reads accept both, so plain files written before this are
 read as before and sealed on their next write. A sealed file of an account that is not logged in reads as absent
 (Locked): its wallets, books and runs are simply not shown.
 
@@ -43,7 +47,7 @@ older copy; that needs a counter outside this folder (a TPM or the OS keystore).
 
 Not covered: the files every account needs before logging in (accounts.json with addresses and labels, the active
 wallet id, the shared default RPC), key stores (already scrypt-encrypted by their own password), and files
-written by other programs (Tor, the RPC crawler). Local only: nothing leaves the machine.
+written by other programs (a local RPC Handler, if one is used). Local only: nothing leaves the machine.
 """
 
 import base64
@@ -496,7 +500,7 @@ def _sealed_roots() -> list[Path]:
 
 
 def sealed_path(path) -> bool:
-    """Whether a file at `path` holds account data: under the PolicyWallet data root (wallets, admin books and
+    """Whether a file at `path` holds account data: under the wallet data root (wallets, admin books and
     rules, per-account RPC files) or the run records, and not one of the files read before login (PLAIN_NAMES).
     The shared default rules and ledger next to the data root stay plain: every account starts from them."""
     p = Path(path).resolve()

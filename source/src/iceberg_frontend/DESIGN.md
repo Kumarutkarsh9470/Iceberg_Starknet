@@ -41,13 +41,12 @@ The layout and controls follow Halloy (an iced IRC client): rounded panes on a w
 - Cancelling by reply: "cancel this", "ok forget it", "nvm" and the like end the conversation in code (`iceberg_engine/conversation.py` `CANCEL_WORDS`); a longer reply with a cancel word ("no wait, don't do it") is decided by the local planner model (`wants_cancel`), so "cancel the 0.5, make it 0.3" stays an answer. The engine answers `ended: "cancelled"` and the UI plays the loader ("Cancelled · nothing was sent") back to an empty home, as for a declined payment.
 - Engine ops: `conv.start`, `conv.reply {revision, text, selected}`, `conv.submit {revision}`, `conv.end`. Every reply carries the revision the UI drew; the engine refuses a stale one. The engine holds one conversation in memory and expires it after `agent.conversation.IDLE_SECONDS`.
 - A complete transfer draft runs with `PLLM(reviewed_transfer=command)`, so the planner executes exactly the reviewed command.
-- Not available in the native UI (they needed the removed MetaMask live mode): live history pages, repeating a history entry, refreshing a live balance.
+- Not available in the native UI (they needed a live wallet mode that was removed): live history pages, repeating a history entry, refreshing a live balance.
 
-## PolicyWallet payments (`payment.rs`, `view/payment.rs`, engine `iceberg_engine/payments.py`)
-- A `policywallet` switch next to `+ context` sets the engine-wide mode (`pw.use`); turning it on is refused,
-  with the reason, for a wallet that cannot sign. Off (default): the stub wallet. Runs and conversation runs
-  follow the engine's mode. While on, a strip under the request box shows wallet, balance, limits and
-  frozen / session / locked chips, with a quick freeze.
+## IcebergAccount payments (`payment.rs`, `view/payment.rs`, engine `iceberg_engine/payments.py`)
+- Logging in to a session (Login page: wallet name + session-key password, `pw.login`) turns payments on for that
+  wallet; `pw.logout` turns them off. Logged out, runs use the stub wallet and nothing is signed. Every payment
+  still asks for the password again.
 - A prepared payment pauses the run; the engine holds it as one *flow* (id + stage: preview, sign, done).
   The approval card shows the summary, then "Where this came from in your message": one line per part of the
   payment (action, recipient, amount, condition) with the exact words it was read from: ✔ when the planner copied
@@ -56,7 +55,7 @@ The layout and controls follow Halloy (an iced IRC client): rounded panes on a w
   offsets the planner quoted, no model involved). Then the warnings (high ones as checkboxes), the exact transaction (long values
   wrap). A warning that comes from reading the request's wording (timing, "don't", a name or number the payment
   doesn't use) quotes the user and says what the payment does: "You wrote 'tomorrow'. Nothing is scheduled: this
-  sends 20 USDC to Bob now, once." It never names internal parts (plan, checker, planner). Below them: a
+  sends 20 STRK to Bob now, once." It never names internal parts (plan, checker, planner). Below them: a
   `secure` password field, `approve and sign` / `decline`. A wrong password moves to `sign` /
   `cancel payment` (`pw.retry`). The result card shows the hash or why nothing was signed, with `dismiss`.
   A new request replaces a waiting payment (cancelled in the signer). Approve,
@@ -68,15 +67,15 @@ The layout and controls follow Halloy (an iced IRC client): rounded panes on a w
 - Admin edits to the signer policy or wallet address are re-read in place: a waiting payment and the
   wrong-password lockout survive. Switching the active wallet (or its key / RPC) drops the old signer and
   its payment. `pw.status` reuses a wallet read for 15 s (each read is 1-2 RPC requests; public RPCs rate-limit).
-- The Wallet page leads with the PolicyWallet whenever it is ready (balance, limits, recipients, warnings,
-  emergency freeze), then the stub card. The Engine page lists a `policywallet` check; the top-bar health
-  line counts it only while the switch is on.
+- The Wallet page leads with the IcebergAccount whenever it is ready (balance, limits, recipients, warnings,
+  emergency freeze), then the stub card.
 
 ## Admin (`admin.rs`, `view/admin.rs`, engine `iceberg_engine/admin.py`)
 - One page, no sidebar: wallet list at the top (active one marked), the selected wallet below it, one section
-  per concern (contract, session and limits, recipients, private payments, freeze, funds).
+  per concern (contract, session and limits, recipients, freeze, funds).
 - Each section shows what this computer's signer has next to what the contract says, read through the RPC.
-  Local edits are plain engine calls; on-chain buttons open MetaMask in the browser.
+  Local edits are plain engine calls; on-chain buttons open the owner page in this computer's browser, where the
+  owner's Starknet wallet (Argent X, Braavos) signs the exact call.
 - One owner action at a time. It shows as a banner at the top (and a dot on the tab) until it is final;
   `admin.chain.wait` is called again after each reply, at most one call in flight per engine.
 - Password fields are `secure` and never reach the debug trace (`Msg`'s `Debug` hides them).

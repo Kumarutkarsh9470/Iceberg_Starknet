@@ -36,14 +36,12 @@ def test_auth_status_names_what_the_chain_offers(tmp_path, monkeypatch):
     monkeypatch.delenv("POLICY_WALLET_RPC_URL", raising=False)
     previous = chain.active()
     try:
-        chain.set_active("ethereum-sepolia")
-        eth = auth.chain_public()
-        assert (eth["native"], eth["owner_wallet"], eth["address_chars"], eth["login_rpc"]) == ("ETH", "MetaMask", 42, None)
-        assert eth["phone"] is True and eth["pc_accounts"] is True and "private" in eth["capabilities"]
-        assert (eth["short_name"], eth["network_id"], eth["contract"]) == ("Sepolia", "11155111", "PolicyWallet")
         chain.set_active("starknet-sepolia")
         sn = auth.status()["chain"]
         assert sn["key"] == "starknet-sepolia" and sn["login_rpc"]["host"] is None
         assert (sn["short_name"], sn["network_id"], sn["contract"]) == ("Starknet Sepolia", "SN_SEPOLIA", "IcebergAccount")
+        assert (sn["native"], sn["owner_wallet"], sn["address_chars"]) == ("STRK", "Argent X or Braavos", 66)
+        assert sn["capabilities"] == ["pause", "send", "send_token"]
+        assert not {"phone", "pc_accounts"} & set(sn)            # no phone sign-in, no accounts on this computer
     finally:
         chain.set_active(previous.key)

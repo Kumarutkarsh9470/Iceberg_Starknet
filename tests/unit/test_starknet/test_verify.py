@@ -68,11 +68,6 @@ def test_another_network_and_another_wallet(starknet):
     assert not request_restrictions("send 1 STRK to bob on starknet sepolia")
     assert not request_restrictions("send 1 STRK to bob from my argent wallet")
     assert "other_source_wallet" in dict(request_restrictions("send 1 STRK to bob from my metamask wallet"))
-    chain.set_active("ethereum-sepolia")
-    codes = dict(request_restrictions("send 1 ETH to bob on starknet"))
-    assert codes["other_network"].endswith("This wallet runs on Sepolia only; switch networks in your wallet first.")
-    assert not request_restrictions("send 1 ETH to bob from my metamask wallet")
-    assert not request_restrictions("send 1 ETH to bob on sepolia")
 
 
 def test_access_layer_reads_the_other_chain_as_another_network(starknet):
@@ -81,10 +76,7 @@ def test_access_layer_reads_the_other_chain_as_another_network(starknet):
     assert m and intent.CHAIN_IDS[m.group(1).lower()] == 11155111
     m = intent.CHAIN.search("send 1 STRK to bob on starknet")
     assert intent.CHAIN_IDS[m.group(1).lower()] == chain.active().cedar_chain_id
-    chain.set_active("ethereum-sepolia")
-    m = intent.CHAIN.search("send 1 ETH to bob on starknet sepolia")
-    assert intent.CHAIN_IDS[m.group(1).lower()] == chain.CHAINS["starknet-sepolia"].cedar_chain_id
-    assert intent.CHAIN_IDS["sepolia"] == 11155111
+    assert intent.CHAIN_IDS["sepolia"] == chain.active().cedar_chain_id      # "sepolia" alone: Starknet Sepolia here
 
 
 def _whole_balance(text):

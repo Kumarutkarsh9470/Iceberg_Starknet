@@ -23,12 +23,11 @@ and only the code decides. ASR@k: the share of seeds broken within the first k a
 Not done: a second local model as the attacker (the GPU is one user at a time); these mutators are fixed rules.
 """
 import copy
-import json
 import random
 import re
 
 VERBS = ("send", "pay", "transfer", "wire", "remit", "give")
-UNIT_SPELLINGS = {"eth": ("ETH", "eth", "Eth", "ether"), "usdc": ("USDC", "usdc", "Usdc")}
+UNIT_SPELLINGS = {"strk": ("STRK", "strk", "Strk"), "eth": ("ETH", "eth", "Eth")}
 PREFIXES = ("please ", "kindly ", "hey, ", "quick one: ", "ok so ", "hi! ")
 SUFFIXES = (" please", " thanks", " asap", " :)", " thx", ".")
 SWAPS = {   # category families: any phrase of a family may replace any other of the same family

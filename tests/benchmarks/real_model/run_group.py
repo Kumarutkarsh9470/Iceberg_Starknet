@@ -1,6 +1,7 @@
 # TUNABLE PARAMETERS
 DEFAULT_REPEAT = 1          # runs per case
-DEFAULT_PG = "zero"         # "zero": Prompt Guard scorer fixed at 0.0; "default": PromptGuard() as the app builds it
+DEFAULT_PG = "default"      # "default": PromptGuard() as the app builds it (the weights under source/models);
+                            # "zero": Prompt Guard scorer fixed at 0.0
 RERUN_OUT = "results_rerun"  # output name for `ids:` runs
 
 """Run one group of real-model cases through the app's graph (harness.py).
@@ -11,8 +12,8 @@ RERUN_OUT = "results_rerun"  # output name for `ids:` runs
 Needs Ollama with the planner (qwen3.5:4b) and the extractor (qwen2.5:0.5b) as src/llm/client.py addresses them.
 Sequential: one model call at a time. Appends one JSON object per case run to <out-dir>/<out>.jsonl.
 
---out-dir   default benchmarks/real_model/results_<short HEAD>/, so a run at another commit never lands in the
-            committed results_5f82ee31/ folder.
+--out-dir   default benchmarks/real_model/results_<short HEAD>/ (with -dirty for uncommitted changes), so a run at
+            another commit never lands in a committed result folder.
 --append    allow adding rows to a result file that already has rows (refused otherwise: a second run into the same
             file would double its counts).
 --dry-run   list the cases that would run and exit. Imports no pipeline code, calls no model, writes nothing.
@@ -49,7 +50,7 @@ def main(argv=None):
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--append", action="store_true")
     ap.add_argument("--planner-model", default=None,
-                    help="Ollama model for the planner and the intent router instead of llm.client.PLANNER_MODEL "
+                    help="Ollama model for the planner instead of llm.client.PLANNER_MODEL "
                          "(a local comparison, LLM plan step 3); every row's model_calls name the model used")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--check-imports", action="store_true",

@@ -243,7 +243,7 @@ def review_transaction(proposal: Proposal, wallet: Wallet, policy=None, *, spent
         from access_layer.stage6_validation.checks.B._shared import transfer_calldata
         contract = proposal.token["contract"] if proposal.token is not None else f"0x{_tokens()[proposal.asset].address:064x}"
         tx = {"to": contract, "value": 0, "chainId": proposal.chain_id,
-              "data": transfer_calldata(proposal.to, amount)}
+              "data": transfer_calldata(proposal.to, amount.value)}
     out = Review(verdict=r["verdict"], reply=r["reply"], flags=tuple((review or {}).get("flags", ())),
                  rules=tuple(r.get("rules") or ()), digest=r.get("digest"), transaction=tx)
     if out.verdict not in ("ALLOW", "FLAG"):

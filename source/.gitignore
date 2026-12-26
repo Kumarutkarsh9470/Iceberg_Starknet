@@ -32,8 +32,6 @@ runs/
 env/
 
 # Local / non-runtime folders (kept on disk, not in the repo)
-# the verified Tor Expert Bundle the app starts (packaging/tor/README.md)
-/tor/
 /pre/
 /attacks/
 /communication_docs/

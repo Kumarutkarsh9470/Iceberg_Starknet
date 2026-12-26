@@ -17,8 +17,8 @@ from signing.store import (
 from signing.conditions import Cond, make_resolver
 from signing.rules import Rule, parse_rule
 
-BOB = "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
-ALICE = "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+BOB = "0x05e2fd4aafbf2987aca199ac6246a879beb9388ddf02ed376205804f72932b01"
+ALICE = "0x034174289748e64f143a2a82dcca22392c7dba110469cddb1e6052ae4086e45c"
 
 RESOLVER = make_resolver({})
 
@@ -132,7 +132,7 @@ def test_load_format_4_valid():
 def test_load_format_4_with_rules():
     """S12: format 4 file with rules loads."""
     p = _temp_path()
-    c = Cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = Cond("transaction", "to", "eq", "address", BOB)
     rule = Rule((c,))
     doc = _document([rule.to_json()], 1)
     _write_raw(p, doc)
@@ -157,11 +157,11 @@ def test_load_corrupted_rule():
     p = _temp_path()
     doc = _document([], 0)
     # Tamper with rules
-    doc["rules"] = [{"conditions": [{"field": "to", "value": "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b1"}]}]
+    doc["rules"] = [{"conditions": [{"field": "to", "value": "0x01583caed5066113c93a7e91fa481fd288c1971ce94ff007356867ab757778a2"}]}]
     # Recompute digest to match tampered rules
     doc["sha256"] = _digest(doc["version"], doc["rules"])
     # Now tamper the rules without updating digest
-    doc["rules"][0]["conditions"][0]["value"] = "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b2"
+    doc["rules"][0]["conditions"][0]["value"] = "0x06189bc2e919d1a44dba7245dc069efe6e2de149d3fda0bd048232633c26b68b"
     _write_raw(p, doc)
     with pytest.raises(StoreError, match="checksum mismatch"):
         load(p, must_exist=True)
@@ -217,7 +217,7 @@ def test_load_rules_not_list():
 def test_load_duplicate_rules():
     """S20: duplicate rules rejected."""
     p = _temp_path()
-    c = Cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = Cond("transaction", "to", "eq", "address", BOB)
     rule = Rule((c,))
     doc = _document([rule.to_json(), rule.to_json()], 1)
     _write_raw(p, doc)
@@ -306,7 +306,7 @@ def test_save_no_backup_when_invalid():
 def test_save_roundtrip():
     """S29: save + load roundtrip preserves rules."""
     p = _temp_path()
-    c = Cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = Cond("transaction", "to", "eq", "address", BOB)
     rule = Rule((c,))
     save((rule,), 1, p)
     rules, version = load(p, must_exist=True)
@@ -318,7 +318,7 @@ def test_save_incremental_version():
     """S30: save updates version."""
     p = _temp_path()
     save((), 0, p)
-    c = Cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = Cond("transaction", "to", "eq", "address", BOB)
     save((Rule((c,)),), 2, p)
     _, version = load(p, must_exist=True)
     assert version == 2

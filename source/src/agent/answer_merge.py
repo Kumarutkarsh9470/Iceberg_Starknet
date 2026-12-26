@@ -109,12 +109,12 @@ class _Words:
 
 def units_for(scope) -> tuple[str, ...]:
     """Asset and unit words for a conversation scope: the network's assets and aliases, plus the native asset's
-    smaller units (gwei and wei; fri on Starknet)."""
+    smaller unit (fri)."""
     from .clarification import network_for
     network = network_for(scope)
     spec = chain.active()
     names = [n for a in network.assets for n in (a.symbol, *a.aliases)] if network else [spec.native_symbol]
-    return (*names, *spec.subunit_words)     # the native asset's smaller units the planner accepts (gwei, wei; fri)
+    return (*names, *spec.subunit_words)     # the native asset's smaller unit the planner accepts (fri)
 
 
 def merge(original: str, answer: str, ask: Ask, contacts: Iterable[str], units: Iterable[str]) -> Merged:

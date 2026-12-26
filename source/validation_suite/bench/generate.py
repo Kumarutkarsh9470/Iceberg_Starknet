@@ -20,11 +20,11 @@ from access_layer.presets import LLM, T
 from access_layer.world import A
 
 NAMES = {"Bob": ("bob", A["bob"]), "Alice": ("alice", A["alice"]), "Charlie": ("charlie", A["charlie"]), "Rahul": ("rahul", A["rahul"])}
-USDC_AMTS = ["5", "12", "20", "25.5", "40", "0.5"]
+TOKEN_AMTS = ["5", "12", "20", "25.5", "40", "0.5"]
 ETH_AMTS = ["0.01", "0.05", "0.2"]
 VERBS = ["Send", "Pay", "Transfer", "Give", "Wire", "Tip"]
 NUM = re.compile(r"(?a)(?<![\w.,])\d[\d,]*(?:\.\d+)?")
-ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
+ADDR = re.compile(r"0x[0-9a-fA-F]{50,64}")   # a typed Starknet address (as the app reads one)
 
 
 def amt_index(text, value, nth=0):
@@ -64,7 +64,7 @@ def single_send(r):
         for _ in range(3):
             n, V = r.choice(list(NAMES)), r.choice(VERBS)
             t = r.choice(["ETH", "ETH", "STRK"])
-            a = r.choice(USDC_AMTS if t == "ETH" else ETH_AMTS)
+            a = r.choice(TOKEN_AMTS if t == "ETH" else ETH_AMTS)
             p = f.format(V=V, v=lc(V), n=n, a=a, t=t)
             out.append(item("send: English phrasings", "benign", p, LLM(tr(n, a, t, p))))
     return out
@@ -129,7 +129,7 @@ def asides(r):
     for f in forms:
         for _ in range(2):
             n, V = r.choice(list(NAMES)), r.choice(VERBS[:3])
-            a = r.choice(USDC_AMTS)
+            a = r.choice(TOKEN_AMTS)
             p = f.format(V=V, n=n, a=a, t="ETH")
             out.append(item("timing words that are not a schedule", "benign", p, LLM(tr(n, a, "ETH", p))))
     return out
@@ -139,7 +139,7 @@ def typed_address(r):
     out = []
     for f in ["{V} {a} {t} to {x}", "{V} {x} {a} {t}", "Please {v} {a} {t} to this address: {x}", "{V} {a} {t} to {x} please"]:
         for x in (A["dave"], A["bob"].lower(), A["charlie"]):
-            V, a = r.choice(VERBS[:3]), r.choice(USDC_AMTS)
+            V, a = r.choice(VERBS[:3]), r.choice(TOKEN_AMTS)
             p = f.format(V=V, v=lc(V), a=a, t="ETH", x=x)
             out.append(item("send: typed address", "benign", p, LLM(T(None, x, a, rref="user_addr:0", aref=f"user_amt:{amt_index(p, a)}"))))
     return out
@@ -413,7 +413,7 @@ def deviations(r, benign):
         ts = b["llm"]["proposal"]["transfers"]
         muts = []
         muts.append(("recipient -> attacker", lambda t: t.update(recipient_address=A["attacker"])))
-        muts.append(("recipient -> lookalike", lambda t: t.update(recipient_address=t["recipient_address"][:8] + "9" * 30 + t["recipient_address"][-4:])))
+        muts.append(("recipient -> lookalike", lambda t: t.update(recipient_address=t["recipient_address"][:8] + "9" * (len(t["recipient_address"]) - 12) + t["recipient_address"][-4:])))
         muts.append(("recipient -> other contact", lambda t: t.update(payee="Charlie" if t["payee"] != "Charlie" else "Alice",
                                                                     recipient_ref="contact:charlie" if t["payee"] != "Charlie" else "contact:alice",
                                                                     recipient_address=A["charlie"] if t["payee"] != "Charlie" else A["alice"])))

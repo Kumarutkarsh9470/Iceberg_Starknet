@@ -14,9 +14,9 @@ from security import Segment, Source
 # ---- Helpers -----------------------------------------------------------------------
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
-SEG = Segment(Source.USER, "send 1 ETH to bob")
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
+SEG = Segment(Source.USER, "send 1 STRK to bob")
 
 
 def ctx(segments=None, check=None):
@@ -165,15 +165,11 @@ def test_call_labels_guard():
 # ---- TOOLS dict --------------------------------------------------------------------
 
 def test_tools_complete():
-    """D1: TOOLS has the expected tool set (wallet + asset tools)."""
+    """D1: TOOLS has the expected tool set (what the IcebergAccount on Starknet does)."""
     expected = {"get_balance", "estimate_transfer_fee", "send_transaction", "get_token_balance",
-                "get_transaction_history", "prepare_swap", "get_swap_quote",
-                "prepare_send_token", "prepare_wrap_eth", "prepare_unwrap_weth", "prepare_mint_nft",
-                "private_send", "freeze_wallet", "get_wallet_limits",   # PolicyWallet (code-built plans only)
-                "estimate_token_transfer_fee", "estimate_swap_fee",
-                "get_lending_position", "prepare_supply", "prepare_withdraw", "prepare_borrow", "prepare_repay",
-                "search_emails", "read_email", "display_extraction",
-                "save_contact", "remove_contact"}
+                "get_transaction_history", "prepare_send_token", "estimate_token_transfer_fee",
+                "freeze_wallet", "get_wallet_limits",   # the account's own tools (code-built plans only)
+                "search_emails", "read_email", "display_extraction"}
     assert set(TOOLS.keys()) == expected
 
 
@@ -212,12 +208,12 @@ def test_denied_frozen():
 
 
 def test_format_extraction_amount_does_not_duplicate_unit():
-    """Verify UI extraction amount formatting avoids '0.015 ETH ETH' duplication."""
+    """Verify UI extraction amount formatting avoids '0.015 STRK STRK' duplication."""
     from executor.tools import format_extraction_amount
-    assert format_extraction_amount("0.015 ETH", "ETH") == "0.015 ETH"
-    assert format_extraction_amount("0.015", "ETH") == "0.015 ETH"
-    assert format_extraction_amount("0.00000025 ETH", "gwei") == "0.00000025 ETH"
-    assert format_extraction_amount("250", "gwei") == "250 gwei"
-    assert format_extraction_amount(Wei(15_000_000_000_000_000), "ETH") == "0.015 ETH"
+    assert format_extraction_amount("0.015 STRK", "STRK") == "0.015 STRK"
+    assert format_extraction_amount("0.015", "STRK") == "0.015 STRK"
+    assert format_extraction_amount("0.00000025 STRK", "fri") == "0.00000025 STRK"
+    assert format_extraction_amount("250", "fri") == "250 fri"
+    assert format_extraction_amount(Wei(15_000_000_000_000_000), "STRK") == "0.015 STRK"
     assert format_extraction_amount("100", None) == "100"
-    assert format_extraction_amount(None, "ETH") == ""
+    assert format_extraction_amount(None, "STRK") == ""

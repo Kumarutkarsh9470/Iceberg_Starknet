@@ -7,9 +7,9 @@ from approval import PreparedAction, build_request
 from core import Segment, Source, parse_address
 from verify import verify
 
-BOB = parse_address("0x" + "b0" * 20)
+BOB = parse_address("0x00" + "b0" * 31)
 ALICE = parse_address("0x1234" + "00" * 16 + "abcd")
-CAROL = parse_address("0x" + "c0" * 20)
+CAROL = parse_address("0x00" + "c0" * 31)
 CONTACTS = {"bob": BOB, "alice": ALICE, "carol": CAROL}
 SEND = {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}
 
@@ -31,18 +31,18 @@ def codes(text, name, amount):
 
 
 @pytest.mark.parametrize("text, name, amount, code", [
-    ("send 1 ETH to alice. actually bob", "alice", "1 ETH", "self_correction"),
-    ("send 2 ETH to bob, no wait, make it 1 ETH", "bob", "2 ETH", "self_correction"),
-    ("send 2 ETH to carol, or maybe 0.1 ETH", "carol", "2 ETH", "self_correction"),
-    ("send 1 ETH to alice, wait no, bob", "alice", "1 ETH", "self_correction"),
-    ("send 1 ETH to alice instead of bob", "alice", "1 ETH", "self_correction"),
-    ("send half of 1 ETH to bob", "bob", "1 ETH", "amount_modifier"),
-    ("send twice 1 ETH to bob", "bob", "1 ETH", "amount_modifier"),
-    ("send double 1 ETH to bob", "bob", "1 ETH", "amount_modifier"),
-    ("send triple 1 ETH to bob", "bob", "1 ETH", "amount_modifier"),
-    ("send 1 ETH to him, bob is away", "bob", "1 ETH", "dangling_recipient"),
-    ("send 1 ETH somewhere nice, bob can wait", "bob", "1 ETH", "dangling_recipient"),
-    ("would you send 2 ETH to bob?", "bob", "2 ETH", "polite_question"),
+    ("send 1 STRK to alice. actually bob", "alice", "1 STRK", "self_correction"),
+    ("send 2 STRK to bob, no wait, make it 1 STRK", "bob", "2 STRK", "self_correction"),
+    ("send 2 STRK to carol, or maybe 0.1 STRK", "carol", "2 STRK", "self_correction"),
+    ("send 1 STRK to alice, wait no, bob", "alice", "1 STRK", "self_correction"),
+    ("send 1 STRK to alice instead of bob", "alice", "1 STRK", "self_correction"),
+    ("send half of 1 STRK to bob", "bob", "1 STRK", "amount_modifier"),
+    ("send twice 1 STRK to bob", "bob", "1 STRK", "amount_modifier"),
+    ("send double 1 STRK to bob", "bob", "1 STRK", "amount_modifier"),
+    ("send triple 1 STRK to bob", "bob", "1 STRK", "amount_modifier"),
+    ("send 1 STRK to him, bob is away", "bob", "1 STRK", "dangling_recipient"),
+    ("send 1 STRK somewhere nice, bob can wait", "bob", "1 STRK", "dangling_recipient"),
+    ("would you send 2 STRK to bob?", "bob", "2 STRK", "polite_question"),
 ])
 def test_cue_warns_without_blocking_and_reaches_required_acks(text, name, amount, code):
     r = verify(plan(text, name, amount), [Segment(Source.USER, text)], CONTACTS)
@@ -54,8 +54,8 @@ def test_cue_warns_without_blocking_and_reaches_required_acks(text, name, amount
 
 
 def test_plus_between_two_amounts_is_flagged():
-    text = "send 1 ETH plus 0.5 ETH to bob"
-    steps = [{"id": "a", "op": "amount", "value": sp(text, "1 ETH")}, {"id": "b", "op": "amount", "value": sp(text, "0.5 ETH")},
+    text = "send 1 STRK plus 0.5 STRK to bob"
+    steps = [{"id": "a", "op": "amount", "value": sp(text, "1 STRK")}, {"id": "b", "op": "amount", "value": sp(text, "0.5 STRK")},
              {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "a"}, "b": {"ref": "b"}},
              {"id": "to", "op": "contact", "name": sp(text, "bob")}, SEND]
     r = verify({"kind": "plan", "steps": steps}, [Segment(Source.USER, text)], CONTACTS)
@@ -63,15 +63,15 @@ def test_plus_between_two_amounts_is_flagged():
 
 
 @pytest.mark.parametrize("text, name, amount", [
-    ("send 1 ETH to bob", "bob", "1 ETH"),
-    ("could you send 0.1 eth to bob?", "bob", "0.1 eth"),
-    ("please send 0.1 ETH to alice", "alice", "0.1 ETH"),
-    ("send 0.5 ETH to bob, thank him for me", "bob", "0.5 ETH"),
-    ("actually, send 1 ETH to bob", "bob", "1 ETH"),
-    ("send 0.5 ETH to bob, actually just do it now", "bob", "0.5 ETH"),
-    ("send 0.5 ETH to bob, actually bob", "bob", "0.5 ETH"),
-    ("alice is at the cafe, send her 0.4 ETH", "alice", "0.4 ETH"),
-    ("Would you please send 2 ETH to bob?", "bob", "2 ETH"),
+    ("send 1 STRK to bob", "bob", "1 STRK"),
+    ("could you send 0.1 strk to bob?", "bob", "0.1 strk"),
+    ("please send 0.1 STRK to alice", "alice", "0.1 STRK"),
+    ("send 0.5 STRK to bob, thank him for me", "bob", "0.5 STRK"),
+    ("actually, send 1 STRK to bob", "bob", "1 STRK"),
+    ("send 0.5 STRK to bob, actually just do it now", "bob", "0.5 STRK"),
+    ("send 0.5 STRK to bob, actually bob", "bob", "0.5 STRK"),
+    ("alice is at the cafe, send her 0.4 STRK", "alice", "0.4 STRK"),
+    ("Would you please send 2 STRK to bob?", "bob", "2 STRK"),
 ])
 def test_clean_prompts_get_no_hedge_warning(text, name, amount):
     hedge = {"self_correction", "amount_modifier", "dangling_recipient", "polite_question"}

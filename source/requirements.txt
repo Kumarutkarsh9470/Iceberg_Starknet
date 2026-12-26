@@ -9,11 +9,7 @@ cedarpy==4.12.2       # Cedar policy evaluation (local Rust core via PyO3)
 pycryptodome==3.24.1    # Keccak-256 prompt integrity verification in agent/pllm and agent/qllm
 torch==2.15.0            # Prompt Guard classifier inference (CPU is enough)
 transformers==5.24.0    # loads Llama Prompt Guard 2 from models/ offline
-eth-account==0.13.7   # PolicyWallet session signer (in-process): sign/decode EIP-1559 txs
-eth-abi==6.0.0        # PolicyWallet calldata encode/decode (eth-account dependency, imported directly)
-eth-utils==6.0.0      # keccak / checksum addresses (eth-account dependency, imported directly)
-pillow==13.0.0        # NFT mint: decode + re-encode the image (strips EXIF/metadata); local only
-hexbytes==2.0.0       # raw tx bytes for TypedTransaction.from_bytes (eth-account dependency, imported directly)
+eth-account==0.13.7   # BIP-39 word lists the secret scanner reads (security/secret_scan.py); nothing is signed with it
 starknet-py==0.30.0   # Starknet account: Stark-curve session key, v3 invoke transactions, JSON-RPC 0.10 client
 google-auth==2.63.1      # Google OAuth 2.0 credential and token management
 google-auth-oauthlib==1.5.0  # OAuth 2.0 desktop & web authorization flow

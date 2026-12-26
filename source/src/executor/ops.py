@@ -53,7 +53,7 @@ def op_address(ex: "Executor", sid: str, step: Mapping, guard: frozenset[Label])
     try:
         return Labeled(parse_address(text.value), text.labels)
     except TypeErrorInPlan as e:
-        raise StepError(sid, "bad_address", f"I stopped: {text.value!r} is not a valid Ethereum address. Check it and try "
+        raise StepError(sid, "bad_address", f"I stopped: {text.value!r} is not a valid {chain.active().name} address. Check it and try "
                                            "again.", str(e)) from None
 
 

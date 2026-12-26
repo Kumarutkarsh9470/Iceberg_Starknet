@@ -1,5 +1,5 @@
 # Pinned transitive closure of requirements.txt, as installed in the tested .venv.
-# Python 3.12.10, Windows x86_64 (markers evaluated for sys_platform=win32). 130 packages.
+# Python 3.12.10, Windows x86_64 (markers evaluated for sys_platform=win32). 129 packages.
 # Linux differs: colorama and pywin32 (crypto-cpp-py, os_name == "nt") are not pulled in, and torch would need the Linux CPU wheel; regenerate there for an exact Linux lock.
 # No hosted-LLM SDK (openai, anthropic, cohere, google-genai) or agentdojo is in this closure.
 # torch is the CPU build (2.15.0+cpu), published only on the PyTorch index. Install:
@@ -90,7 +90,6 @@ orjson==3.13.0
 ormsgpack==1.13.1
 packaging==26.4
 parsimonious==0.10.0
-pillow==13.0.0
 pluggy==1.7.0
 poseidon_py==0.2.0
 propcache==0.5.4

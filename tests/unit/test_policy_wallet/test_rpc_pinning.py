@@ -1,12 +1,13 @@
-"""One operation's reads at one block (RPC spec 3.1): Rpc.pinned() leases the local RPC Handler's served block and
-pins every "latest" state read to it, and leaves everything else as it was. No handler: the wire is faked."""
+"""One operation's reads at one block (RPC spec 3.1), as the verified-reads anchor reads Starknet's state root from
+Ethereum L1 (starknet_wallet.anchor): Rpc.pinned() leases the local RPC Handler's served block and pins every "latest"
+state read to it, and leaves everything else as it was. No handler: the wire is faked."""
 
 # TUNABLE PARAMETERS
 LOCAL = "http://127.0.0.1:8545"
 REMOTE = "https://provider.example/v2/key"
 BLOCK_HASH = "0x" + "ab" * 32
 LEASE_ID = "0123456789abcdef0123456789abcdef"
-WALLET = "0x" + "aa" * 20
+WALLET = "0x00" + "aa" * 31
 
 import pytest
 
@@ -54,12 +55,12 @@ def test_latest_state_reads_name_the_leased_block_and_the_lease_is_released(wire
     call = {"to": WALLET, "data": "0x5c975abb"}
     with r.pinned() as lease:
         assert lease["blockHash"] == BLOCK_HASH
-        r.balance(WALLET)
+        r.call("eth_getBalance", [WALLET, "latest"])
         r.batch([("eth_call", [call, "latest"]), ("eth_getStorageAt", [WALLET, "0x0"]),
                  ("eth_estimateGas", [call]), ("eth_getTransactionCount", [WALLET, "pending"]),
                  ("eth_getBlockByNumber", ["latest", False]), ("eth_call", [call, "latest", {}]),
                  ("eth_getCode", [WALLET, "0x5"])])
-    r.balance(WALLET)
+    r.call("eth_getBalance", [WALLET, "latest"])
     assert wire.sent == [
         ("crawler_leaseSnapshot", [rpc.SNAPSHOT_LEASE_S]),
         ("eth_getBalance", [WALLET, PIN]),
@@ -91,7 +92,7 @@ def test_without_a_usable_lease_reads_go_as_before(monkeypatch, lease):
     r = rpc.Rpc(LOCAL)
     with r.pinned() as got:
         assert got is None
-        r.balance(WALLET)
+        r.call("eth_getBalance", [WALLET, "latest"])
     assert w.sent[1:] == [("eth_getBalance", [WALLET, "latest"])]
 
 
@@ -116,7 +117,7 @@ def test_a_remote_rpc_is_never_asked_for_a_lease(wire):
     r = rpc.Rpc(REMOTE)
     with r.pinned() as got:
         assert got is None
-        r.balance(WALLET)
+        r.call("eth_getBalance", [WALLET, "latest"])
     assert wire.sent == [("eth_getBalance", [WALLET, "latest"])]
 
 
@@ -125,8 +126,8 @@ def test_the_outer_pin_holds_and_other_clients_are_not_pinned(wire):
     with r.pinned():
         with r.pinned() as inner:
             assert inner is None
-        other.balance(WALLET)
-        r.balance(WALLET)
+        other.call("eth_getBalance", [WALLET, "latest"])
+        r.call("eth_getBalance", [WALLET, "latest"])
     assert [m for m, _ in wire.sent].count("crawler_leaseSnapshot") == 1
     assert ("eth_getBalance", [WALLET, "latest"]) in wire.sent
     assert ("eth_getBalance", [WALLET, PIN]) in wire.sent

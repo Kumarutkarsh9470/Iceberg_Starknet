@@ -15,9 +15,9 @@ from security import Segment, Source
 # ---- Helpers -----------------------------------------------------------------------
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
-USER_TEXT = "send 1 ETH to bob"
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
+USER_TEXT = "send 1 STRK to bob"
 
 
 def make_ctx(segments=None, extract=None):
@@ -79,7 +79,7 @@ def test_op_contact_unknown():
 def test_op_contact_case_insensitive():
     """A3: contact names matched case-insensitively."""
     segs = [Segment(Source.USER, "send to BOB")]
-    e = make_ex(segs, contacts={"bob": BOB, "alice": parse_address("0x" + "a1" * 20)})
+    e = make_ex(segs, contacts={"bob": BOB, "alice": parse_address("0x00" + "a1" * 31)})
     e.env["name"] = Labeled("BOB", frozenset({Label.USER}))
     step = {"name": {"ref": "name"}}
     result = op_contact(e, "s1", step, frozenset())
@@ -90,13 +90,13 @@ def test_op_contact_case_insensitive():
 
 def test_op_address_valid():
     """B1: op_address with valid address returns Address."""
-    segs = [Segment(Source.USER, "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")]
+    segs = [Segment(Source.USER, "0x00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0")]
     e = make_ex(segs)
-    start = segs[0].text.index("0xb0")
-    step = {"value": {"span": {"segment": 0, "start": start, "end": start + 42, "text": segs[0].text}}}
+    start = segs[0].text.index("0x00b0")
+    step = {"value": {"span": {"segment": 0, "start": start, "end": start + 66, "text": segs[0].text}}}
     result = op_address(e, "s1", step, frozenset())
     assert isinstance(result.value, Address)
-    assert str(result.value) == "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+    assert str(result.value) == "0x00b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
 
 
 def test_op_address_invalid():
@@ -111,24 +111,24 @@ def test_op_address_invalid():
 # ---- op_amount ---------------------------------------------------------------------
 
 def test_op_amount_eth():
-    """C1: op_amount with ETH unit."""
+    """C1: op_amount with STRK unit."""
     e = make_ex()
-    step = {"value": span_in("1"), "unit": "ETH"}
+    step = {"value": span_in("1"), "unit": "STRK"}
     result = op_amount(e, "s1", step, frozenset({Label.USER}))
     assert isinstance(result.value, Wei)
     assert result.value.value == ETH
     assert Label.PLLM in result.labels
 
 
-def test_op_amount_gwei():
-    """C2: op_amount with gwei unit."""
+def test_op_amount_fri():
+    """C2: op_amount with the fri unit (Starknet's base unit: no decimals)."""
     # "100" not in USER_TEXT; use a segment that contains it
-    segs = [Segment(Source.USER, "send 100 gwei to bob")]
+    segs = [Segment(Source.USER, "send 100 fri to bob")]
     e = make_ex(segs)
     start = segs[0].text.index("100")
-    step = {"value": {"span": {"segment": 0, "start": start, "end": start + 3, "text": "100"}}, "unit": "gwei"}
+    step = {"value": {"span": {"segment": 0, "start": start, "end": start + 3, "text": "100"}}, "unit": "fri"}
     result = op_amount(e, "s1", step, frozenset({Label.USER}))
-    assert result.value.value == 100 * 10 ** 9
+    assert result.value.value == 100
 
 
 def test_op_amount_bad_unit():
@@ -326,8 +326,8 @@ def test_op_extract_auto_links_earlier_email_ref():
     from llm.extractor import EmailExtraction
     e = make_ex()
     e.extractions = []
-    e.env["mail"] = Labeled({"body": "pay 0.5 ETH to bob", "candidate_addresses": ()}, frozenset({Label.TOOL, Label.UNTRUSTED_EMAIL}))
-    e.ctx.extract_email_payment = lambda body, cand, q: EmailExtraction("found", True, "Bob", 0, BOB, Wei(ETH // 2), "ETH")
+    e.env["mail"] = Labeled({"body": "pay 0.5 STRK to bob", "candidate_addresses": ()}, frozenset({Label.TOOL, Label.UNTRUSTED_EMAIL}))
+    e.ctx.extract_email_payment = lambda body, cand, q: EmailExtraction("found", True, "Bob", 0, BOB, Wei(ETH // 2), "STRK")
     step = {"field": "payment_details", "question": "details"}
     result = op_extract(e, "ext", step, frozenset())
     assert result.value["recipient_name"] == "Bob"
@@ -335,7 +335,7 @@ def test_op_extract_auto_links_earlier_email_ref():
 
 def _email_env(e, cand=()):
     e.extractions = []
-    e.env["mail"] = Labeled({"body": "send 0.001 ETH", "candidate_addresses": cand}, frozenset({Label.TOOL, Label.UNTRUSTED_EMAIL}))
+    e.env["mail"] = Labeled({"body": "send 0.001 STRK", "candidate_addresses": cand}, frozenset({Label.TOOL, Label.UNTRUSTED_EMAIL}))
 
 
 def test_email_address_step_records_not_found_when_reader_found_only_an_amount():
@@ -345,7 +345,7 @@ def test_email_address_step_records_not_found_when_reader_found_only_an_amount()
     from llm.extractor import EmailExtraction
     e = make_ex()
     _email_env(e)
-    e.ctx.extract_email_payment = lambda body, cand, q: EmailExtraction("found", True, None, None, None, Wei(ETH // 1000), "ETH")
+    e.ctx.extract_email_payment = lambda body, cand, q: EmailExtraction("found", True, None, None, None, Wei(ETH // 1000), "STRK")
     with pytest.raises(StepError) as err:
         op_extract(e, "s3", {"field": "address", "question": "pay to?", "ref": "mail"}, frozenset())
     assert err.value.code == "not_found"

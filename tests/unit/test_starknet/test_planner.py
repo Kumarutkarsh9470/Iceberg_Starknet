@@ -1,7 +1,7 @@
 """The planner on Starknet: its own wallet mode (starknet_wallet) with its own knowledge-base files (STRK payments, the
 ETH token, balances and fees; no swaps, wrapping, lending, NFTs, private payments or address-book edits), code-built
-shortcut plans that follow the chain, and a request for privacy refused before planning. The Ethereum mode
-(policy_wallet) is unchanged: tests/unit/test_llm/test_wallet_modes.py runs both modes through the shared checks."""
+shortcut plans, and requests for what the account does not offer (privacy, swaps, wrapping) refused before planning.
+The knowledge base's own checks (pins, API tables, examples) are in tests/unit/test_llm/test_planner_kb.py."""
 import json
 
 import pytest
@@ -47,24 +47,14 @@ def test_the_mode_follows_the_chain(starknet):
     assert planner.schema == p.plan_json_schema(wallet_mode="starknet_wallet")
 
 
-def test_ethereum_keeps_the_policy_wallet_mode():
-    assert p.default_wallet_mode() == "policy_wallet"
-    assert p.PLLM(_unused_chat).wallet_mode == "policy_wallet"
-
-
 def test_no_router_on_starknet(starknet):
-    """Its knowledge base is sent whole: no router file for this mode, even with the real model."""
-    assert p.PLLM().route_chat is None
-    assert p.PLLM(_unused_chat, route_chat=_unused_chat).route_chat is None
+    """Its knowledge base is sent whole: the planner has no router."""
+    assert not hasattr(p.PLLM(_unused_chat), "route_chat")
 
 
-def test_the_core_file_differs_from_ethereums_only_in_the_amount_row():
-    eth, sn = p.kb_module("core").splitlines(), p.kb_module("core.starknet_wallet").splitlines()
-    assert len(eth) == len(sn)
-    changed = [(a, b) for a, b in zip(eth, sn) if a != b]
-    assert len(changed) == 1
-    assert changed[0][0].startswith("| `amount` |") and changed[0][1].startswith("| `amount` |")
-    assert '"STRK" or "fri"' in changed[0][1] and "ETH" not in changed[0][1]
+def test_the_core_file_names_only_starknet_units():
+    amount = next(line for line in p.kb_module("core.starknet_wallet").splitlines() if line.startswith("| `amount` |"))
+    assert '"STRK" or "fri"' in amount and "gwei" not in amount and "wei\"" not in amount
 
 
 def test_the_schema_admits_only_what_the_starknet_account_does():
@@ -79,7 +69,6 @@ def test_the_schema_admits_only_what_the_starknet_account_does():
 
 def test_amount_units_are_the_mode_chains_whichever_chain_is_active(starknet):
     assert _amount_units("starknet_wallet") == ["STRK", "fri"]
-    assert _amount_units("policy_wallet") == ["ETH", "gwei", "wei"]
 
 
 def test_a_fee_question_loads_the_fee_file(starknet):
@@ -100,10 +89,6 @@ def test_follow_up_and_repeat_texts_name_the_native_asset(starknet):
     assert "swap" not in p.repeated_question() and "'send 1 STRK to bob'" in p.repeated_question()
 
 
-def test_ethereum_follow_up_and_repeat_texts_are_unchanged():
-    assert p.follow_up_task() == p.FOLLOW_UP_TASK and p.repeated_question() == p.REPEATED_QUESTION
-
-
 # ---------------------------------------------------------------- privacy: not offered here, refused before planning
 
 @pytest.mark.parametrize("text", ["privately send 1 strk to bob", "send 1 STRK to bob anonymously",
@@ -119,21 +104,9 @@ def test_privacy_words_outside_the_users_own_text_do_not_refuse(starknet):
     assert unavailable_request(segments) is None
 
 
-def test_ethereum_privacy_requests_are_unchanged():
-    assert unavailable_request(user("privately send 0.1 eth to bob")) is None
-    assert direct_plan(user("privately send 0.1 eth to bob"))["steps"][-1]["fn"] == "private_send"
-
-
-def test_the_engine_refuses_private_mode_before_reading_the_chain(starknet, monkeypatch):
-    from iceberg_engine import payments
-    from iceberg_engine import EngineError
-
-    def no_rpc(*_):
-        raise AssertionError("no signer or RPC read")
-    monkeypatch.setattr(payments, "_signer", no_rpc)
-    monkeypatch.setattr(payments, "_pw", no_rpc)
-    with pytest.raises(EngineError, match="Private payments are not available on Starknet Sepolia"):
-        payments.build(None, None, private=True)
+@pytest.mark.parametrize("text", ["privately send 0.1 eth to bob", "send 1 strk to bob anonymously"])
+def test_a_privacy_request_has_no_shortcut_plan(starknet, text):
+    assert direct_plan(user(text)) is None and unavailable_request(user(text)) is not None
 
 
 # ---------------------------------------------------------------- code-built shortcut plans follow the chain
@@ -146,7 +119,6 @@ def test_the_engine_refuses_private_mode_before_reading_the_chain(starknet, monk
     ("show my transaction history on starknet sepolia", ["get_transaction_history"]),
     ("show my starknet transactions", ["get_transaction_history"]),
     (f"show me transactions for {BOB_HEX}", ["get_transaction_history"]),
-    ("swap 1 strk for eth", ["get_swap_quote", "prepare_swap"]),     # refused by name of the chain (below)
 ])
 def test_starknet_shortcuts(starknet, text, fns):
     plan = direct_plan(user(text))
@@ -164,22 +136,19 @@ def test_a_shortcut_token_send_reads_a_starknet_address(starknet):
     "send 1 usdc to bob", "send 1 weth to bob",           # not tokens of this wallet: refused by the asset registry
     "send 0.5 eth to 0x" + "ab12" * 10,    # an Ethereum address: not a shortcut here
     "show my transactions on ethereum",    # another network's name
+    "swap 1 strk for eth", "wrap 1 eth",   # not offered: refused before planning (below)
 ])
 def test_requests_that_are_not_starknet_shortcuts(starknet, text):
     assert direct_plan(user(text)) is None
 
 
 @pytest.mark.parametrize("text, what", [("swap 1 strk for eth", "swaps are"), ("quote swap 5 eth to usdc", "swaps are"),
-                                        ("wrap 1 eth", "wrapping ETH is")])
-def test_a_shortcut_the_chain_cannot_run_is_refused_by_its_name(starknet, text, what):
-    from security import capabilities
-    segments = user(text)
-    grant = capabilities.issue(segments)
-    calls = [s for s in direct_plan(segments)["steps"] if s["op"] == "call"]
-    assert calls
-    for step in calls:
-        shown, _ = capabilities.refusal(grant, step["fn"], segments)
-        assert shown == f"Nothing was done: {what} not available on Starknet Sepolia in this version."
+                                        ("wrap 1 eth", "wraps and unwraps are")])
+def test_a_request_the_account_cannot_run_is_refused_by_its_name_before_planning(starknet, text, what):
+    message = f"Nothing was done: {what} not available on Starknet Sepolia in this version."
+    assert unavailable_request(user(text)) == message
+    result = p.PLLM(_unused_chat).plan(user(text), ["bob"])
+    assert result.kind == "refuse" and result.plan is None and result.attempts == 0 and result.message == message
 
 
 def test_a_shortcut_with_an_impossible_amount_asks(starknet):
@@ -223,17 +192,10 @@ def _address_plan(address):
 
 def test_a_whole_starknet_address_fits_a_span_and_a_suggestion():
     import jsonschema
-    assert (p.span_chars("starknet_wallet"), p.span_chars("policy_wallet")) == (66, p.MAX_SPAN_CHARS) == (66, 64)
+    assert p.span_chars("starknet_wallet") == 66 > p.MAX_SPAN_CHARS
     schema = p.plan_json_schema(wallet_mode="starknet_wallet")
     jsonschema.validate(_address_plan(BOB_HEX), schema)
     jsonschema.validate({"kind": "clarify", "question": "Which address?", "asks_for": ["recipient"],
                          "suggests": {"recipient": BOB_HEX}}, schema)
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(_address_plan(BOB_HEX + "0"), schema)
-
-
-def test_ethereum_spans_keep_their_limit():
-    import jsonschema
-    with pytest.raises(jsonschema.ValidationError):      # 65 characters: over Ethereum's 64
-        jsonschema.validate({"kind": "clarify", "question": "Which?", "asks_for": ["recipient"],
-                             "suggests": {"recipient": "x" * 65}}, p.plan_json_schema(wallet_mode="policy_wallet"))

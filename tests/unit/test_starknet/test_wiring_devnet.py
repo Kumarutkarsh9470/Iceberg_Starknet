@@ -22,12 +22,12 @@ def _rules(*conditions, contacts=None):
 
 
 def _over(amount: str):
-    return {"field_source": "ethereum_transaction", "field": "value", "operator": "gt",
+    return {"field_source": "transaction", "field": "value", "operator": "gt",
             "value": {"amount": amount, "unit": "STRK"}}
 
 
 def _to(address: str):
-    return {"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": {"address": address}}
+    return {"field_source": "transaction", "field": "to", "operator": "eq", "value": {"address": address}}
 
 
 def test_status_gives_both_chain_ids(wallet):

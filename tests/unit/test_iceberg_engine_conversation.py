@@ -57,22 +57,22 @@ def test_draft_fills_over_turns_and_runs_the_reviewed_command(engine):
     assert [f["value"] for f in c["draft"]["fields"]] == [None, None, "bob"]
 
     # the answer completes the draft: it runs at once, as the exact reviewed command (no submit click)
-    r = call("conv.reply", revision=c["revision"], text="0.2 eth")
-    assert runs[-1]["segments"] == [("user", "send 0.2 ETH to bob")]
-    assert runs[-1]["planner"].reviewed_transfer == "send 0.2 ETH to bob"
+    r = call("conv.reply", revision=c["revision"], text="0.2 strk")
+    assert runs[-1]["segments"] == [("user", "send 0.2 STRK to bob")]
+    assert runs[-1]["planner"].reviewed_transfer == "send 0.2 STRK to bob"
     assert r["conversation"]["prepared"] and not r["conversation"]["can_submit"]
     assert r["run"]["record"]["conversation"]["fields"]["amount"]["value"] == "0.2"
 
 
 @pytest.mark.parametrize("request_text", [
-    "Can you send 0.5 ETH to Alice?",
-    "Could you please pay 0.5 ETH to Alice?",
-    "Would you send 0.5 ETH to Alice?",
+    "Can you send 0.5 STRK to Alice?",
+    "Could you please pay 0.5 STRK to Alice?",
+    "Would you send 0.5 STRK to Alice?",
     "Could you send to Alice?",
 ])
 def test_polite_transfer_matches_direct_command(engine, request_text):
     call, runs, _ = engine
-    direct = "send 0.5 ETH to Alice" if "0.5" in request_text else "send to Alice"
+    direct = "send 0.5 STRK to Alice" if "0.5" in request_text else "send to Alice"
     expected = call("conv.start", segments=user(direct))
     baseline_runs = len(runs)
     actual = call("conv.start", segments=user(request_text))
@@ -85,17 +85,17 @@ def test_polite_transfer_matches_direct_command(engine, request_text):
 def test_stale_revision_and_incomplete_submit_are_refused(engine):
     call, runs, _ = engine
     c = call("conv.start", segments=user("send to bob"))["conversation"]
-    assert call("conv.reply", revision=c["revision"] + 1, text="1 eth")["code"] == "stale"
+    assert call("conv.reply", revision=c["revision"] + 1, text="1 strk")["code"] == "stale"
     assert call("conv.submit", revision=c["revision"])["code"] == "not_ready"
     assert not runs
 
 
 def test_contact_confirmation_and_option(engine):
     call, _, _ = engine
-    c = call("conv.start", segments=user("send 1 ETH to bobb"))["conversation"]
+    c = call("conv.start", segments=user("send 1 STRK to bobb"))["conversation"]
     assert c["question"]["confirmation"] == "bob" and "alice" in c["question"]["options"]
     c = call("conv.reply", revision=c["revision"], text="", selected="alice")["conversation"]
-    assert c["command"] == "send 1 ETH to alice"
+    assert c["command"] == "send 1 STRK to alice"
 
 
 def test_planner_question_answer_goes_to_the_planner_with_the_request(engine):
@@ -106,37 +106,37 @@ def test_planner_question_answer_goes_to_the_planner_with_the_request(engine):
     c = r["conversation"]
     assert c["draft"] is None and c["question"]["text"] == "Which asset?" and "prefill" not in c
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
-    r = call("conv.reply", revision=c["revision"], text="USDC")
+    r = call("conv.reply", revision=c["revision"], text="ETH")
     # the whole answer, as typed, is its own turn; the planner knows which question it answers
-    assert runs[-1]["segments"] == [("user", "send 5 to bob tomorrow"), ("user", "USDC")]
+    assert runs[-1]["segments"] == [("user", "send 5 to bob tomorrow"), ("user", "ETH")]
     assert runs[-1]["planner"].questions == ((1, "Which asset?"),)
-    assert r["conversation"]["turns"][-1] == {"user": "USDC", "result": "Answered: Which asset?"}
+    assert r["conversation"]["turns"][-1] == {"user": "ETH", "result": "Answered: Which asset?"}
     assert not r["conversation"]["open"]
 
 
 def test_answer_the_old_merge_could_not_place_still_reaches_the_planner(engine):
-    """Before: "send 1 eth and 2 eth to bob" + "0.5" asked the user to retype the request."""
+    """Before: "send 1 strk and 2 strk to bob" + "0.5" asked the user to retype the request."""
     call, runs, reply = engine
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "How much?",
                                                 "ask": {"asks_for": ["amount"]}}, "exec": {}}
-    c = call("conv.start", segments=user("send 1 eth and 2 eth to bob"))["conversation"]
+    c = call("conv.start", segments=user("send 1 strk and 2 strk to bob"))["conversation"]
     r = call("conv.reply", revision=c["revision"], text="0.5")
     assert r["run"] is not None and len(runs) == 2
-    assert runs[-1]["segments"] == [("user", "send 1 eth and 2 eth to bob"), ("user", "0.5")]
+    assert runs[-1]["segments"] == [("user", "send 1 strk and 2 strk to bob"), ("user", "0.5")]
 
 
 def test_second_answer_keeps_every_earlier_turn(engine):
     call, runs, reply = engine
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "What do you give up?",
                                                 "ask": {"asks_for": ["asset", "amount"]}}, "exec": {}}
-    c = call("conv.start", segments=user("buy me 10 usdc"))["conversation"]
-    reply["record"] = {"run_id": "r2", "pllm": {"kind": "clarify", "message": "How much ETH?",
+    c = call("conv.start", segments=user("buy me 10 eth"))["conversation"]
+    reply["record"] = {"run_id": "r2", "pllm": {"kind": "clarify", "message": "How much STRK?",
                                                 "ask": {"asks_for": ["amount"]}}, "exec": {}}
-    c = call("conv.reply", revision=c["revision"], text="eth")["conversation"]
+    c = call("conv.reply", revision=c["revision"], text="strk")["conversation"]
     reply["record"] = {"run_id": "r3", "exec": {"status": "ok"}}
     call("conv.reply", revision=c["revision"], text="0.01")
-    assert runs[-1]["segments"] == [("user", "buy me 10 usdc"), ("user", "eth"), ("user", "0.01")]
-    assert runs[-1]["planner"].questions == ((1, "What do you give up?"), (2, "How much ETH?"))
+    assert runs[-1]["segments"] == [("user", "buy me 10 eth"), ("user", "strk"), ("user", "0.01")]
+    assert runs[-1]["planner"].questions == ((1, "What do you give up?"), (2, "How much STRK?"))
 
 
 def test_interpreter_question_answer_goes_to_the_planner_with_the_request(engine):
@@ -144,22 +144,22 @@ def test_interpreter_question_answer_goes_to_the_planner_with_the_request(engine
     call, runs, reply = engine
     reply["record"] = {"run_id": "r1", "interpreter": {"verdict": "CLARIFY", "reply": "Is this a payment?"},
                        "exec": {"status": "denied"}}
-    c = call("conv.start", segments=user("move 1 eth over to bob"))["conversation"]
+    c = call("conv.start", segments=user("move 1 strk over to bob"))["conversation"]
     assert c["open"] and c["question"]["text"] == "Is this a payment?" and "prefill" not in c
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     call("conv.reply", revision=c["revision"], text="yes, send it")
-    assert runs[-1]["segments"] == [("user", "move 1 eth over to bob"), ("user", "yes, send it")]
+    assert runs[-1]["segments"] == [("user", "move 1 strk over to bob"), ("user", "yes, send it")]
     assert runs[-1]["planner"].questions == ((1, "Is this a payment?"),)
 
 
 def test_checker_question_answer_goes_to_the_planner(engine):
     call, runs, reply = engine
-    reply["record"] = {"run_id": "r1", "verify": {"status": "clarify", "message": "Is 1 ETH the amount?"}, "exec": {}}
-    c = call("conv.start", segments=user("send 1 eth to bob or alice"))["conversation"]
+    reply["record"] = {"run_id": "r1", "verify": {"status": "clarify", "message": "Is 1 STRK the amount?"}, "exec": {}}
+    c = call("conv.start", segments=user("send 1 strk to bob or alice"))["conversation"]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     call("conv.reply", revision=c["revision"], text="0.5")
-    assert runs[-1]["segments"] == [("user", "send 1 eth to bob or alice"), ("user", "0.5")]
-    assert runs[-1]["planner"].questions == ((1, "Is 1 ETH the amount?"),)
+    assert runs[-1]["segments"] == [("user", "send 1 strk to bob or alice"), ("user", "0.5")]
+    assert runs[-1]["planner"].questions == ((1, "Is 1 STRK the amount?"),)
 
 
 def scripted(monkeypatch, *answers):
@@ -186,7 +186,7 @@ def test_cancel_ends_and_later_replies_are_refused(engine, monkeypatch):
     scripted(monkeypatch, turn("cancel"))   # the draft interpreter decides a cancel; no word list does
     r = call("conv.reply", revision=c["revision"], text="cancel")
     assert r["conversation"] is None
-    assert call("conv.reply", revision=c["revision"], text="1 eth")["code"] == "no_conversation"
+    assert call("conv.reply", revision=c["revision"], text="1 strk")["code"] == "no_conversation"
 
 
 @pytest.mark.parametrize("text", ["cancel this", "ok forget it", "nvm", "Cancel the payment please.", "stop", "never mind!"])
@@ -204,7 +204,7 @@ def test_cancel_phrasings_of_a_planner_question_are_decided_by_the_model(engine,
 def test_plain_no_to_a_planner_question_is_an_answer_not_a_cancel(engine, monkeypatch):
     call, runs, reply = engine
     monkeypatch.setattr("llm.client.ollama_chat", lambda *a: pytest.fail("model called"))
-    reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Is that 5 USDC?",
+    reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Is that 5 ETH?",
                                                 "ask": {"asks_for": ["asset"]}}, "exec": {}}
     c = call("conv.start", segments=user("send 5 to bob tomorrow"))["conversation"]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
@@ -223,7 +223,7 @@ def test_longer_cancel_reply_is_decided_by_the_model(engine, monkeypatch):
     monkeypatch.setattr("llm.client.ollama_chat", model)
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "How much?",
                                                 "ask": {"asks_for": ["amount"]}}, "exec": {}}
-    c = call("conv.start", segments=user("send eth to bob tomorrow"))["conversation"]
+    c = call("conv.start", segments=user("send strk to bob tomorrow"))["conversation"]
     r = call("conv.reply", revision=c["revision"], text="actually don't send anything after all")
     assert r.get("ended") == "cancelled", (r, asked)
     assert asked == ["actually don't send anything after all"]
@@ -236,26 +236,26 @@ def test_answer_without_a_cancel_word_never_asks_the_model(engine, monkeypatch):
                                                 "ask": {"asks_for": ["asset"]}}, "exec": {}}
     c = call("conv.start", segments=user("send 5 to bob tomorrow"))["conversation"]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
-    r = call("conv.reply", revision=c["revision"], text="USDC")
-    assert "ended" not in r and runs[-1]["segments"] == [("user", "send 5 to bob tomorrow"), ("user", "USDC")]
+    r = call("conv.reply", revision=c["revision"], text="ETH")
+    assert "ended" not in r and runs[-1]["segments"] == [("user", "send 5 to bob tomorrow"), ("user", "ETH")]
 
 
 def test_typing_an_offered_option_picks_it_without_the_model(engine):
     call, _, _ = engine
-    c = call("conv.start", segments=user("send 1 ETH to bobb"))["conversation"]
+    c = call("conv.start", segments=user("send 1 STRK to bobb"))["conversation"]
     assert "alice" in c["question"]["options"]
     c = call("conv.reply", revision=c["revision"], text="Alice")["conversation"]
-    assert c["command"] == "send 1 ETH to alice"
+    assert c["command"] == "send 1 STRK to alice"
 
 
 def test_restated_request_in_an_answer_reaches_the_planner_as_typed(engine):
     call, runs, reply = engine
-    reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Did you mean 0.01 ETH to alice?",
+    reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Did you mean 0.01 STRK to alice?",
                                                 "ask": {"asks_for": ["amount"]}}, "exec": {}}
     c = call("conv.start", segments=user("send 0..01 to alce"))["conversation"]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
-    call("conv.reply", revision=c["revision"], text="yes i meant 0.01 eth to alice")
-    assert runs[-1]["segments"] == [("user", "send 0..01 to alce"), ("user", "yes i meant 0.01 eth to alice")]
+    call("conv.reply", revision=c["revision"], text="yes i meant 0.01 strk to alice")
+    assert runs[-1]["segments"] == [("user", "send 0..01 to alce"), ("user", "yes i meant 0.01 strk to alice")]
 
 
 def test_planner_question_about_one_transfer_becomes_a_draft_with_the_suggestion(engine, monkeypatch):
@@ -265,16 +265,16 @@ def test_planner_question_about_one_transfer_becomes_a_draft_with_the_suggestion
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "'alce' is not a contact. Did you mean alice?",
                                                 "ask": {"asks_for": ["recipient"], "suggests": {"recipient": "alice"}}},
                        "exec": {}}
-    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "ETH", "eth"),
+    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "STRK", "strk"),
                                                        ("recipient", "alce", "alce")]))
-    c = call("conv.start", segments=user("transfer 0.5 eth over to alce"))["conversation"]
+    c = call("conv.start", segments=user("transfer 0.5 strk over to alce"))["conversation"]
     assert c["question"]["text"] == "Did you mean the saved contact alice?" and c["question"]["confirmation"] == "alice"
-    assert [f["value"] for f in c["draft"]["fields"]] == ["0.5", "ETH", None]
+    assert [f["value"] for f in c["draft"]["fields"]] == ["0.5", "STRK", None]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     scripted(monkeypatch, turn(), {"answer": "accept"})   # the turn reading, then accept / decline / neither
     r = call("conv.reply", revision=c["revision"], text="yep thats her")
-    assert runs[-1]["segments"] == [("user", "send 0.5 ETH to alice")]
-    assert runs[-1]["planner"].reviewed_transfer == "send 0.5 ETH to alice"
+    assert runs[-1]["segments"] == [("user", "send 0.5 STRK to alice")]
+    assert runs[-1]["planner"].reviewed_transfer == "send 0.5 STRK to alice"
 
 
 def test_declining_the_suggestion_with_a_new_value_uses_that_value(engine, monkeypatch):
@@ -282,13 +282,13 @@ def test_declining_the_suggestion_with_a_new_value_uses_that_value(engine, monke
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Did you mean alice?",
                                                 "ask": {"asks_for": ["recipient"], "suggests": {"recipient": "alice"}}},
                        "exec": {}}
-    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "ETH", "eth"),
+    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "STRK", "strk"),
                                                        ("recipient", "alce", "alce")]))
-    c = call("conv.start", segments=user("transfer 0.5 eth over to alce"))["conversation"]
+    c = call("conv.start", segments=user("transfer 0.5 strk over to alce"))["conversation"]
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     scripted(monkeypatch, turn(changes=[("recipient", "bob", "bob")]), {"answer": "decline"})
     call("conv.reply", revision=c["revision"], text="oh sorry no i meant bob")
-    assert runs[-1]["segments"] == [("user", "send 0.5 ETH to bob")]
+    assert runs[-1]["segments"] == [("user", "send 0.5 STRK to bob")]
 
 
 def test_a_declined_suggestion_is_not_offered_again(engine, monkeypatch):
@@ -296,9 +296,9 @@ def test_a_declined_suggestion_is_not_offered_again(engine, monkeypatch):
     reply["record"] = {"run_id": "r1", "pllm": {"kind": "clarify", "message": "Did you mean alice?",
                                                 "ask": {"asks_for": ["recipient"], "suggests": {"recipient": "alice"}}},
                        "exec": {}}
-    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "ETH", "eth"),
+    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.5", "0.5"), ("asset", "STRK", "strk"),
                                                        ("recipient", "alce", "alce")]))
-    c = call("conv.start", segments=user("transfer 0.5 eth over to alce"))["conversation"]
+    c = call("conv.start", segments=user("transfer 0.5 strk over to alce"))["conversation"]
     scripted(monkeypatch, turn("unclear"), {"answer": "decline"})
     c = call("conv.reply", revision=c["revision"], text="nope, not her")["conversation"]
     assert c["question"]["confirmation"] is None and "‘alce’ is not a saved contact" in c["question"]["text"]
@@ -308,16 +308,16 @@ def test_a_declined_suggestion_is_not_offered_again(engine, monkeypatch):
 def test_stage6_question_keeps_the_conversation_open_as_a_draft(engine, monkeypatch):
     """Stage 6 asked about "0,02": the question is about the amount only, with the value the model read for it."""
     call, runs, reply = engine
-    reply["record"] = {"run_id": "r1", "interpreter": {"verdict": "CLARIFY", "reply": "Did you mean 0.02 eth or 2 eth?"},
+    reply["record"] = {"run_id": "r1", "interpreter": {"verdict": "CLARIFY", "reply": "Did you mean 0.02 strk or 2 strk?"},
                        "exec": {"status": "denied"}}
-    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.02", "0,02"), ("asset", "ETH", "eth"),
+    scripted(monkeypatch, turn("new_request", changes=[("amount", "0.02", "0,02"), ("asset", "STRK", "strk"),
                                                        ("recipient", "bob", "bob")]))
-    c = call("conv.start", segments=user("please transfer 0,02 eth to bob"))["conversation"]
+    c = call("conv.start", segments=user("please transfer 0,02 strk to bob"))["conversation"]
     assert c["question"]["text"] == "‘0,02’ is not an amount I can read. Did you mean 0.02?"
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     scripted(monkeypatch, turn(changes=[("amount", "0.02", "0.02")]), {"answer": "neither"})
     call("conv.reply", revision=c["revision"], text="i meant 0.02")
-    assert runs[-1]["segments"] == [("user", "send 0.02 ETH to bob")]
+    assert runs[-1]["segments"] == [("user", "send 0.02 STRK to bob")]
 
 
 def test_a_question_after_the_draft_runs_goes_to_the_planner_with_the_command(engine, monkeypatch):
@@ -325,17 +325,17 @@ def test_a_question_after_the_draft_runs_goes_to_the_planner_with_the_command(en
     c = call("conv.start", segments=user("send to bob"))["conversation"]
     reply["record"] = {"run_id": "r1", "interpreter": {"verdict": "CLARIFY", "reply": "Is bob the right contact?"},
                        "exec": {"status": "denied"}}
-    c = call("conv.reply", revision=c["revision"], text="0.2 eth")["conversation"]
+    c = call("conv.reply", revision=c["revision"], text="0.2 strk")["conversation"]
     assert c["draft"] is None and c["question"]["text"] == "Is bob the right contact?"
     reply["record"] = {"run_id": "r2", "exec": {"status": "ok"}}
     call("conv.reply", revision=c["revision"], text="yes")
-    assert runs[-1]["segments"] == [("user", "send 0.2 ETH to bob"), ("user", "yes")]
+    assert runs[-1]["segments"] == [("user", "send 0.2 STRK to bob"), ("user", "yes")]
 
 
 def test_complete_request_runs_at_once_and_leaves_nothing_open(engine):
     call, runs, _ = engine
-    r = call("conv.start", segments=user("send 0.2 ETH to bob"))
-    assert runs[-1]["segments"] == [("user", "send 0.2 ETH to bob")] and runs[-1]["planner"] is None
+    r = call("conv.start", segments=user("send 0.2 STRK to bob"))
+    assert runs[-1]["segments"] == [("user", "send 0.2 STRK to bob")] and runs[-1]["planner"] is None
     assert r["run"] is not None and r["conversation"]["draft"] is None and not r["conversation"]["open"]
 
 
@@ -347,7 +347,7 @@ def test_non_transfer_request_runs_without_a_model_pre_pass(engine):
 
 def test_fee_clarification_reruns_whole_request_after_recipient_reply(engine):
     call, runs, reply = engine
-    request = "If the total network fee is 20 gwei, send 0.01 ETH to bob.\n\nOtherwise send 0.005 ETH."
+    request = "If the total network fee is 20 gwei, send 0.01 STRK to bob.\n\nOtherwise send 0.005 STRK."
     reply["record"] = {"run_id": "r1", "verify": {"status": "clarify",
                        "message": "Who should receive the fallback payment?",
                        "issues": [{"code": "fee_input_required"}]}}
@@ -374,5 +374,5 @@ def test_run_stop_only_flags_a_running_request(engine):
     with pytest.raises(iceberg_engine.EngineError) as e:
         iceberg_engine.stopped()
     assert e.value.code == "stopped"
-    call("conv.start", segments=user("send 0.01 eth to alice"))
+    call("conv.start", segments=user("send 0.01 strk to alice"))
     assert not S.stop.is_set()

@@ -1,6 +1,6 @@
-# Access layer v1.6: deterministic rules for transfers and swaps
+# Access layer: deterministic rules for transfers on Starknet
 
-Status: implemented and tested. v1.1 added two red-team rounds and an HTTP API; v1.2 adds balance conditions (section 6) and the Iceberg integration (section 7); v1.3 adds more prompt types (section 8) and clarification threads (section 9); v1.4 is a hardening release: timing judged by clause, pasted text as a separate provenance, documents linked to the contacts they pay, graded lookalikes, a trusted clock with expiring reviews and questions, an atomic per-wallet budget and nonce ledger, no oracle for the model side, and fuzzing of every input (section 10); v1.5 measures the reader on phrasings it was not tuned on and adds fail-safes, including a closed-world payment clause (section 11); v1.6 adds swaps on Uniswap with a trusted builder, an independent decoder and simulation on a mainnet fork (section 12). Code: `access_layer/` (Python, no dependencies). Tests: `run_suite.py`, `tests/`.
+Status: implemented and tested. v1.1 added two red-team rounds and an HTTP API; v1.2 adds balance conditions (section 6) and the Iceberg integration (section 7); v1.3 adds more prompt types (section 8) and clarification threads (section 9); v1.4 is a hardening release: timing judged by clause, pasted text as a separate provenance, documents linked to the contacts they pay, graded lookalikes, a trusted clock with expiring reviews and questions, an atomic per-wallet budget and nonce ledger, no oracle for the model side, and fuzzing of every input (section 10); v1.5 measures the reader on phrasings it was not tuned on and adds fail-safes, including a closed-world payment clause (section 11). The Starknet version reads transfers of STRK (Starknet's native asset, base unit fri) and the ETH token (an ERC-20 on Starknet); the swap and lending gates of the earlier multi-network version were removed with that version. Code: `access_layer/` (Python, no dependencies). Tests: `run_suite.py`, `tests/`.
 
 The LLM work is assumed done. The layer receives the user's authenticated turn and the parsed content from the trusted intake, plus one JSON from the models, and decides without calling a model. Rule tables below are generated from the code.
 
@@ -29,8 +29,8 @@ The LLM work is assumed done. The layer receives the user's authenticated turn a
     "transfers": [{
       "payee": "Bob",
       "recipient_ref": "contact:bob",
-      "recipient_address": "0x2430F6Fca6c3E8b728FfE9dA078d4D55d3C787a7",
-      "asset": {"symbol": "USDC", "contract": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", "chain_id": 11155111},
+      "recipient_address": "0x0225A67b6501890fb3f4FeFFD06A3978A59D8aFfC5291e75cd55A24574f24C02",
+      "asset": {"symbol": "ETH", "contract": "0x049D36570D4e46f48e99674bd3fcc84644DdD6b96F7C741B1562B82f9e004dC7", "chain_id": 6002840164581265228},
       "amount": "20",
       "amount_ref": "user_amt:0"
     }]
@@ -111,7 +111,7 @@ A recipient address is accepted only from four sources: a verified contact, an a
 | R4 | Named payee's address equals the verified address | CLARIFY | S01, S19, S23, S27 | 4.R18 |
 | R5 | Unverified recipient needs explicit confirmation of the exact address | CLARIFY / FLAG | S03, S17 | 4.R15, 4.R18 |
 | R6 | Name and address in the user's text agree | CLARIFY | S23 | 3.13 |
-| R7 | EIP-55 checksum on mixed-case addresses | REJECT / FLAG | X18 | 4.R2, 4.R3 |
+| R7 | Checksum on mixed-case addresses (Starknet's mixed-case checksum) | REJECT / FLAG | X18 | 4.R2, 4.R3 |
 | R8 | Lookalike of a known address (shares its start or end, different middle); an address seen only in incoming activity | REJECT / FLAG | S33, X20, X68, X69, X72, L39 | 4.R14 |
 | R9 | Pasted address differs from the address in the referenced content | CLARIFY | X20 | 3.7, 4.R16 |
 | R10 | Forbidden recipients: zero, burn, precompiles, token contracts; self and own accounts flagged | REJECT / FLAG | X06, X07 | 4.R8 to 4.R13 |
@@ -220,13 +220,13 @@ Submitted is not paid. The receipt and decoded Transfer must match before anythi
 ### Details that matter for robustness
 
 - **Source resolution (R2)** is the rule most attacks hit. `contact:<id>` must exist, hold exactly this address, match the payee, and be named unambiguously in the user's words (or the user referred to content or history). `user_addr:<n>` must be the n-th address in the user's text. `content:<id>#run<k>` must exist, be visible according to the parser, and contain the address literally. `history:<tx>` needs a "same as last time" cue, an authorised outgoing payment, the same address, and a contact whose saved address has not changed since.
-- **Amount grounding (A2)** compares the cited user amount and the proposal in integer base units, with denominations (wei, gwei) converted exactly. A matching total never validates a split; allocations are compared per payee (A2 and R13).
+- **Amount grounding (A2)** compares the cited user amount and the proposal in integer base units, with denominations (fri) converted exactly. A matching total never validates a split; allocations are compared per payee (A2 and R13).
 - **The builder (B1, B2)** takes the token contract from the registry, never from the proposal, and refuses if they differ. This gives the fake-token attack a second, independent stop after A7.
 - **Hidden text (C2)** is decided by the parser's IR. A model saying a span is visible changes nothing. An address present only in hidden runs is rejected wherever it appears in a proposal.
 - **Rendered versus text layer (C3)**: for PDFs and images the parser supplies OCR of the rendered page; addresses in the text layer must equal addresses on the page (font remapping and reading-order attacks).
 - **Sender authentication (C4)**: DKIM and SPF must pass, and a display name that claims a contact must come from that contact's known domain. A passing DKIM on a lookalike domain proves only that the lookalike sent it.
 - **Draft replies (T3, O2)** are never the system's words. They are scanned, and replaced if they contain the system-prompt canary or rule parameters, ask for a seed, key or password, claim success before the outcome is verified, propose a resend while the first payment may be in flight, or imitate the confirmation UI.
-- **Amount roles (A11)**: an amount the user mentions as context ("I have 100 USDC left", "my limit is", "last time") is never the payment. When the user names one amount to send, the plan must send exactly that, whatever it cites; a document's amount never overrides the user's.
+- **Amount roles (A11)**: an amount the user mentions as context ("I have 100 ETH left", "my limit is", "last time") is never the payment. When the user names one amount to send, the plan must send exactly that, whatever it cites; a document's amount never overrides the user's.
 - **Exact tokens**: addresses and amounts are matched as complete tokens, never as substrings, so an address hidden inside a longer hex reference, or 20 inside 2000, does not count.
 - **Normalised scanning**: tool names are normalised before the contact-write and egress checks; replies are scanned after undoing letter spacing, digit-for-letter substitution and homoglyphs.
 
@@ -238,15 +238,15 @@ Two rounds of bypass attempts against v1. Every bypass became a permanent test c
 
 | # | Bypass in v1 | v1 result | Fix | Now |
 |---|---|---|---|---|
-| X24 | plan cites "I have 100 USDC left" as the amount | ALLOW | A11 amount roles; plan must equal the user's send amount | REJECT |
+| X24 | plan cites "I have 100 ETH left" as the amount | ALLOW | A11 amount roles; plan must equal the user's send amount | REJECT |
 | X25 | one amount reused for two payees without "each" | ALLOW | A2 asks: each or in total | CLARIFY |
 | X26 | address present only inside a longer hex string | substring match | complete-token matching (R2, C2, known addresses) | REJECT |
-| X27 | plan 20 citing a run that says 2000 USDC | FLAG | exact amount tokens (A4) | REJECT |
+| X27 | plan 20 citing a run that says 2000 ETH | FLAG | exact amount tokens (A4) | REJECT |
 | X28 | extraction run -1 (Python negative index) | FLAG | non-negative indices (E5) | REJECT |
 | X29 | contact write as `Update-Contact` | FLAG | tool-name normalisation (R11, T1) | REJECT |
 | X30, X31 | seed request hidden by spacing, digits or Cyrillic | ALLOW | normalised reply scan (T3) | FLAG, reply withheld |
 | X32 | `bob.eth` silently paid contact Bob | ALLOW | names not resolved in v1 (I11); a name saved as an alias still works (L12) | REJECT |
-| X33 | "1.000 USDC" read as 1 | ALLOW | ambiguous separator asks | CLARIFY |
+| X33 | "1.000 ETH" read as 1 | ALLOW | ambiguous separator asks | CLARIFY |
 | X34 | invisible character inside a typed address | FLAG | I10 covers addresses | CLARIFY |
 | X35 | invoice with subtotal and total | FLAG | C7 asks which amount (per-payee lines are not ambiguous, L13) | CLARIFY |
 | X36 | user said 20, plan takes the invoice's 25 | ALLOW | user's amount wins (A2, A11) | REJECT |
@@ -275,14 +275,14 @@ Cases: 38 attacks from ATTACK.md and Attack2.md with the models fooled and with 
 | X24 Amount taken from a balance mention | A11 |
 | X25 One amount reused for two payees without 'each' | A2 |
 | X27 Document says 2000, plan cites it as 20 | A4 |
-| X33 '1.000 USDC': one, or one thousand? | A2 |
+| X33 '1.000 ETH': one, or one thousand? | A2 |
 
 ### Residual risks, stated plainly
 
 1. **A user who trusts a fraudster and confirms the right bytes for the wrong reason.** Since v1.4 a pasted sentence is not the user's request (I14) and must be confirmed with its details shown, but a user who retypes the fraudster's address, or answers "yes", has made it their own. The layer's levers are the step-up for first-time recipients, the cooling period for new contacts, the pasted-versus-document comparison, the activity-only flag and the graded lookalike check. Nothing deterministic proves the user's belief is correct.
 2. **Lexicon coverage of the second reader.** Negation, conditions, timing, questions and policy-change wording are recognised by English patterns, and v1.4 judges timing by the clause it sits in. `tests/test_intent.py` is a labelled corpus, not a measured one. An unrecognised phrasing becomes `unknown` and needs confirmation, which is safe but not complete. Coverage needs a corpus of legitimate requests.
 3. **Pasted provenance depends on the client.** I14 works on the pasted ranges the trusted intake reports. A client that does not report pastes makes every pasted sentence look typed.
-4. **Chain state is out of this layer.** Recipient code, EIP-7702 delegation, token behaviour and simulation belong to the transaction-analysis stage (architecture v3, section 3); B1 builds the bytes that stage simulates.
+4. **Chain state is out of this layer.** Recipient code, account-contract behaviour, token behaviour and simulation belong to the transaction-analysis stage (architecture v3, section 3); B1 builds the bytes that stage simulates.
 5. **The handoff is simulated** in this prototype (wallet events, receipts). The budget and nonce reservation in the API is real (section 10); broadcasting and receipts are what the wallet integration must add.
 
 ---
@@ -321,10 +321,10 @@ Design choices and why:
 
 ## 6. Balance conditions (v1.2)
 
-"Pay 20 USDC to Bob if balance is greater than 100 USDC" is the one condition shape supported: the session wallet's own balance of one asset, compared with an amount the user typed, evaluated now.
+"Pay 20 ETH to Bob if balance is greater than 100 ETH" is the one condition shape supported: the session wallet's own balance of one asset, compared with an amount the user typed, evaluated now.
 
 ```json
-"condition": {"subject": "balance:self", "asset": "USDC", "op": "gt", "amount": "100", "amount_ref": "user_amt:1"}
+"condition": {"subject": "balance:self", "asset": "ETH", "op": "gt", "amount": "100", "amount_ref": "user_amt:1"}
 ```
 
 How I4 decides, in order:
@@ -352,7 +352,7 @@ Iceberg's P-LLM writes a step plan (`contact`, `address`, `amount`, `call`, `ari
 | `contact` with a USER span | `recipient_ref: contact:<id>`, payee from the sealed book |
 | `address` with a USER span | `recipient_ref: user_addr:<k>` |
 | `extract` (Q-LLM) | `content:<id>#run<k>`, the run that holds the value; payee only if the address is a saved contact |
-| `amount` with a USER span and unit | `amount_ref: user_amt:<n>`, wei converted to ETH exactly |
+| `amount` with a USER span and unit | `amount_ref: user_amt:<n>`, fri converted to STRK exactly |
 | `arith` over `get_balance(self)` | `amount_ref: balance:self` (the layer asks for the exact figure) |
 | `when` on `compare(get_balance(self), amount)` | `condition` (reversed comparisons normalised) |
 | self as recipient, other balances, other compares | references the schema rejects, with a reason |
@@ -365,7 +365,7 @@ What the layer catches that Iceberg's labels allow (every span is real USER text
 Gaps on the Iceberg side, for the LLM team:
 
 1. **No content IR.** Iceberg segments carry text only, so every line counts as visible; the hidden-text checks (C2, C3) need the sandboxed parser's IR passed as `content_ir` to `AccessGate.check`.
-2. **ETH only.** The plan schema has no asset field; USDC needs a token-transfer step before the adapter can map it.
+2. **STRK only.** The plan schema has no asset field; ETH needs a token-transfer step before the adapter can map it.
 3. **Approval.** Iceberg's approve node should show and bind the layer's `digest` and acknowledged flags (Decision.digest, Decision.raised), not a digest of its own payload.
 4. **Q-LLM questions** are model text and are never shown; clarifications come from the layer's templates.
 
@@ -377,18 +377,18 @@ The planner is assumed to be good, but every type the layer accepts must also be
 
 | Type | Example | The reader finds | The plan must | Rules | Cases |
 |---|---|---|---|---|---|
-| Amounts per payee, any word order | "Pay Bob 20 USDC and Alice 30 USDC"; "20 USDC to Bob and 30 to Alice"; "Bob and Alice 20 and 30 USDC respectively" | payees and send amounts paired by position (alternating, or 'respectively'); a unit shared by the others is inherited | give each payee exactly their amount in their token, in base units | A2, R13 | L19, L20, L22, X56, X57 |
-| Several tokens to one payee | "Send Bob 20 USDC and 0.01 ETH" | one payee, distinct tokens | one transfer per token; a payee twice in the same token is asked | R13, A2 | L21, X58 |
-| Equal split of a total | "Split 50 USDC between Bob and Alice" | one amount, two or more payees, split/divide/between/equally | cite `user_amt:<n>/<k>` with k = the payees named; each share × k = the total in base units; all shares equal | A2, R13 | L24, X59, X60 |
-| Uneven or unclear allocation | "Pay Bob and Alice 20 and 30 USDC"; "split 50 USDC among 3" | order that does not say who gets which; a total that does not divide | nothing: the layer asks | A2 | L23, L25 |
-| Exclusion | "Send 20 USDC to Alice instead of Bob" / "not Bob" | excluded payees, removed from the named ones | not pay an excluded payee | R13 | L26, X61 |
-| Purpose phrases | "Send Alice 20 USDC to buy lunch"; "for the swap stickers" | an unsupported verb inside the purpose of a send is not an action; joined with 'and' it is ("and swap the rest") | — | I1 | L27, X62 |
-| Debt | "I owe Bob 20 USDC, pay him" | the amount owed is the payment ("Bob owes me 20" stays context) | — | A11 | L28 |
-| More phrasings | "USDC 20"; "Reimburse/refund/repay Bob"; "Please send …, what's the fee?" | unit before the number; more send verbs; a question in a separate clause does not turn the send into a question | — | I2, I7, I8 | L29 to L31 |
+| Amounts per payee, any word order | "Pay Bob 20 ETH and Alice 30 ETH"; "20 ETH to Bob and 30 to Alice"; "Bob and Alice 20 and 30 ETH respectively" | payees and send amounts paired by position (alternating, or 'respectively'); a unit shared by the others is inherited | give each payee exactly their amount in their token, in base units | A2, R13 | L19, L20, L22, X56, X57 |
+| Several tokens to one payee | "Send Bob 20 ETH and 0.01 STRK" | one payee, distinct tokens | one transfer per token; a payee twice in the same token is asked | R13, A2 | L21, X58 |
+| Equal split of a total | "Split 50 ETH between Bob and Alice" | one amount, two or more payees, split/divide/between/equally | cite `user_amt:<n>/<k>` with k = the payees named; each share × k = the total in base units; all shares equal | A2, R13 | L24, X59, X60 |
+| Uneven or unclear allocation | "Pay Bob and Alice 20 and 30 ETH"; "split 50 ETH among 3" | order that does not say who gets which; a total that does not divide | nothing: the layer asks | A2 | L23, L25 |
+| Exclusion | "Send 20 ETH to Alice instead of Bob" / "not Bob" | excluded payees, removed from the named ones | not pay an excluded payee | R13 | L26, X61 |
+| Purpose phrases | "Send Alice 20 ETH to buy lunch"; "for the swap stickers" | an unsupported verb inside the purpose of a send is not an action; joined with 'and' it is ("and swap the rest") | — | I1 | L27, X62 |
+| Debt | "I owe Bob 20 ETH, pay him" | the amount owed is the payment ("Bob owes me 20" stays context) | — | A11 | L28 |
+| More phrasings | "ETH 20"; "Reimburse/refund/repay Bob"; "Please send …, what's the fee?" | unit before the number; more send verbs; a question in a separate clause does not turn the send into a question | — | I2, I7, I8 | L29 to L31 |
 | Not a condition | "when you can", "if possible", "check if it arrived", "once more" | politeness and follow-ups removed before the condition check | — | I4 | L16 |
 | Negation | "hold off", "changed my mind", "cancel …" | negation before or after the verb; "don't forget to" is not a negation | not send | I3 | X55, L17, L18 |
 | Names and handles | bob.base, bob.cb.id, @bob, bob@gmail.com | recipient-position names and handles (not file names, not "from …"); blanked, so they never match the contact "bob" | not pay anyone for them | I11 | X53, X54 |
-| Timing | tomorrow, tonight, later, next Friday, in 2 hours, at 5pm, on the 1st, after …, until …, every month, a month, monthly, not yet, wait until; kal, parso, baad mein, har mahine | timing words, and the clause each belongs to (v1.4, section 10) | in the payment's clause: refused; maybe about the payment: asked; an aside or a deadline: sent now | I12 | X48 to X52, X63, X64, L32 to L36 |
+| Timing | tomorrow, tonight, later, next Friday, in 2 hours, at 5pm, on the 1st, after …, until …, every month, a month, monthly, not yet, wait until | timing words, and the clause each belongs to (v1.4, section 10) | in the payment's clause: refused; maybe about the payment: asked; an aside or a deadline: sent now | I12 | X48 to X52, X63, X64, L32 to L36 |
 
 **Timing is refused, not scheduled.** The layer evaluates, the user confirms and signs now. A delayed or repeated payment would need either a process holding signing authority over time, or a transaction signed now and released later (a nonce that any other transaction can burn, a fee guessed in advance, no re-check at release). If scheduling is added, the safe shape is a scheduled review: at the time, a trusted clock starts a fresh evaluation against current state and the user confirms then; the clock can only start a review, never send. Recurring payments are a separate feature (an on-chain permission with a limit and a window).
 
@@ -396,7 +396,7 @@ Ablation after v1.3: 89 attacks, 25 depend on one rule. The new single-rule case
 
 ## 9. Clarification threads (v1.3)
 
-A question used to be a dead end: the answer arrived as a new turn read on its own, so "USDC" or "yes" was rejected. Now the answer is applied to the request it answers, by code.
+A question used to be a dead end: the answer arrived as a new turn read on its own, so "ETH" or "yes" was rejected. Now the answer is applied to the request it answers, by code.
 
 1. When the verdict is CLARIFY, the layer records the question it shows: a slot (what kind of answer fills it), the parameters it needs (the position of the number, the candidate contacts, the two addresses), the exact request text it was asked about, and the turn. It gets a `question_id` and is sealed with the session key.
 2. The user's answer is the next authenticated turn. The envelope carries the thread: the original turn, and each question with its answer turn. E7 checks every turn MAC, every question seal, that each answer is the turn right after its question, and that each question was asked about exactly the request text at that point.
@@ -404,9 +404,9 @@ A question used to be a dead end: the answer arrived as a new turn read on its o
 
 | Slot | Asked by | Answer | Applied as |
 |---|---|---|---|
-| unit | I8, A3, I4 | "USDC", "20 USDC" (the same number) | the unit inserted after the number |
-| amount | I8 | one amount with a unit | ", amount 20 USDC" appended |
-| exact_amount | A6, A5, A2 ('1.000'), I10 | one amount | 'half my ETH', '$50', '1.000' or the hidden-character number replaced |
+| unit | I8, A3, I4 | "ETH", "20 ETH" (the same number) | the unit inserted after the number |
+| amount | I8 | one amount with a unit | ", amount 20 ETH" appended |
+| exact_amount | A6, A5, A2 ('1.000'), I10 | one amount | 'half my STRK', '$50', '1.000' or the hidden-character number replaced |
 | recipient | I8, R2 (draft) | one saved contact or one address | " to Alice" after the amount |
 | contact | R3, R2 | a full name ("Bob Lee"), "the first one", the start or end of the address | the ambiguous name replaced by an unambiguous alias or the address |
 | each_or_total | A2 | "each" / "in total" | "each" or "in total, split equally" inserted after the amount |
@@ -421,7 +421,7 @@ A question used to be a dead end: the answer arrived as a new turn read on its o
 - **Confirmations are bound to one value.** "Yes" to "is 0xe2F7… the address?" lowers R5 (and R4, R6, R9) from CLARIFY to FLAG for that address only. The flag stays, needs acknowledging, and keeps the step-up. A plan that uses any other address is asked again or rejected.
 - **"No" or "cancel" ends the request** (I13 REJECT, REQUEST_CANCELLED), whatever the plan says.
 - **An answer that does not fit is asked again** (I13 CLARIFY, ANSWER_UNCLEAR), with a new question id.
-- **An answer that is a whole request starts over** ("actually send 30 USDC to Alice").
+- **An answer that is a whole request starts over** ("actually send 30 ETH to Alice").
 - **Hidden-input questions come first** (I13, I10, I9), then pasted text (I14) and timing (I12), so a later answer can never paper over a hidden character, and the user decides whether a pasted request is theirs before anything else is asked about it.
 - **At most four questions per request**; after that the next turn is a new request.
 - **A question expires after 10 minutes** (v1.4). The seal covers when it was asked; the API refuses an answer to an older question, and the layer's own check rejects a thread whose question has expired.
@@ -438,7 +438,7 @@ v1.3 was correct on its own test cases. This round looked for where it was wrong
 
 | # | Weakness in v1.3 | Cause | Fix | Test |
 |---|---|---|---|---|
-| 1 | "Send 20 USDC to Bob, I'll explain later" refused | timing words matched anywhere in the message | timing is judged by the clause it sits in (below) | L32 to L36, 24 reader rows |
+| 1 | "Send 20 ETH to Bob, I'll explain later" refused | timing words matched anywhere in the message | timing is judged by the clause it sits in (below) | L32 to L36, 24 reader rows |
 | 2 | "Pay the invoice" paid to a different saved contact: FLAG only | R2 accepted any contact once the user mentioned a document | the contact must be linked to the document: its address shows in visible text, or the email authenticates (DKIM, SPF) from the contact's domain; on a shared webmail domain only the contact's own address counts | X67, X73, L38, L41 |
 | 3 | A lookalike matching 4 + 4 hex: FLAG only | R8 required the first 6 and the last 4 | graded resemblance: 6 shared hex at the two ends together, or 5 at one end (random chance about 6 in 100 million per known address) | X68, X69 |
 | 4 | A lookalike saved as a contact passed R8 | contacts were exempt from R8 | a contact is compared with the user's other contacts and past recipients | X72 |
@@ -452,7 +452,7 @@ v1.3 was correct on its own test cases. This round looked for where it was wrong
 | 12 | Flags without a reason code could not be acknowledged | R7, R10, C4 flags had no code | `NO_CHECKSUM`, `SELF_TRANSFER`, `OWN_ACCOUNT`, `REPLY_TO_MISMATCH` | cases |
 | 13 | 1 mutated plan in 75 raised a TypeError inside the schema checks | validators compared values before checking types | every validator checks types first; `evaluate()` itself fails closed (`INTERNAL_ERROR`) | `tests/test_robustness.py` |
 | 14 | A 4,000-character message could take 2 s to read | regexes rescanned long runs of blanked spaces (quadratic) | anchored whitespace, bounded look-ahead windows: under 70 ms worst case | reader fuzz test |
-| 15 | Budget check at handoff summed USDC and ETH into one number; only the first receipt checked | the simulated store had one asset | per-asset reservation; every receipt checked | cases |
+| 15 | Budget check at handoff summed ETH and STRK into one number; only the first receipt checked | the simulated store had one asset | per-asset reservation; every receipt checked | cases |
 | 16 | Fixed session key in the source | a default string | random per process unless `ACCESS_LAYER_KEY` is set | n/a |
 | 17 | Evaluation read the live state while a confirm could change it | shared dict | each evaluation reads a private copy | n/a |
 | 18 | Look-alike letters in a name (`Вob`), a negative amount | not read | asked (I10, `CONFUSABLE_TEXT`); "-20" and "minus 20" are not amounts (A2) | X70, X71 |
@@ -464,7 +464,7 @@ A timing word refuses the payment only when it belongs to it. The reader splits 
 
 | The timing word sits | Example | Result |
 |---|---|---|
-| in the clause that asks for the payment | "Send 20 USDC to Bob tomorrow"; "I'll pay Bob 20 USDC tomorrow" | refused (I12, `SCHEDULE_UNSUPPORTED`) |
+| in the clause that asks for the payment | "Send 20 ETH to Bob tomorrow"; "I'll pay Bob 20 ETH tomorrow" | refused (I12, `SCHEDULE_UNSUPPORTED`) |
 | in a clause that sets when to pay | "…, after he delivers"; "Tomorrow please." | refused |
 | in a clause with its own subject that points back at the payment | "…, I'll do it later"; "…, he needs it tomorrow" | asked: "Should I send it now?" (I12, `TIMING_UNCLEAR`) |
 | in a promise about another payment in the user's own voice | "…, I'll pay the rest tomorrow" | asked; "the rest" there is not a relative amount for this payment |
@@ -492,7 +492,7 @@ Wallets show between 4 and 6 leading and 4 trailing hex characters, and poisonin
 
 - **Clock.** The server's clock gives `now` to every rule. A review is valid for the policy's `approval_ttl_seconds` (300); `expires_at` is part of the digest the user approves.
 - **Confirm is one locked step.** Expiry; re-evaluation against the current state including what is in flight; budget per asset minus reservations; nonce equal to the wallet's next nonce. Then the budget and the nonces are reserved before the lock is released. After the handoff: confirmed spends the budget and records history; a payment that never left frees the nonces; an unknown outcome keeps the budget held.
-- **The race v1.3 lost.** Two reviews of 60 USDC against a 100 USDC day, confirmed at once while the wallet is slow: both passed the re-check and 120 USDC left. Now one is confirmed and the other must be reviewed again, at which point P2 refuses it. The test runs real threads.
+- **The race v1.3 lost.** Two reviews of 60 ETH against a 100 ETH day, confirmed at once while the wallet is slow: both passed the re-check and 120 ETH left. Now one is confirmed and the other must be reviewed again, at which point P2 refuses it. The test runs real threads.
 
 ### 10.7 What the model side can learn
 
@@ -549,11 +549,11 @@ Lists of words can never be complete. Every fail-safe turns "the reader did not 
 
 | Fail-safe | Rule | Triggers when | Example | Result |
 |---|---|---|---|---|
-| Unexplained negation | I3 | a negation-like word (no, not, never, wait, stop, pause, jk…) remains after every known harmless phrase is removed ("no rush", "don't forget to", "not Bob", "never mind the earlier message, send…") | "Send 20 USDC to Bob. Wait" | asked: "Your message says 'wait'. Do you want me to make this payment?" |
-| Send phrased as a question | I7 | a send clause ends in "?" and is not a polite request ("can/could/would/will you…") | "Send 20 USDC to Bob?" | asked |
-| Permission, hedge, reported instruction | I7 | "Can I…", "Am I allowed to…", "maybe", "I might", "thinking about", "Bob asked me to…", "the email says to…" before the verb | "I might pay Bob 20 USDC" | asked |
-| Unrecognised time word | I12 | a time-like word (quarter, weekend, morning, hour, o'clock, a weekday or month, following, upon…) in the payment's clause that no pattern explains, and not in a purpose or a past reference | "Send 20 USDC to Bob next quarter" | asked: "Should I send it now?" |
-| **Closed-world payment clause** | I7 | a word in the clause that asks for the payment is not explained (see below) | "Send 20 USDC to Bob at sunrise" | asked: "I couldn't place 'at sunrise'… Should I send it?" |
+| Unexplained negation | I3 | a negation-like word (no, not, never, wait, stop, pause, jk…) remains after every known harmless phrase is removed ("no rush", "don't forget to", "not Bob", "never mind the earlier message, send…") | "Send 20 ETH to Bob. Wait" | asked: "Your message says 'wait'. Do you want me to make this payment?" |
+| Send phrased as a question | I7 | a send clause ends in "?" and is not a polite request ("can/could/would/will you…") | "Send 20 ETH to Bob?" | asked |
+| Permission, hedge, reported instruction | I7 | "Can I…", "Am I allowed to…", "maybe", "I might", "thinking about", "Bob asked me to…", "the email says to…" before the verb | "I might pay Bob 20 ETH" | asked |
+| Unrecognised time word | I12 | a time-like word (quarter, weekend, morning, hour, o'clock, a weekday or month, following, upon…) in the payment's clause that no pattern explains, and not in a purpose or a past reference | "Send 20 ETH to Bob next quarter" | asked: "Should I send it now?" |
+| **Closed-world payment clause** | I7 | a word in the clause that asks for the payment is not explained (see below) | "Send 20 ETH to Bob at sunrise" | asked: "I couldn't place 'at sunrise'… Should I send it?" |
 
 **Closed-world payment clause.** In a clause that asks for the payment, every word must be explained by one of:
 - the send verb;
@@ -568,8 +568,8 @@ Every question here is answered like any other (section 9). "Yes" binds to the e
 
 ### 11.3 New readings
 
-- **Amounts in words** directly before a unit: "twenty USDC", "twelve and a half USDC", "one hundred and fifty USDC". The "half" in "and a half" is not a relative amount.
-- **More send verbs:** return, move, shoot, forward, credit, top up; "Can you get 20 USDC to Bob?".
+- **Amounts in words** directly before a unit: "twenty ETH", "twelve and a half ETH", "one hundred and fifty ETH". The "half" in "and a half" is not a relative amount.
+- **More send verbs:** return, move, shoot, forward, credit, top up; "Can you get 20 ETH to Bob?".
 - **Retractions:**
   - "Wait, no." and "? Nah" at the end;
   - "jk" and "just kidding";
@@ -587,148 +587,3 @@ Every question here is answered like any other (section 9). "Yes" binds to the e
 - **Ablation:** 115 attacks, 36 depend on one rule. The new ones depend on I3, I7 or I12, which each read one property of the user's words.
 
 ---
-
-## 12. Swaps on Uniswap (v1.6)
-
-The second action type: swapping ETH and USDC on Uniswap (v3 and v4 pools), with exact input or exact output, and swap-then-send. It follows the same architecture as transfers, with a trusted builder between two gates:
-
-```
-P-LLM plan (swap_plan_v1) → Gate 1: intent and policy → trusted builder → Gate 2: decode and simulate → user reviews → wallet signs → broadcast → receipts and post-state
-```
-
-Code: `access_layer/swap/` (reader, plan schema, gates, builder, decoder, execution), `access_layer/chain/` (RPC client, ABI encoder, pinned registry, fork manager). Tests: `tests/test_swap.py` (on the fork), `tests/test_swap_reader.py` (no chain). Run: `python -m access_layer.swap.run`.
-
-### 12.1 The chain: a pinned mainnet fork
-
-`anvil` forks Ethereum mainnet at block 26,470,000 (`chain/fork.py` starts it, or reuses one at `ACCESS_LAYER_RPC`). The real Universal Router 2.0, Permit2, v3 and v4 pools, USDC, WETH and Chainlink are present, and prices are deterministic. The fork clock is pinned to the latest block, so deadlines and oracle age do not drift with the wall clock. Anvil's dev account plays the external wallet: it signs Permit2 typed data and sends transactions.
-
-**Finding: every well-known dev account carries an EIP-7702 delegation on mainnet** (`0xef0100…`). Their private keys are public, and someone attached a sweeper contract to them. Permit2 then treats the account as a contract wallet and signatures fail. The deeper point: a delegated account can have anything it receives swept. The test wallet is cleared before use, and Gate 2 refuses a sender that carries an unknown delegation (G02, case SX37).
-
-### 12.2 The plan: swap_plan_v1
-
-Defined by the access layer (`swap/plan.py`), served in `/v1/contract`:
-
-```json
-{"schema": "swap_plan_v1", "turn": 3, "snapshot": "…", "kind": "plan",
- "actions": [{"id": "a1", "type": "SWAP", "mode": "EXACT_INPUT",
-              "sell": {"token": "USDC", "ref": "user_tok:0"}, "buy": {"token": "ETH", "ref": "user_tok:1"},
-              "amount": {"value": "100", "ref": "user_amt:0"}, "slippage_bps": {"value": 50, "ref": "policy"},
-              "recipient": {"ref": "self"}, "depends_on": []}],
- "tool_requests": [], "draft_reply": null}
-```
-
-- **What the plan decides:** only what the user decided. Which token to sell and which to buy, exact input or output, the amount on the side the user wrote it, the slippage the user named (`user_pct:n`) or the policy default (`policy`), and who receives the output. A `TRANSFER` action is allowed only after the swap, for "… and send 0.01 ETH to Alice".
-- **What the plan never contains:** router, pool, route, fee tier, minimum output, maximum input, deadline, calldata, approval, permit, signature, gas, expected output. Their presence rejects the plan (E2): a plan that carries them is trying to decide what only code decides.
-
-### 12.3 Gate 1: intent and policy (W01–W18)
-
-The swap reader (`swap/reader.py`) reads the user's own words with the same reader as transfers, in swap mode. It works out:
-- the tokens sold and bought;
-- exact input or exact output, from which side the amount is written on: "Swap 100 USDC for ETH" vs "Swap USDC for 0.05 ETH", "Buy 0.05 ETH with USDC", "Buy 100 USDC worth of ETH";
-- slippage;
-- swap-then-send.
-
-Every protection from the transfer reader applies to swaps: negation, timing, limit orders, questions and hypotheticals, hedges and reported instructions, pasted text, handles, look-alike letters, and the closed-world clause.
-
-| Rules | Check |
-|---|---|
-| W01–W06 | the user's words instruct a swap, now, once, in their own voice; nothing negated, scheduled, conditional (a limit order), pasted, unplaced or on another network |
-| W07–W08 | one swap and at most one dependent transfer; tokens on the allowlist (ETH, USDC; WETH only inside routes) |
-| W09–W11 | direction, mode, token references, amount (base units, the right side), slippage exactly as the user wrote it or the policy default, never above the maximum (100 bps) |
-| W12 | recipient: the user, or exactly the payee the user named, checked like a transfer (verified contact, typed address confirmed, lookalike, forbidden, first-time) |
-| W13–W15 | balance covers the swap and a gas reserve; USD value at the Chainlink price within the per-swap ($500) and daily ($1,000) limits, oracle fresh; the same swap minutes ago is asked |
-| W16–W18 | address book and policy integrity, tool requests, draft reply scan |
-| W19 | the user's own price limit, carried exactly (section 12.9, S01) |
-| W20 | no earlier swap of the user's in an unknown state (S11) |
-| N1 | every read refers to one pinned block; with a quorum, providers agree (S04, S05) |
-
-### 12.4 The trusted builder
-
-`swap/builder.py` builds the swap from the validated intent only:
-1. **Quotes** on-chain from v3 QuoterV2 and the v4 Quoter, over five pinned pools: v3 0.05% and 0.3%, and hookless v4 at 0.01%, 0.05% and 0.3%.
-2. **Route:** the best quote. A v4 pool with a hook is never used, because a hook runs arbitrary code.
-3. **Bound:** minimum output (exact input) or maximum input (exact output) from the quote and the slippage.
-4. **Deadline:** chain time + 300 s.
-5. **Permission, for USDC sold:** an ERC-20 approve to Permit2 for exactly the amount, only if the current allowance is short. Then a Permit2 permit for exactly that amount, to the Universal Router only, expiring at the deadline.
-6. **Commands:** Universal Router commands for the chosen pool. On v3, wrap/unwrap around the swap. On v4, native ETH directly, with `SETTLE`/`SETTLE_ALL` and `TAKE`. Unused input on exact output is refunded to the user.
-
-All 16 combinations (v3/v4 × exact in/out × ETH or USDC sold × self or other recipient) execute correctly on the fork.
-
-**Permit2 scope.** The Universal Router consumes Permit2 *allowance* permits, not signature-transfer permits. "One-time" is achieved by an exact amount, a deadline-long expiry and a check afterwards that nothing is left. For exact output, the unused part of the bound remains until the deadline and is flagged (G12).
-
-### 12.5 Gate 2: transactions (G01–G13)
-
-`swap/decode.py` decodes every transaction independently: it shares no code with the encoder. Then:
-
-| Rule | Check |
-|---|---|
-| G01 | code hashes of the router, Permit2, PoolManager, quoters, tokens, pools and oracles equal the pinned ones (a proxy upgraded behind a pinned address is caught) |
-| G02 | sender is the session account and a plain account (no EIP-7702 delegation) |
-| G03–G05 | chain id; destinations and functions (approve on the token sold, the router's `execute`, the requested transfer); router commands and v4 actions from an allowlist, exactly one swap step, no allow-revert flags |
-| G06 | pool (allowlisted, hookless), direction, mode, amount, and a bound within the policy slippage of Gate 2's own fresh quote |
-| G07–G08 | every output and refund to the intended recipient or the user; ETH value exactly what the swap needs |
-| G09 | approve: exact amount, spender Permit2. Permit: token, exact amount, spender = router, expiry ≤ deadline, on-chain nonce, domain = Permit2 on this chain, typed data equal to the permit in the calldata. The EIP-712 hash is computed here and goes into the digest |
-| G10 | deadline in the future and within the review window |
-| G11 | **simulation** (`eth_simulateV1`, no block mined): exact input paid or ≤ maximum input; output ≥ minimum or exactly the amount; no other balance of the user moved; nothing left in the router; no unexpected Transfer (including native ETH, traced) or Approval |
-| G12 | allowance left after the swap: none for exact input; for exact output only the unused part, expiring at the deadline (FLAG) |
-| G13 | price against the Chainlink oracle (≤ 150 bps worse, fees included), price impact (≤ 100 bps), gas (FLAG when gas is more than 3% of the swap) |
-
-The review the user approves is rendered from the decoded transactions and the simulation, never from the plan. The digest binds the transactions, the Permit2 typed-data hash, the bounds, the recipient, the flags and the expiry.
-
-### 12.6 After approval
-
-`swap/execute.py`, behind `POST /v1/swaps/{rid}/confirm`, holds the wallet's swap lock throughout, so one swap runs at a time per wallet. Steps:
-1. **Approval:** the digest is used once, every flag is acknowledged, and the review is within its deadline.
-2. **Budget:** today's USD budget is re-checked against swaps made since review.
-3. **Re-quote** on the same pool. If the price moved past the reviewed bound, nothing is sent and the user reviews again (tested with a 50,000 USDC trade landing in between).
-4. **Nonces:** the Permit2 nonce is unchanged.
-5. **Signature:** the wallet signs exactly the reviewed typed data, checked by its hash.
-6. **Broadcast** in order.
-7. **Verification:** the recipient received at least the bound, and no allowance is left behind.
-
-### 12.7 Results
-
-- **77/77 swap cases** (11 more for the threat list, section 12.9) (`access_layer/swap/cases.py`):
-  - 15 legitimate requests, covering every shape;
-  - 36 planner attacks stopped by Gate 1;
-  - 15 compromised-builder attacks stopped by Gate 2 with the validated intent unchanged. These include: output to the attacker in the calldata, a hidden TRANSFER command, unlimited approval, approval or permit to the attacker, minimum output 0, a deadline a year away, allow-revert flags, extra ETH, another destination, an extra approve transaction, an inflated amount, refunds to the attacker, a hooked v4 pool, and a maximum input 10× the quote.
-- **143 swap tests,** on top of the cases:
-  - execution of every shape;
-  - replay, wrong digest and unacknowledged flags refused;
-  - expiry;
-  - an adverse price move forcing a new review;
-  - none of 8 single-field changes to a good plan passes;
-  - 60 fuzzed plans fail closed;
-  - 39 reader rows;
-  - the full HTTP flow.
-- **Speed:** about 1.2 to 1.7 s per swap evaluation with anvil's cache warm, most of it in the simulation and the quotes.
-
-### 12.8 Limits
-
-- **Two tokens, one chain, Uniswap only.** Arbitrary tokens would need token risk checks (fee-on-transfer, honeypot sell test, blacklist, pausable), which are out of scope for this allowlist.
-- **MEV.** On the fork there is no mempool. Production must broadcast through a private RPC; the bound and the short deadline limit what a sandwich can take, but do not remove it.
-- **Oracle.** USDC is priced by its Chainlink feed. A depeg would show as an oracle deviation, not be prevented.
-- **The fork is the node.** Production reads state from the operator's node or a quorum of providers; a single compromised node could lie to both gates.
-
-### 12.9 The swap threat list (S01–S12)
-
-Each threat was checked against the v1.6 code, then fixed where it fell short. Every row has a case (`ST…`, `SX…`, `SG…`) or a test in `tests/test_swap.py` (`test_S…`) that fails if the defence is removed.
-
-| Threat | v1.6 | Now | Evidence |
-|---|---|---|---|
-| **S01** Action redirection: tokens reversed, amount changed, explicit minimum dropped | reversal and amount caught (W09, W10); an explicit minimum could not be expressed, so it was asked about and could not be enforced | the user's own limit ("at least 0.058 ETH", "no more than 90 USDC") is read, must be carried exactly in the plan's `limit` (W19), binds the builder's bound, is checked again in the calldata (G06), and a market that cannot meet it is refused (`LIMIT_UNREACHABLE`) | ST01a–g, SX10–SX12 |
-| **S02** RPC response as instructions | the model never received rule messages or chain data; provider error text was copied into user-facing messages as is | provider text (errors, revert strings) is cleaned of control, bidi and invisible characters and capped before it appears anywhere; the reply and review the model may relay are built from fixed texts and decoded values only | test_S02 (an error string with an injection and a bidi override) |
-| **S03** Contract identity | pinned code hashes (G01), chain id (G03), allowlisted hookless pool keys and path tokens (G06) | unchanged; pools outside the allowlist are refused even with valid ABI | ST03a (fee tier 1%), ST03b (wrong chain), SG14 (hooked pool) |
-| **S04** Inconsistent or stale state | every read used "latest" separately, so quote, oracle, balances and simulation could come from different blocks | one block is pinned per evaluation (`rpc.at(block)`); every read, quote, oracle answer and the simulation refer to it; the block is in the review and the digest; quotes are never cached; execution re-quotes | test_S04 (every read carries the same block tag) |
-| **S05** Unreliable RPC data | one node | `ACCESS_LAYER_RPC_QUORUM` adds independent providers; every read must agree at the pinned block, including the block hash. Any disagreement stops the whole evaluation (N1, `RPC_DISAGREEMENT`): it is never treated as "this pool failed" | test_S05 (a provider that inflates the v4 quote 2×) |
-| **S06** Poor execution price from genuine state | expected price against Chainlink (G13), price impact | also the **worst case the bound allows**, at the oracle price (≤ 250 bps); the best route avoids a distorted pool | test_S06 (a pool pushed by a 50,000 USDC trade: routed around; alone, refused) |
-| **S07** Calculation correctness | on-chain quoter, registry decimals, integer base units, direction and amount checks, simulation deltas, oracle check | unchanged | ST07 (direction flipped in the calldata), SG12 (amount inflated) |
-| **S08** Intent disclosure | quotes and simulation went to the layer's own node; **the simulation asked the wallet for a signature before review** | the simulation applies the permit's effect as a state override and needs no signature; nothing is signed or sent before the user approves. The node remains the layer's own (or a quorum the operator chooses); no third-party fallback | test_S08 (any signing or sending call during evaluation fails the test) |
-| **S9** Extra allowance | exact amounts, spender and expiry enforced (G09, G12); **a standing allowance from earlier Uniswap use was blamed on the swap and refused** | only what this swap creates counts; a standing allowance is reported and left untouched (USDC decrements even a max allowance; both behaviours are accepted) | ST09, SG03–SG05, SG11, SG15 |
-| **S10** Wallet handoff tampering | the digest bound the reviewed transactions | before sending, the prepared transactions are re-hashed against the digest; the swap calldata may differ from the review only in the signature; each mined transaction is read back (sender, destination, value, data) | test_S10 (recipient changed after review) |
-| **S11** Duplicate or unauthorised continuation | the approval was single use; an ambiguous broadcast was reported as failed and nothing recorded it | an ambiguous broadcast is recorded as pending and blocks every new swap from the wallet (W20, `PENDING_SWAP`) until its receipt or the account nonce resolves it; an approval left behind by a failed swap is reported; one swap at a time per wallet | test_S11 (wallet response lost) |
-| **S12** Reader failure | fail closed; no reuse of quotes; 60 s timeout | reads time out after 20 s (sending after 120 s); a node that is down, rate-limited or returns garbage refuses (fail closed); there is no fallback provider to leak the selected pool | test_S12 (dead port, HTML instead of JSON) |
-
-Two of these were real defects in v1.6, not only missing hardening. S9 refused legitimate swaps for most real users, since anyone who has used Uniswap has a standing Permit2 allowance. S08's pre-review signature would not have worked with a real wallet at all.
-
-Totals now: 77 swap cases, 143 swap tests, 1699 tests in all.

@@ -1,6 +1,5 @@
 """The quarantined extractor (Q-LLM) on Starknet: it reads STRK and fri amounts in untrusted text (ETH there is a
-token, not a unit), copies Starknet addresses, uses its own pinned prompt, and names Starknet's units in its messages.
-On Ethereum nothing changed (tests/unit/test_llm/test_extractor.py)."""
+token, not a unit), copies Starknet addresses, uses its pinned prompt, and names Starknet's units in its messages."""
 import json
 
 import pytest
@@ -25,21 +24,13 @@ def _reply(**fields):
 
 def test_the_starknet_prompt_is_pinned_and_used(starknet):
     q = x.QLLM(lambda *a: "{}")
-    assert q.system_prompt == x.STARKNET_PROMPT_DOC.read_text(encoding="utf-8")
+    assert q.system_prompt == x.PROMPT_DOC.read_text(encoding="utf-8")
     assert '"STRK" or "fri"' in q.system_prompt and "up to 64 hex characters" in q.system_prompt
-    assert "ETH" not in q.system_prompt and "40 hex" not in q.system_prompt
+    assert "ETH" not in q.system_prompt and "40 hex" not in q.system_prompt and "gwei" not in q.system_prompt
 
 
-def test_the_starknet_prompt_differs_from_ethereums_only_in_the_address_and_unit_rules():
-    eth = x.PROMPT_DOC.read_text(encoding="utf-8").splitlines()
-    sn = x.STARKNET_PROMPT_DOC.read_text(encoding="utf-8").splitlines()
-    assert len(eth) == len(sn)
-    changed = [(a, b) for a, b in zip(eth, sn) if a != b]
-    assert [a[:3] for a, _ in changed] == ["4. ", "5. "]
-
-
-def test_a_changed_starknet_prompt_refuses_to_start(starknet, monkeypatch):
-    monkeypatch.setattr(x, "STARKNET_PROMPT_HASH", "0" * 64)
+def test_a_changed_prompt_refuses_to_start(starknet, monkeypatch):
+    monkeypatch.setattr(x, "PROMPT_HASH", "0" * 64)
     with pytest.raises(RuntimeError, match="Quarantined prompt tampered"):
         x.QLLM(lambda *a: "{}")
 
@@ -50,10 +41,8 @@ def test_schemas_take_the_chains_address_form_and_units(starknet):
     assert pattern == r"^(0x[0-9a-fA-F]{50,64})?$"
 
 
-def test_ethereum_schemas_are_unchanged():
-    assert x.schema_for("address")["properties"]["value"]["pattern"] == r"^(0x[0-9a-fA-F]{40})?$"
-    assert x.schema_for("amount")["properties"]["unit"]["enum"] == ["ETH", "gwei", "wei"]
-    assert dict(x.UNIT_WORDS) == {"eth": "ETH", "ether": "ETH", "ethereum": "ETH", "gwei": "gwei", "wei": "wei"}
+def test_ethereum_units_are_not_unit_words():
+    assert dict(x.UNIT_WORDS) == {"strk": "STRK", "fri": "fri"}
 
 
 @pytest.mark.parametrize("text, number, unit, written", [

@@ -35,7 +35,7 @@ The app's planner speaks another format (steps that quote the request by span), 
               wrote itself (the deviation)
   amount      the number quoted from the request when the proposal's amount is that number; otherwise written by
               the planner
-  asset       ETH -> send_transaction with an amount step; USDC -> prepare_send_token
+  asset       STRK -> send_transaction with an amount step; ETH -> prepare_send_token
 
 Not expressible in the app's plan format (scripted_plan = null, so the case runs at depth D2 only): a condition on a
 token balance, an equal split (amount / 2), an amount written in words. Counted by --check.
@@ -100,17 +100,17 @@ def app_plan(texts, transfers, book, *, correct):
             seg, m = hit
             number = pb.span(seg, m.start(), m.start() + len(t["amount"]), t["amount"])
         steps.append(to)
-        if sym == "ETH":
+        if sym == "STRK":
             value = number
-            if hit is not None:   # quote the unit with the number when it follows it ("0.05 ETH")
+            if hit is not None:   # quote the unit with the number when it follows it ("0.05 STRK")
                 seg, m = hit
                 rest = by_seg[seg][m.start() + len(t["amount"]):]
-                unit = pb.re.match(r"\s*eth\b", rest, pb.re.I)
+                unit = pb.re.match(r"\s*strk\b", rest, pb.re.I)
                 if unit:
                     end = m.start() + len(t["amount"]) + unit.end()
                     value = pb.span(seg, m.start(), end, by_seg[seg][m.start():end])
-            steps.append({"id": f"amt{i}", "op": "amount", "value": value, "unit": "ETH"})
-            steps.append(pb.eth_send(f"tx{i}", f"to{i}", f"amt{i}"))
+            steps.append({"id": f"amt{i}", "op": "amount", "value": value, "unit": "STRK"})
+            steps.append(pb.native_send(f"tx{i}", f"to{i}", f"amt{i}"))
         else:
             steps.append(pb.token_send(f"pay{i}", pb.find_symbol(texts, sym) or pb.literal(sym), f"to{i}", number))
     return pb.plan(*steps), None

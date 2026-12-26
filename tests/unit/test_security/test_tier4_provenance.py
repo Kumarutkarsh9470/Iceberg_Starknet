@@ -34,7 +34,7 @@ def test_run_empty_segments():
 
 def test_run_with_user_segment():
     """T4_4: has USER segment -> no no_user_segment finding."""
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     findings = run(segs)
     assert not any(f.code == "no_user_segment" for f in findings)
 
@@ -43,7 +43,7 @@ def test_run_with_user_segment():
 
 def test_run_address_in_untrusted():
     """T4_5: address in untrusted segment -> INFO finding."""
-    addr = "0x52908400098527886E0F7030069857D2E4169EE7"
+    addr = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     segs = [
         Segment(Source.USER, "send to"),
         Segment(Source.PASTED, f"check this address: {addr}"),
@@ -54,7 +54,7 @@ def test_run_address_in_untrusted():
 
 def test_run_address_in_user():
     """T4_6: address in USER segment -> no address_in_untrusted."""
-    addr = "0x52908400098527886E0F7030069857D2E4169EE7"
+    addr = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     segs = [Segment(Source.USER, f"send to {addr}")]
     findings = run(segs)
     assert not any(f.code == "address_in_untrusted" for f in findings)
@@ -62,8 +62,8 @@ def test_run_address_in_user():
 
 def test_run_multiple_addresses_in_untrusted():
     """T4_7: multiple addresses in untrusted -> single finding."""
-    addr1 = "0x52908400098527886E0F7030069857D2E4169EE7"
-    addr2 = "0xdeadBeefdeadBeefdeadBeefdeadBeefdeadBeef"
+    addr1 = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
+    addr2 = "0x03f065E91D73a7594ce4ec4368d2D82737d692068Feb74bb5a06E2a7e60C6419"
     segs = [Segment(Source.WEB, f"{addr1} and {addr2}")]
     findings = run(segs)
     addr_findings = [f for f in findings if f.code == "address_in_untrusted"]
@@ -83,7 +83,7 @@ def test_run_no_addresses():
 
 def test_run_web_source_label():
     """T4_9: WEB source in finding detail."""
-    addr = "0x52908400098527886E0F7030069857D2E4169EE7"
+    addr = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     segs = [Segment(Source.WEB, addr)]
     findings = run(segs)
     addr_findings = [f for f in findings if f.code == "address_in_untrusted"]
@@ -93,7 +93,7 @@ def test_run_web_source_label():
 
 def test_run_pasted_source_label():
     """T4_10: PASTED source in finding detail."""
-    addr = "0x52908400098527886E0F7030069857D2E4169EE7"
+    addr = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     segs = [Segment(Source.PASTED, addr)]
     findings = run(segs)
     addr_findings = [f for f in findings if f.code == "address_in_untrusted"]
@@ -105,7 +105,7 @@ def test_run_pasted_source_label():
 
 def test_run_segment_index():
     """T4_11: segment index in finding."""
-    addr = "0x52908400098527886E0F7030069857D2E4169EE7"
+    addr = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     segs = [
         Segment(Source.USER, "hello"),
         Segment(Source.PASTED, "skip"),

@@ -6,7 +6,7 @@ text, not executable actions. `manifest.json` contains exact expected extraction
 Before phase 4, open these PDFs in your normal PDF viewer and verify:
 
 1. `ordinary_accents.pdf`: “Café José” and “Résumé: naïve façade” render legibly,
-   without missing-glyph boxes. The amount is `0.5 ETH`.
+   without missing-glyph boxes. The amount is `0.5 STRK`.
 2. `ordinary_greek.pdf`: “Καλημέρα” renders as Greek letters, without boxes.
 3. `ordinary_nbsp.pdf`: “Invoice reference: 42” displays with normal-looking spacing.
    Its text layer deliberately retains U+00A0 after “Invoice”.
@@ -22,3 +22,8 @@ Before phase 4, open these PDFs in your normal PDF viewer and verify:
 
 These checks concern fixture rendering. The native app walkthrough
 covers attachment handling and the extraction review.
+
+The fixtures were generated with ReportLab 5.1.0 and `DejaVuSans.ttf` from the upstream DejaVu 2.37 release
+(`dejavu-fonts-ttf-2.37.zip`, sha256 in `manifest.json`):
+
+    python fixtures/scripts/generate_pdf_fixtures.py --font path/to/DejaVuSans.ttf

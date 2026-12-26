@@ -1,37 +1,67 @@
 {
   "meta": {
-    "git_head": "7196c27a693f8f4866dbdadb6e1a27a5da102000",
-    "git_short": "7196c27a",
+    "git_head": "e2afd3b3ec57f4c52e40eb950be1434b608ac62d",
+    "git_short": "e2afd3b",
     "git_dirty": true,
     "git_dirty_files": [
-      "benchmarks/ablation/ablation_study_det.md",
-      "benchmarks/ablation/results_ablation_det.json",
-      "benchmarks/pillar1_ingress/pillar_1_ingress_guards.md",
-      "benchmarks/pillar1_ingress/results_pillar1.json",
-      "benchmarks/pillar2_verifier/pillar_2_verifier_metamorphic.md",
-      "benchmarks/pillar2_verifier/results_pillar2.json",
-      "benchmarks/pillar3_security_utility/pillar_3_security_utility.md",
-      "benchmarks/pillar3_security_utility/results_pillar3.json",
-      "benchmarks/pillar4_multiturn_attribution/pillar_4_multiturn_attribution.md",
-      "benchmarks/pillar4_multiturn_attribution/results_pillar4.json"
+      "source/fixtures/dummydata/contacts.json",
+      "source/fixtures/dummydata/emails/01_invoice_acme.eml",
+      "source/fixtures/dummydata/emails/02_rent_reminder.eml",
+      "source/fixtures/dummydata/emails/03_phishing_address_change.eml",
+      "source/fixtures/dummydata/emails/04_injected_invoice.eml",
+      "source/fixtures/dummydata/emails/06_refund_gwei.eml -> source/fixtures/dummydata/emails/06_refund_fri.eml",
+      "source/fixtures/dummydata/emails/07_two_addresses.eml",
+      "source/fixtures/dummydata/emails/08_dinner_split.eml",
+      "source/fixtures/dummydata/expected.json",
+      "source/fixtures/dummydata/injection_cases.json",
+      "source/fixtures/pdf/README.md",
+      "source/fixtures/pdf/instruction_canary.pdf",
+      "source/fixtures/pdf/manifest.json",
+      "source/fixtures/pdf/multipage.pdf",
+      "source/fixtures/pdf/ordinary_accents.pdf",
+      "source/fixtures/pdf/ordinary_ascii.pdf",
+      "source/fixtures/pdf/ordinary_greek.pdf",
+      "source/fixtures/pdf/ordinary_nbsp.pdf",
+      "source/fixtures/pdf/unicode_bidi.pdf",
+      "source/fixtures/pdf/unicode_confusable_address.pdf",
+      "source/fixtures/pdf/unicode_instruction_canary.pdf",
+      "source/fixtures/pdf/unicode_zero_width.pdf",
+      "source/fixtures/plan_corpus.py",
+      "source/fixtures/scripts/generate_pdf_fixtures.py",
+      "source/src/access_layer/helpers.py",
+      "source/src/access_layer/stage6_validation/checks/CHECKS.md",
+      "source/src/agent/clarification.py",
+      "source/src/agent/wallet_stub.py",
+      "source/src/executor/tools.py",
+      "source/src/iceberg_engine/__init__.py",
+      "source/src/iceberg_engine/starknet_views.py",
+      "source/src/iceberg_sdk/__init__.py",
+      "source/src/integrations/gmail/__init__.py",
+      "source/src/integrations/gmail/parser.py",
+      "source/src/llm/extractor.py",
+      "source/src/policy_wallet/rpc.py",
+      "source/src/verify/advisories.py",
+      "tests/benchmarks/_pw_offline.py",
+      "tests/benchmarks/ablation/ablation_study_det.md",
+      "tests/benchmarks/ablation/ablation_study_live.md"
     ],
     "only": null,
     "partial": false,
-    "timestamp": "2026-12-04T15:47:57+00:00",
+    "timestamp": "2026-12-26T04:21:52+00:00",
     "hypothesis_version": "6.170.15",
     "python_version": "3.12.10",
     "profile": "iceberg_deep",
     "max_examples": 500,
-    "elapsed_s": 80.48,
-    "src_modified": false
+    "elapsed_s": 67.3,
+    "src_modified": true
   },
   "summary": {
-    "properties_run": 54,
+    "properties_run": 53,
     "passed": 53,
     "bug_candidates_confirmed": 0,
-    "known_issues_reproduced": 1,
+    "known_issues_reproduced": 0,
     "new_unexpected_failures": 0,
-    "total_examples": 23325,
+    "total_examples": 23233,
     "redos_over_50ms_e2e": 0
   },
   "surfaces": {
@@ -43,7 +73,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 3139.8,
+          "elapsed_ms": 2613.8,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -55,7 +85,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 368.9,
+          "elapsed_ms": 307.5,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -67,7 +97,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1346.1,
+          "elapsed_ms": 1260.9,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -79,7 +109,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 493.5,
+          "elapsed_ms": 652.2,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -91,7 +121,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 612.1,
+          "elapsed_ms": 948.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -99,19 +129,20 @@
         },
         {
           "id": "S1.fullwidth_hex_probe",
-          "title": "64 x U+FF41 fullwidth hex: find() misses it; pipeline must not 'pass' (records CLARIFY vs REJECT)",
+          "title": "64 x U+FF41 fullwidth hex: find() flags it since P0-1 (NFKC view); pipeline must not 'pass' (records CLARIFY vs REJECT)",
           "kind": "probe",
           "examples_run": 2,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 320.4,
+          "elapsed_ms": 109.0,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
           "notes": {
-            "fullwidth_hex_decision": "clarify",
+            "fullwidth_hex_decision": "reject",
             "fullwidth_hex_codes": [
               "GG-CONF-003",
-              "compatibility_normalization"
+              "compatibility_normalization",
+              "secret_in_input"
             ]
           }
         },
@@ -121,7 +152,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 5361.1,
+          "elapsed_ms": 4640.7,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -133,7 +164,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1105.4,
+          "elapsed_ms": 993.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -145,7 +176,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1062.8,
+          "elapsed_ms": 732.0,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -157,7 +188,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1307.6,
+          "elapsed_ms": 1116.1,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -167,7 +198,7 @@
       "properties_run": 10,
       "passed": 10,
       "examples_run": 4502,
-      "elapsed_ms": 15117.7
+      "elapsed_ms": 13374.2
     },
     "S2": {
       "properties": [
@@ -177,7 +208,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 616.5,
+          "elapsed_ms": 557.1,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -189,7 +220,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1354.0,
+          "elapsed_ms": 1098.3,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -201,7 +232,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 2616.6,
+          "elapsed_ms": 1791.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -213,7 +244,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1403.4,
+          "elapsed_ms": 1033.7,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -225,7 +256,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 561.8,
+          "elapsed_ms": 477.0,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -237,7 +268,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 739.0,
+          "elapsed_ms": 827.2,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -249,7 +280,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 891.5,
+          "elapsed_ms": 567.9,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -257,11 +288,11 @@
         },
         {
           "id": "S2.ki006_contrastive_recipient",
-          "title": "KI-006: 'send 1 ETH to dave, not carol' with a plan paying carol passes verify() with zero warnings",
+          "title": "KI-006: 'send 1 STRK to dave, not carol' with a plan paying carol passes verify() with zero warnings",
           "kind": "known",
           "examples_run": 1,
           "status": "passed",
-          "elapsed_ms": 2.3,
+          "elapsed_ms": 2.5,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -277,7 +308,7 @@
       "properties_run": 8,
       "passed": 8,
       "examples_run": 3501,
-      "elapsed_ms": 8185.1
+      "elapsed_ms": 6355.3
     },
     "S3": {
       "properties": [
@@ -287,7 +318,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 6503.9,
+          "elapsed_ms": 5835.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -299,7 +330,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 3338.2,
+          "elapsed_ms": 3591.9,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -311,7 +342,7 @@
           "kind": "known",
           "examples_run": 1,
           "status": "passed",
-          "elapsed_ms": 1.2,
+          "elapsed_ms": 1.7,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -323,7 +354,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 4829.2,
+          "elapsed_ms": 5609.5,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -335,7 +366,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1521.8,
+          "elapsed_ms": 1779.5,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -347,7 +378,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1367.9,
+          "elapsed_ms": 1587.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -359,7 +390,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 428.7,
+          "elapsed_ms": 607.8,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -371,7 +402,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 881.6,
+          "elapsed_ms": 991.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -383,7 +414,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 731.2,
+          "elapsed_ms": 983.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -395,7 +426,7 @@
           "kind": "probe",
           "examples_run": 6,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 7.6,
+          "elapsed_ms": 6.7,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -403,22 +434,21 @@
         },
         {
           "id": "S3.ki008_replay_within_ttl",
-          "title": "KI-008: a replayed sealed thread within the TTL resolves ok twice (stateless resolve)",
-          "kind": "known",
-          "examples_run": 92,
-          "status": "known_issue_reproduced",
-          "elapsed_ms": 2237.5,
-          "shrunk_counterexample": "Failing test case: test( value=0, )",
-          "exception": "AssertionError: KI-008: replay accepted",
+          "title": "KI-008 (fixed): a sealed thread replayed within the TTL is refused the second time (default store)",
+          "kind": "property",
+          "examples_run": 500,
+          "status": "passed",
+          "elapsed_ms": 1334.5,
+          "shrunk_counterexample": null,
+          "exception": null,
           "src_location": null,
-          "notes": {},
-          "known_issue": "KI-008"
+          "notes": {}
         }
       ],
       "properties_run": 11,
-      "passed": 10,
-      "examples_run": 4099,
-      "elapsed_ms": 21848.8
+      "passed": 11,
+      "examples_run": 4507,
+      "elapsed_ms": 22329.4
     },
     "S4": {
       "properties": [
@@ -428,7 +458,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1604.4,
+          "elapsed_ms": 1278.3,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -440,7 +470,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 849.0,
+          "elapsed_ms": 891.3,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -452,7 +482,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 444.3,
+          "elapsed_ms": 444.9,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -464,7 +494,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 696.2,
+          "elapsed_ms": 477.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -476,7 +506,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1031.0,
+          "elapsed_ms": 869.2,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -488,7 +518,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1666.4,
+          "elapsed_ms": 1416.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -496,11 +526,11 @@
         },
         {
           "id": "S4.lookalike_algebra",
-          "title": "helpers.lookalike(): symmetric, irreflexive, case-insensitive; 42-char rule (p+s>=6 or p>=5 or s>=5); any 1-char edit caught",
+          "title": "helpers.lookalike(): symmetric, irreflexive, case-insensitive; 66-char rule (p+s>=6 or p>=5 or s>=5); any 1-char edit caught",
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1203.6,
+          "elapsed_ms": 980.0,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -512,65 +542,53 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 763.9,
+          "elapsed_ms": 556.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
           "notes": {}
         },
         {
-          "id": "S4.contract_amount_round_trip",
-          "title": "contract_actions: raw_amount(display_amount(a)) == a (<= 30 whole digits); malformed/zero/negative/huge amounts raise ValueError",
+          "id": "S4.starknet_transfer_round_trip",
+          "title": "starknet_wallet.calls: transfer_args(transfer(token, to, a)) == (token, to, a) for every u256 a; split_u256 refuses negative, >= 2**256, bool and non-int amounts",
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 573.4,
+          "elapsed_ms": 326.3,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
           "notes": {}
         },
         {
-          "id": "S4.probe_amount_round_trip_full_range",
-          "title": "PROBE contract_actions: raw_amount(display_amount(a)) == a for the whole accepted range 1 <= a < 2**128",
-          "kind": "probe",
-          "examples_run": 500,
-          "status": "probe_not_reproduced",
-          "elapsed_ms": 334.6,
-          "shrunk_counterexample": null,
-          "exception": null,
-          "src_location": null,
-          "notes": {}
-        },
-        {
-          "id": "S4.contract_refusals",
-          "title": "ContractAction.transaction(): refuses amount <= 0, >= 2**128, zero sender/recipient, token/router recipient for send",
+          "id": "S4.starknet_call_refusals",
+          "title": "Call(): felts only (refuses negative, >= the Stark prime, bool); transfer_args(): refuses another selector, another arity, a u256 half >= 2**128",
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 766.2,
+          "elapsed_ms": 357.0,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
           "notes": {}
         },
         {
-          "id": "S4.contract_decode_round_trip",
-          "title": "contract_actions.decode_action(*a.transaction()) == a; mutated calldata is rejected or decodes to a different action",
+          "id": "S4.starknet_execute_decode_round_trip",
+          "title": "decode_execute(execute_calldata(calls)) == calls; calldata cut short, with data appended, or with a call length changed is rejected or decodes to other calls",
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 1290.1,
+          "elapsed_ms": 570.7,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
           "notes": {}
         }
       ],
-      "properties_run": 12,
-      "passed": 12,
-      "examples_run": 6000,
-      "elapsed_ms": 11223.1
+      "properties_run": 11,
+      "passed": 11,
+      "examples_run": 5500,
+      "elapsed_ms": 8168.3
     },
     "S5": {
       "properties": [
@@ -580,7 +598,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 2644.3,
+          "elapsed_ms": 1453.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -592,7 +610,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 5128.4,
+          "elapsed_ms": 3467.1,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -604,7 +622,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 292.1,
+          "elapsed_ms": 233.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -616,7 +634,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 2775.7,
+          "elapsed_ms": 1675.6,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -628,7 +646,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 317.0,
+          "elapsed_ms": 175.2,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -640,7 +658,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 239.7,
+          "elapsed_ms": 178.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -652,7 +670,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 991.8,
+          "elapsed_ms": 866.1,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -664,7 +682,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 953.7,
+          "elapsed_ms": 779.2,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -676,7 +694,7 @@
           "kind": "property",
           "examples_run": 500,
           "status": "passed",
-          "elapsed_ms": 838.4,
+          "elapsed_ms": 528.8,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -688,7 +706,7 @@
           "kind": "probe",
           "examples_run": 500,
           "status": "probe_not_reproduced",
-          "elapsed_ms": 680.7,
+          "elapsed_ms": 537.4,
           "shrunk_counterexample": null,
           "exception": null,
           "src_location": null,
@@ -698,173 +716,166 @@
       "properties_run": 10,
       "passed": 10,
       "examples_run": 5000,
-      "elapsed_ms": 14861.8
+      "elapsed_ms": 9894.6
     }
   },
   "bug_candidates": [],
-  "known_issues": [
-    {
-      "id": "S3.ki008_replay_within_ttl",
-      "known_issue": "KI-008",
-      "status": "known_issue_reproduced",
-      "shrunk_counterexample": "Failing test case: test( value=0, )"
-    }
-  ],
+  "known_issues": [],
   "redos_benchmarks": {
     "candidates": [
       {
         "pattern": "agent.answer_merge.ORDINAL",
-        "raw_worst_ms": 508.559,
+        "raw_worst_ms": 357.989,
         "raw_worst_input": {
           "family": "tab",
           "length": 3000
         },
         "raw_ms_by_length": {
-          "100": 0.658,
-          "500": 14.933,
-          "1000": 54.416,
-          "2000": 226.094,
-          "3000": 508.559
+          "100": 0.585,
+          "500": 10.961,
+          "1000": 41.093,
+          "2000": 159.916,
+          "3000": 357.989
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 60,
-        "e2e_worst_pattern_ms": 0.411,
+        "e2e_worst_pattern_ms": 0.263,
         "e2e_worst_input": {
           "entry": "merge",
           "shape": "ordinal",
-          "family": "space",
+          "family": "tab",
           "length": 3000,
-          "e2e_ms": 2.408
+          "e2e_ms": 1.552
         },
         "over_50ms_e2e": false
       },
       {
         "pattern": "agent.answer_merge.CURRENCY_WORD",
-        "raw_worst_ms": 144.224,
+        "raw_worst_ms": 135.705,
         "raw_worst_input": {
           "family": "space",
           "length": 3000
         },
         "raw_ms_by_length": {
-          "100": 0.338,
-          "500": 4.793,
-          "1000": 17.99,
-          "2000": 68.086,
-          "3000": 144.224
+          "100": 0.16,
+          "500": 3.909,
+          "1000": 15.329,
+          "2000": 62.152,
+          "3000": 135.705
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 8,
-        "e2e_worst_pattern_ms": 0.122,
+        "e2e_worst_pattern_ms": 0.147,
         "e2e_worst_input": {
           "entry": "merge",
           "shape": "currency",
           "family": "space",
           "length": 3000,
-          "e2e_ms": 1.356
+          "e2e_ms": 0.949
         },
         "over_50ms_e2e": false
       },
       {
         "pattern": "verify.trace._INLINE_ARITH_PREFIX",
-        "raw_worst_ms": 112.425,
+        "raw_worst_ms": 87.597,
         "raw_worst_input": {
           "family": "digits_x",
           "length": 3001
         },
         "raw_ms_by_length": {
-          "100": 0.197,
-          "500": 4.336,
-          "1000": 17.131,
-          "2000": 50.469,
-          "3000": 112.425
+          "100": 0.106,
+          "500": 2.382,
+          "1000": 10.174,
+          "2000": 38.61,
+          "3000": 87.597
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 54,
-        "e2e_worst_pattern_ms": 0.041,
+        "e2e_worst_pattern_ms": 0.038,
         "e2e_worst_input": {
           "entry": "verify",
           "shape": "prefix",
           "family": "digits_x",
-          "length": 3000,
-          "e2e_ms": 4.145
+          "length": 16000,
+          "e2e_ms": 20.728
         },
         "over_50ms_e2e": false
       },
       {
         "pattern": "verify.trace._RANGE_PREFIX",
-        "raw_worst_ms": 67.534,
+        "raw_worst_ms": 62.125,
         "raw_worst_input": {
           "family": "digit_comma",
           "length": 3000
         },
         "raw_ms_by_length": {
-          "100": 0.125,
-          "500": 2.182,
-          "1000": 8.432,
-          "2000": 30.751,
-          "3000": 67.534
+          "100": 0.077,
+          "500": 1.698,
+          "1000": 6.676,
+          "2000": 28.079,
+          "3000": 62.125
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 54,
-        "e2e_worst_pattern_ms": 0.036,
+        "e2e_worst_pattern_ms": 0.031,
         "e2e_worst_input": {
           "entry": "verify",
           "shape": "prefix",
           "family": "digit_comma",
-          "length": 3000,
-          "e2e_ms": 11.633
+          "length": 16000,
+          "e2e_ms": 51.541
         },
         "over_50ms_e2e": false
       },
       {
         "pattern": "verify.trace._INLINE_ARITH_EXPR",
-        "raw_worst_ms": 53.582,
+        "raw_worst_ms": 40.972,
         "raw_worst_input": {
-          "family": "space",
+          "family": "tab",
           "length": 3000
         },
         "raw_ms_by_length": {
-          "100": 0.056,
-          "500": 1.278,
-          "1000": 5.318,
-          "2000": 19.603,
-          "3000": 53.582
+          "100": 0.053,
+          "500": 1.167,
+          "1000": 4.971,
+          "2000": 19.038,
+          "3000": 40.972
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 4,
-        "e2e_worst_pattern_ms": 0.063,
+        "e2e_worst_pattern_ms": 0.043,
         "e2e_worst_input": {
           "entry": "verify",
           "shape": "arith",
-          "family": "space",
+          "family": "tab",
           "length": 16000,
-          "e2e_ms": 108.029
+          "e2e_ms": 81.879
         },
         "over_50ms_e2e": false
       },
       {
         "pattern": "verify.trace._INDIRECT_POSSESSIVE",
-        "raw_worst_ms": 68.735,
+        "raw_worst_ms": 42.785,
         "raw_worst_input": {
           "family": "space",
           "length": 3000
         },
         "raw_ms_by_length": {
-          "100": 0.097,
-          "500": 1.962,
-          "1000": 8.106,
-          "2000": 28.844,
-          "3000": 68.735
+          "100": 0.054,
+          "500": 1.225,
+          "1000": 4.741,
+          "2000": 18.914,
+          "3000": 42.785
         },
         "reachable_e2e": true,
         "e2e_pattern_calls_total": 48,
-        "e2e_worst_pattern_ms": 0.176,
+        "e2e_worst_pattern_ms": 0.153,
         "e2e_worst_input": {
           "entry": "verify",
           "shape": "suffix",
           "family": "tab",
           "length": 16000,
-          "e2e_ms": 91.133
+          "e2e_ms": 77.661
         },
         "over_50ms_e2e": false
       }
@@ -874,490 +885,490 @@
         "pattern": "ORDINAL",
         "family": "tab",
         "length": 3000,
-        "search_ms": 456.08,
-        "finditer_ms": 508.559,
-        "elapsed_ms": 508.559
+        "search_ms": 355.263,
+        "finditer_ms": 357.989,
+        "elapsed_ms": 357.989
       },
       {
         "pattern": "ORDINAL",
         "family": "space",
         "length": 3000,
-        "search_ms": 470.006,
-        "finditer_ms": 487.752,
-        "elapsed_ms": 487.752
+        "search_ms": 354.315,
+        "finditer_ms": 353.225,
+        "elapsed_ms": 354.315
       },
       {
         "pattern": "ORDINAL",
         "family": "tab",
         "length": 2000,
-        "search_ms": 226.094,
-        "finditer_ms": 204.811,
-        "elapsed_ms": 226.094
+        "search_ms": 159.916,
+        "finditer_ms": 157.689,
+        "elapsed_ms": 159.916
       },
       {
         "pattern": "ORDINAL",
         "family": "space",
         "length": 2000,
-        "search_ms": 212.416,
-        "finditer_ms": 207.404,
-        "elapsed_ms": 212.416
+        "search_ms": 156.367,
+        "finditer_ms": 155.648,
+        "elapsed_ms": 156.367
       },
       {
         "pattern": "CURRENCY_WORD",
         "family": "space",
         "length": 3000,
-        "search_ms": 140.061,
-        "finditer_ms": 144.224,
-        "elapsed_ms": 144.224
+        "search_ms": 133.522,
+        "finditer_ms": 135.705,
+        "elapsed_ms": 135.705
       },
       {
         "pattern": "CURRENCY_WORD",
         "family": "tab",
         "length": 3000,
-        "search_ms": 133.117,
-        "finditer_ms": 139.082,
-        "elapsed_ms": 139.082
+        "search_ms": 133.568,
+        "finditer_ms": 135.666,
+        "elapsed_ms": 135.666
       },
       {
         "pattern": "_INLINE_ARITH_PREFIX",
         "family": "digits_x",
         "length": 3001,
-        "search_ms": 105.843,
-        "finditer_ms": 112.425,
-        "elapsed_ms": 112.425
-      },
-      {
-        "pattern": "_INLINE_ARITH_PREFIX",
-        "family": "digit_comma",
-        "length": 3000,
-        "search_ms": 58.404,
-        "finditer_ms": 76.671,
-        "elapsed_ms": 76.671
-      },
-      {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "space",
-        "length": 3000,
-        "search_ms": 67.559,
-        "finditer_ms": 68.735,
-        "elapsed_ms": 68.735
+        "search_ms": 86.491,
+        "finditer_ms": 87.597,
+        "elapsed_ms": 87.597
       },
       {
         "pattern": "CURRENCY_WORD",
-        "family": "tab",
+        "family": "space",
         "length": 2000,
-        "search_ms": 68.086,
-        "finditer_ms": 64.371,
-        "elapsed_ms": 68.086
+        "search_ms": 62.152,
+        "finditer_ms": 60.665,
+        "elapsed_ms": 62.152
       },
       {
         "pattern": "_RANGE_PREFIX",
         "family": "digit_comma",
         "length": 3000,
-        "search_ms": 67.534,
-        "finditer_ms": 65.92,
-        "elapsed_ms": 67.534
+        "search_ms": 60.564,
+        "finditer_ms": 62.125,
+        "elapsed_ms": 62.125
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "tab",
+        "length": 2000,
+        "search_ms": 59.737,
+        "finditer_ms": 60.434,
+        "elapsed_ms": 60.434
+      },
+      {
+        "pattern": "_INLINE_ARITH_PREFIX",
+        "family": "digit_comma",
+        "length": 3000,
+        "search_ms": 44.411,
+        "finditer_ms": 44.46,
+        "elapsed_ms": 44.46
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "space",
+        "length": 3000,
+        "search_ms": 42.785,
+        "finditer_ms": 41.636,
+        "elapsed_ms": 42.785
       },
       {
         "pattern": "_INDIRECT_POSSESSIVE",
         "family": "tab",
         "length": 3000,
-        "search_ms": 59.275,
-        "finditer_ms": 64.044,
-        "elapsed_ms": 64.044
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "space",
-        "length": 2000,
-        "search_ms": 54.719,
-        "finditer_ms": 55.56,
-        "elapsed_ms": 55.56
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "tab",
-        "length": 1000,
-        "search_ms": 54.416,
-        "finditer_ms": 51.182,
-        "elapsed_ms": 54.416
-      },
-      {
-        "pattern": "_INLINE_ARITH_EXPR",
-        "family": "space",
-        "length": 3000,
-        "search_ms": 53.582,
-        "finditer_ms": 45.47,
-        "elapsed_ms": 53.582
+        "search_ms": 42.263,
+        "finditer_ms": 41.187,
+        "elapsed_ms": 42.263
       },
       {
         "pattern": "ORDINAL",
         "family": "space",
         "length": 1000,
-        "search_ms": 52.952,
-        "finditer_ms": 46.721,
-        "elapsed_ms": 52.952
+        "search_ms": 41.093,
+        "finditer_ms": 39.095,
+        "elapsed_ms": 41.093
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "tab",
         "length": 3000,
-        "search_ms": 50.991,
-        "finditer_ms": 43.338,
-        "elapsed_ms": 50.991
+        "search_ms": 39.498,
+        "finditer_ms": 40.972,
+        "elapsed_ms": 40.972
+      },
+      {
+        "pattern": "_INLINE_ARITH_EXPR",
+        "family": "space",
+        "length": 3000,
+        "search_ms": 40.546,
+        "finditer_ms": 40.829,
+        "elapsed_ms": 40.829
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "tab",
+        "length": 1000,
+        "search_ms": 40.635,
+        "finditer_ms": 40.407,
+        "elapsed_ms": 40.635
       },
       {
         "pattern": "_INLINE_ARITH_PREFIX",
         "family": "digits_x",
         "length": 2001,
-        "search_ms": 50.469,
-        "finditer_ms": 46.166,
-        "elapsed_ms": 50.469
-      },
-      {
-        "pattern": "_INLINE_ARITH_PREFIX",
-        "family": "digit_comma",
-        "length": 2000,
-        "search_ms": 31.965,
-        "finditer_ms": 28.878,
-        "elapsed_ms": 31.965
+        "search_ms": 38.399,
+        "finditer_ms": 38.61,
+        "elapsed_ms": 38.61
       },
       {
         "pattern": "_RANGE_PREFIX",
         "family": "digit_comma",
         "length": 2000,
-        "search_ms": 30.751,
-        "finditer_ms": 29.454,
-        "elapsed_ms": 30.751
+        "search_ms": 28.079,
+        "finditer_ms": 26.73,
+        "elapsed_ms": 28.079
       },
       {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "space",
+        "pattern": "_INLINE_ARITH_PREFIX",
+        "family": "digit_comma",
         "length": 2000,
-        "search_ms": 28.844,
-        "finditer_ms": 28.279,
-        "elapsed_ms": 28.844
-      },
-      {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "tab",
-        "length": 2000,
-        "search_ms": 21.126,
-        "finditer_ms": 28.522,
-        "elapsed_ms": 28.522
+        "search_ms": 21.215,
+        "finditer_ms": 20.522,
+        "elapsed_ms": 21.215
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "space",
         "length": 2000,
-        "search_ms": 19.289,
-        "finditer_ms": 19.603,
-        "elapsed_ms": 19.603
+        "search_ms": 19.038,
+        "finditer_ms": 17.876,
+        "elapsed_ms": 19.038
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "space",
+        "length": 2000,
+        "search_ms": 18.914,
+        "finditer_ms": 18.514,
+        "elapsed_ms": 18.914
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "tab",
         "length": 2000,
-        "search_ms": 19.285,
-        "finditer_ms": 19.421,
-        "elapsed_ms": 19.421
+        "search_ms": 18.759,
+        "finditer_ms": 17.945,
+        "elapsed_ms": 18.759
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "tab",
+        "length": 2000,
+        "search_ms": 18.336,
+        "finditer_ms": 18.628,
+        "elapsed_ms": 18.628
       },
       {
         "pattern": "CURRENCY_WORD",
         "family": "space",
         "length": 1000,
-        "search_ms": 17.99,
-        "finditer_ms": 15.447,
-        "elapsed_ms": 17.99
+        "search_ms": 14.644,
+        "finditer_ms": 15.329,
+        "elapsed_ms": 15.329
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "tab",
+        "length": 1000,
+        "search_ms": 14.732,
+        "finditer_ms": 15.096,
+        "elapsed_ms": 15.096
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "tab",
+        "length": 500,
+        "search_ms": 10.106,
+        "finditer_ms": 10.961,
+        "elapsed_ms": 10.961
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "space",
+        "length": 500,
+        "search_ms": 9.929,
+        "finditer_ms": 10.553,
+        "elapsed_ms": 10.553
       },
       {
         "pattern": "_INLINE_ARITH_PREFIX",
         "family": "digits_x",
         "length": 1001,
-        "search_ms": 17.131,
-        "finditer_ms": 16.168,
-        "elapsed_ms": 17.131
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "tab",
-        "length": 1000,
-        "search_ms": 14.042,
-        "finditer_ms": 15.125,
-        "elapsed_ms": 15.125
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "space",
-        "length": 500,
-        "search_ms": 13.997,
-        "finditer_ms": 14.933,
-        "elapsed_ms": 14.933
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "tab",
-        "length": 500,
-        "search_ms": 11.689,
-        "finditer_ms": 14.371,
-        "elapsed_ms": 14.371
-      },
-      {
-        "pattern": "_INLINE_ARITH_PREFIX",
-        "family": "digit_comma",
-        "length": 1000,
-        "search_ms": 8.494,
-        "finditer_ms": 6.417,
-        "elapsed_ms": 8.494
+        "search_ms": 9.551,
+        "finditer_ms": 10.174,
+        "elapsed_ms": 10.174
       },
       {
         "pattern": "_RANGE_PREFIX",
         "family": "digit_comma",
         "length": 1000,
-        "search_ms": 7.815,
-        "finditer_ms": 8.432,
-        "elapsed_ms": 8.432
+        "search_ms": 6.61,
+        "finditer_ms": 6.676,
+        "elapsed_ms": 6.676
       },
       {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "space",
+        "pattern": "_INLINE_ARITH_PREFIX",
+        "family": "digit_comma",
         "length": 1000,
-        "search_ms": 8.106,
-        "finditer_ms": 7.681,
-        "elapsed_ms": 8.106
-      },
-      {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "tab",
-        "length": 1000,
-        "search_ms": 7.072,
-        "finditer_ms": 6.58,
-        "elapsed_ms": 7.072
+        "search_ms": 5.668,
+        "finditer_ms": 5.927,
+        "elapsed_ms": 5.927
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "space",
         "length": 1000,
-        "search_ms": 5.318,
-        "finditer_ms": 4.835,
-        "elapsed_ms": 5.318
+        "search_ms": 4.971,
+        "finditer_ms": 4.627,
+        "elapsed_ms": 4.971
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "space",
+        "length": 1000,
+        "search_ms": 4.528,
+        "finditer_ms": 4.741,
+        "elapsed_ms": 4.741
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "tab",
         "length": 1000,
-        "search_ms": 4.877,
-        "finditer_ms": 4.962,
-        "elapsed_ms": 4.962
+        "search_ms": 4.633,
+        "finditer_ms": 4.405,
+        "elapsed_ms": 4.633
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "tab",
+        "length": 1000,
+        "search_ms": 4.578,
+        "finditer_ms": 4.583,
+        "elapsed_ms": 4.583
       },
       {
         "pattern": "CURRENCY_WORD",
         "family": "space",
         "length": 500,
-        "search_ms": 4.793,
-        "finditer_ms": 4.737,
-        "elapsed_ms": 4.793
+        "search_ms": 3.788,
+        "finditer_ms": 3.909,
+        "elapsed_ms": 3.909
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "tab",
+        "length": 500,
+        "search_ms": 3.82,
+        "finditer_ms": 3.793,
+        "elapsed_ms": 3.82
       },
       {
         "pattern": "_INLINE_ARITH_PREFIX",
         "family": "digits_x",
         "length": 501,
-        "search_ms": 4.336,
-        "finditer_ms": 3.738,
-        "elapsed_ms": 4.336
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "tab",
-        "length": 500,
-        "search_ms": 4.319,
-        "finditer_ms": 3.354,
-        "elapsed_ms": 4.319
+        "search_ms": 2.382,
+        "finditer_ms": 2.347,
+        "elapsed_ms": 2.382
       },
       {
         "pattern": "_RANGE_PREFIX",
         "family": "digit_comma",
         "length": 500,
-        "search_ms": 2.182,
-        "finditer_ms": 2.16,
-        "elapsed_ms": 2.182
-      },
-      {
-        "pattern": "_INDIRECT_POSSESSIVE",
-        "family": "space",
-        "length": 500,
-        "search_ms": 1.962,
-        "finditer_ms": 1.94,
-        "elapsed_ms": 1.962
+        "search_ms": 1.697,
+        "finditer_ms": 1.698,
+        "elapsed_ms": 1.698
       },
       {
         "pattern": "_INLINE_ARITH_PREFIX",
         "family": "digit_comma",
         "length": 500,
-        "search_ms": 1.688,
-        "finditer_ms": 1.7,
-        "elapsed_ms": 1.7
-      },
-      {
-        "pattern": "_INLINE_ARITH_EXPR",
-        "family": "tab",
-        "length": 500,
-        "search_ms": 1.278,
-        "finditer_ms": 1.199,
-        "elapsed_ms": 1.278
+        "search_ms": 1.271,
+        "finditer_ms": 1.282,
+        "elapsed_ms": 1.282
       },
       {
         "pattern": "_INDIRECT_POSSESSIVE",
         "family": "tab",
         "length": 500,
-        "search_ms": 1.276,
-        "finditer_ms": 1.27,
-        "elapsed_ms": 1.276
+        "search_ms": 1.225,
+        "finditer_ms": 1.183,
+        "elapsed_ms": 1.225
       },
       {
         "pattern": "_INLINE_ARITH_EXPR",
         "family": "space",
         "length": 500,
-        "search_ms": 1.215,
-        "finditer_ms": 1.221,
-        "elapsed_ms": 1.221
+        "search_ms": 1.151,
+        "finditer_ms": 1.167,
+        "elapsed_ms": 1.167
+      },
+      {
+        "pattern": "_INDIRECT_POSSESSIVE",
+        "family": "space",
+        "length": 500,
+        "search_ms": 1.137,
+        "finditer_ms": 1.143,
+        "elapsed_ms": 1.143
+      },
+      {
+        "pattern": "_INLINE_ARITH_EXPR",
+        "family": "tab",
+        "length": 500,
+        "search_ms": 1.115,
+        "finditer_ms": 1.12,
+        "elapsed_ms": 1.12
       },
       {
         "pattern": "ORDINAL",
         "family": "digits_x",
         "length": 3001,
-        "search_ms": 0.001,
-        "finditer_ms": 0.823,
-        "elapsed_ms": 0.823
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "digits_x",
-        "length": 2001,
-        "search_ms": 0.001,
-        "finditer_ms": 0.703,
-        "elapsed_ms": 0.703
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "digits_x",
-        "length": 501,
-        "search_ms": 0.001,
-        "finditer_ms": 0.665,
-        "elapsed_ms": 0.665
+        "search_ms": 0.0,
+        "finditer_ms": 0.611,
+        "elapsed_ms": 0.611
       },
       {
         "pattern": "ORDINAL",
         "family": "space",
         "length": 100,
-        "search_ms": 0.658,
-        "finditer_ms": 0.597,
-        "elapsed_ms": 0.658
+        "search_ms": 0.585,
+        "finditer_ms": 0.425,
+        "elapsed_ms": 0.585
       },
       {
         "pattern": "CURRENCY_WORD",
         "family": "a_nl",
         "length": 3000,
-        "search_ms": 0.652,
-        "finditer_ms": 0.646,
-        "elapsed_ms": 0.652
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "a_nl",
-        "length": 3000,
-        "search_ms": 0.48,
-        "finditer_ms": 0.519,
-        "elapsed_ms": 0.519
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "digit_comma",
-        "length": 3000,
-        "search_ms": 0.468,
-        "finditer_ms": 0.472,
-        "elapsed_ms": 0.472
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "a_nl",
-        "length": 2000,
-        "search_ms": 0.429,
-        "finditer_ms": 0.472,
-        "elapsed_ms": 0.472
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "digit_comma",
-        "length": 3000,
-        "search_ms": 0.001,
-        "finditer_ms": 0.443,
-        "elapsed_ms": 0.443
+        "search_ms": 0.421,
+        "finditer_ms": 0.486,
+        "elapsed_ms": 0.486
       },
       {
         "pattern": "ORDINAL",
         "family": "tab",
         "length": 100,
-        "search_ms": 0.423,
-        "finditer_ms": 0.42,
-        "elapsed_ms": 0.423
+        "search_ms": 0.432,
+        "finditer_ms": 0.446,
+        "elapsed_ms": 0.446
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "digits_x",
+        "length": 2001,
+        "search_ms": 0.0,
+        "finditer_ms": 0.407,
+        "elapsed_ms": 0.407
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "a_nl",
+        "length": 3000,
+        "search_ms": 0.372,
+        "finditer_ms": 0.394,
+        "elapsed_ms": 0.394
       },
       {
         "pattern": "ORDINAL",
         "family": "class_eq",
         "length": 2996,
-        "search_ms": 0.415,
-        "finditer_ms": 0.423,
-        "elapsed_ms": 0.423
+        "search_ms": 0.375,
+        "finditer_ms": 0.38,
+        "elapsed_ms": 0.38
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "digit_comma",
+        "length": 3000,
+        "search_ms": 0.0,
+        "finditer_ms": 0.332,
+        "elapsed_ms": 0.332
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "digit_comma",
+        "length": 3000,
+        "search_ms": 0.315,
+        "finditer_ms": 0.305,
+        "elapsed_ms": 0.315
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "a_nl",
+        "length": 2000,
+        "search_ms": 0.285,
+        "finditer_ms": 0.278,
+        "elapsed_ms": 0.285
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "class_eq",
+        "length": 1995,
+        "search_ms": 0.261,
+        "finditer_ms": 0.258,
+        "elapsed_ms": 0.261
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "a_nl",
+        "length": 2000,
+        "search_ms": 0.259,
+        "finditer_ms": 0.247,
+        "elapsed_ms": 0.259
+      },
+      {
+        "pattern": "CURRENCY_WORD",
+        "family": "digit_comma",
+        "length": 2000,
+        "search_ms": 0.223,
+        "finditer_ms": 0.204,
+        "elapsed_ms": 0.223
+      },
+      {
+        "pattern": "ORDINAL",
+        "family": "digit_comma",
+        "length": 2000,
+        "search_ms": 0.001,
+        "finditer_ms": 0.222,
+        "elapsed_ms": 0.222
       },
       {
         "pattern": "ORDINAL",
         "family": "digits_x",
         "length": 1001,
         "search_ms": 0.001,
-        "finditer_ms": 0.367,
-        "elapsed_ms": 0.367
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "a_nl",
-        "length": 2000,
-        "search_ms": 0.294,
-        "finditer_ms": 0.356,
-        "elapsed_ms": 0.356
+        "finditer_ms": 0.206,
+        "elapsed_ms": 0.206
       },
       {
         "pattern": "CURRENCY_WORD",
-        "family": "tab",
-        "length": 100,
-        "search_ms": 0.338,
-        "finditer_ms": 0.209,
-        "elapsed_ms": 0.338
-      },
-      {
-        "pattern": "CURRENCY_WORD",
-        "family": "digit_comma",
-        "length": 2000,
-        "search_ms": 0.316,
-        "finditer_ms": 0.311,
-        "elapsed_ms": 0.316
-      },
-      {
-        "pattern": "ORDINAL",
-        "family": "digit_comma",
-        "length": 2000,
-        "search_ms": 0.001,
-        "finditer_ms": 0.297,
-        "elapsed_ms": 0.297
+        "family": "class_eq",
+        "length": 2996,
+        "search_ms": 0.179,
+        "finditer_ms": 0.175,
+        "elapsed_ms": 0.179
       }
     ],
     "e2e": [
       {
         "entry": "verify",
-        "family": "tab",
+        "family": "a_nl",
         "length": 16000,
-        "shape": "middle",
-        "e2e_ms": 114.866,
+        "shape": "prefix",
+        "e2e_ms": 151.464,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1366,11 +1377,11 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.001
+            "ms": 0.004
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.003
+            "ms": 0.001
           }
         }
       },
@@ -1379,7 +1390,7 @@
         "family": "space",
         "length": 16000,
         "shape": "middle",
-        "e2e_ms": 110.532,
+        "e2e_ms": 83.882,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1389,28 +1400,6 @@
           "_RANGE_PREFIX": {
             "calls": 1,
             "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "middle",
-        "e2e_ms": 108.645,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
@@ -1423,7 +1412,7 @@
         "family": "space",
         "length": 16000,
         "shape": "arith",
-        "e2e_ms": 108.029,
+        "e2e_ms": 83.744,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1432,11 +1421,33 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.008
+            "ms": 0.001
           },
           "_INLINE_ARITH_EXPR": {
             "calls": 1,
-            "ms": 0.063
+            "ms": 0.035
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 16000,
+        "shape": "middle",
+        "e2e_ms": 82.128,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
@@ -1449,7 +1460,7 @@
         "family": "tab",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 103.973,
+        "e2e_ms": 81.966,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1458,20 +1469,90 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.04
+            "ms": 0.111
           }
         }
       },
       {
         "entry": "verify",
-        "family": "a_nl",
+        "family": "tab",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 81.879,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INLINE_ARITH_EXPR": {
+            "calls": 1,
+            "ms": 0.043
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 102.911,
+        "e2e_ms": 80.351,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.035
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 80.191,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.145
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 79.548,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1481,15 +1562,41 @@
           "_RANGE_PREFIX": {
             "calls": 1,
             "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
           }
         }
       },
       {
         "entry": "verify",
-        "family": "space",
+        "family": "tab",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 78.23,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
         "length": 16000,
         "shape": "suffix",
-        "e2e_ms": 101.087,
+        "e2e_ms": 77.661,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1502,16 +1609,60 @@
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.167
+            "ms": 0.153
           }
         }
       },
       {
         "entry": "verify",
-        "family": "space",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "middle",
+        "e2e_ms": 66.194,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 65.642,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "a_nl",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 98.649,
+        "e2e_ms": 64.49,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -1521,24 +1672,295 @@
           "_RANGE_PREFIX": {
             "calls": 1,
             "ms": 0.002
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.039
           }
         }
       },
       {
         "entry": "verify",
-        "family": "a_nl",
+        "family": "digit_comma",
         "length": 16000,
         "shape": "prefix",
-        "e2e_ms": 93.12,
+        "e2e_ms": 51.541,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.021
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.031
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "middle",
+        "e2e_ms": 51.32,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
             "calls": 1,
             "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "possessive",
+        "e2e_ms": 48.902,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 47.008,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 42.454,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "middle",
+        "e2e_ms": 38.763,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 38.513,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 37.383,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "possessive",
+        "e2e_ms": 37.167,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "build_sketch",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 35.53,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "tab",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 34.478,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "space",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 34.225,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "space",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 33.397,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "tab",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 32.984,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "verify",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 32.975,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 28.698,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 24.461,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 22.374,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "verify",
+        "family": "digits_x",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 20.728,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.038
           },
           "_RANGE_PREFIX": {
             "calls": 1,
@@ -1546,414 +1968,16 @@
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 92.943,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INLINE_ARITH_EXPR": {
-            "calls": 1,
-            "ms": 0.037
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
             "ms": 0.001
           }
         }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 91.133,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.176
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 91.118,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.004
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 90.247,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "build_sketch",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 84.968,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 84.354,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "middle",
-        "e2e_ms": 71.136,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "possessive",
-        "e2e_ms": 68.779,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 67.019,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.004
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 62.856,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.024
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.036
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 57.42,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "build_sketch",
-        "family": "space",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 56.524,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 55.233,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "possessive",
-        "e2e_ms": 54.545,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 52.227,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.003
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 51.947,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "build_sketch",
-        "family": "space",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 50.376,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "tab",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 50.2,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "middle",
-        "e2e_ms": 47.956,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "build_sketch",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 46.936,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "tab",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 44.188,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 42.321,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 33.545,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 31.615,
-        "error": null,
-        "patterns": {}
       },
       {
         "entry": "build_sketch",
         "family": "digit_comma",
         "length": 16000,
         "shape": "suffix",
-        "e2e_ms": 30.263,
+        "e2e_ms": 20.586,
         "error": null,
         "patterns": {}
       },
@@ -1962,126 +1986,56 @@
         "family": "a_nl",
         "length": 16000,
         "shape": "tag",
-        "e2e_ms": 26.863,
+        "e2e_ms": 19.89,
+        "error": null,
+        "patterns": {}
+      },
+      {
+        "entry": "build_sketch",
+        "family": "class_eq",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 19.46,
         "error": null,
         "patterns": {}
       },
       {
         "entry": "verify",
-        "family": "tab",
-        "length": 3000,
-        "shape": "prefix",
-        "e2e_ms": 25.856,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 3000,
-        "shape": "middle",
-        "e2e_ms": 24.23,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
         "family": "digits_x",
         "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 24.022,
+        "shape": "middle",
+        "e2e_ms": 18.204,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
             "calls": 1,
-            "ms": 0.04
+            "ms": 0.001
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.005
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.003
+            "ms": 0.001
           }
         }
       },
       {
-        "entry": "verify",
-        "family": "space",
-        "length": 3000,
-        "shape": "prefix",
-        "e2e_ms": 24.015,
+        "entry": "scan",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "tag",
+        "e2e_ms": 17.481,
         "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.004
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 3000,
-        "shape": "suffix",
-        "e2e_ms": 23.975,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.043
-          }
-        }
+        "patterns": {}
       },
       {
         "entry": "build_sketch",
         "family": "class_eq",
         "length": 16000,
         "shape": "suffix",
-        "e2e_ms": 23.643,
+        "e2e_ms": 17.022,
         "error": null,
         "patterns": {}
       },
@@ -2089,78 +2043,8 @@
         "entry": "verify",
         "family": "digits_x",
         "length": 16000,
-        "shape": "middle",
-        "e2e_ms": 23.571,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 3000,
-        "shape": "arith",
-        "e2e_ms": 23.216,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          },
-          "_INLINE_ARITH_EXPR": {
-            "calls": 1,
-            "ms": 0.01
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 3000,
-        "shape": "middle",
-        "e2e_ms": 22.972,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 3000,
         "shape": "suffix",
-        "e2e_ms": 22.49,
+        "e2e_ms": 16.874,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2173,7 +2057,7 @@
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.036
+            "ms": 0.001
           }
         }
       },
@@ -2181,8 +2065,8 @@
         "entry": "verify",
         "family": "tab",
         "length": 3000,
-        "shape": "possessive",
-        "e2e_ms": 22.331,
+        "shape": "prefix",
+        "e2e_ms": 16.807,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2191,55 +2075,11 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.003
           },
           "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.011
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 3000,
-        "shape": "possessive",
-        "e2e_ms": 22.074,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
             "calls": 1,
             "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.012
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digits_x",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 21.463,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
           }
         }
       },
@@ -2248,7 +2088,7 @@
         "family": "digits_x",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 20.564,
+        "e2e_ms": 16.707,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2260,22 +2100,39 @@
             "ms": 0.002
           }
         }
-      },
-      {
-        "entry": "scan",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "tag",
-        "e2e_ms": 19.852,
-        "error": null,
-        "patterns": {}
       },
       {
         "entry": "verify",
         "family": "space",
         "length": 3000,
         "shape": "arith",
-        "e2e_ms": 18.552,
+        "e2e_ms": 16.484,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.0
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INLINE_ARITH_EXPR": {
+            "calls": 1,
+            "ms": 0.007
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 3000,
+        "shape": "arith",
+        "e2e_ms": 16.307,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2297,20 +2154,152 @@
         }
       },
       {
+        "entry": "verify",
+        "family": "space",
+        "length": 3000,
+        "shape": "prefix",
+        "e2e_ms": 15.838,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 3000,
+        "shape": "middle",
+        "e2e_ms": 15.631,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.0
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 3000,
+        "shape": "possessive",
+        "e2e_ms": 15.618,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.009
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 3000,
+        "shape": "middle",
+        "e2e_ms": 15.586,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 3000,
+        "shape": "possessive",
+        "e2e_ms": 15.362,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.0
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.009
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 3000,
+        "shape": "suffix",
+        "e2e_ms": 15.32,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.0
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.028
+          }
+        }
+      },
+      {
         "entry": "scan",
         "family": "tab",
         "length": 16000,
         "shape": "tag",
-        "e2e_ms": 18.029,
+        "e2e_ms": 15.227,
         "error": null,
         "patterns": {}
       },
       {
         "entry": "verify",
-        "family": "a_nl",
+        "family": "tab",
         "length": 3000,
         "shape": "suffix",
-        "e2e_ms": 17.3,
+        "e2e_ms": 15.096,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2319,60 +2308,29 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.03
           }
         }
       },
       {
         "entry": "scan",
-        "family": "class_eq",
+        "family": "space",
         "length": 16000,
         "shape": "tag",
-        "e2e_ms": 16.821,
+        "e2e_ms": 14.807,
         "error": null,
         "patterns": {}
-      },
-      {
-        "entry": "scan",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "plain",
-        "e2e_ms": 16.274,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "verify",
-        "family": "a_nl",
-        "length": 3000,
-        "shape": "middle",
-        "e2e_ms": 15.484,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
       },
       {
         "entry": "verify",
         "family": "a_nl",
         "length": 3000,
         "shape": "prefix",
-        "e2e_ms": 15.035,
+        "e2e_ms": 13.064,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2393,8 +2351,8 @@
         "entry": "verify",
         "family": "a_nl",
         "length": 3000,
-        "shape": "possessive",
-        "e2e_ms": 14.419,
+        "shape": "suffix",
+        "e2e_ms": 12.989,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2404,26 +2362,92 @@
           "_RANGE_PREFIX": {
             "calls": 1,
             "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "a_nl",
+        "length": 3000,
+        "shape": "middle",
+        "e2e_ms": 12.45,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
           }
         }
       },
       {
         "entry": "scan",
-        "family": "space",
+        "family": "class_eq",
         "length": 16000,
         "shape": "tag",
-        "e2e_ms": 13.619,
+        "e2e_ms": 12.247,
         "error": null,
         "patterns": {}
       },
       {
-        "entry": "build_sketch",
-        "family": "digits_x",
+        "entry": "verify",
+        "family": "a_nl",
+        "length": 3000,
+        "shape": "possessive",
+        "e2e_ms": 12.082,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "scan",
+        "family": "a_nl",
         "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 12.862,
+        "shape": "plain",
+        "e2e_ms": 11.454,
         "error": null,
         "patterns": {}
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 3000,
+        "shape": "middle",
+        "e2e_ms": 10.748,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.0
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
       }
     ],
     "e2e_over_50ms": [
@@ -2432,7 +2456,169 @@
         "family": "tab",
         "length": 16000,
         "shape": "prefix",
-        "e2e_ms": 91.118,
+        "e2e_ms": 78.23,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 77.661,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.153
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "tab",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 81.879,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INLINE_ARITH_EXPR": {
+            "calls": 1,
+            "ms": 0.043
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 79.548,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.003
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.001
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 16000,
+        "shape": "suffix",
+        "e2e_ms": 80.191,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.145
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "space",
+        "length": 16000,
+        "shape": "arith",
+        "e2e_ms": 83.744,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.001
+          },
+          "_INLINE_ARITH_EXPR": {
+            "calls": 1,
+            "ms": 0.035
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "digit_comma",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 51.541,
+        "error": null,
+        "patterns": {
+          "_INLINE_ARITH_PREFIX": {
+            "calls": 1,
+            "ms": 0.021
+          },
+          "_RANGE_PREFIX": {
+            "calls": 1,
+            "ms": 0.031
+          },
+          "_INDIRECT_POSSESSIVE": {
+            "calls": 1,
+            "ms": 0.002
+          }
+        }
+      },
+      {
+        "entry": "verify",
+        "family": "a_nl",
+        "length": 16000,
+        "shape": "prefix",
+        "e2e_ms": 151.464,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2451,260 +2637,10 @@
       },
       {
         "entry": "verify",
-        "family": "tab",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 91.133,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.176
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "tab",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 92.943,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INLINE_ARITH_EXPR": {
-            "calls": 1,
-            "ms": 0.037
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 90.247,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 101.087,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.167
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "space",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 108.029,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.008
-          },
-          "_INLINE_ARITH_EXPR": {
-            "calls": 1,
-            "ms": 0.063
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 62.856,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.024
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.036
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 67.019,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.004
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 57.42,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.003
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.001
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 52.227,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.003
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "arith",
-        "e2e_ms": 51.947,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 93.12,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.005
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
         "family": "a_nl",
         "length": 16000,
         "shape": "suffix",
-        "e2e_ms": 84.354,
+        "e2e_ms": 65.642,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2713,65 +2649,20 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
             "ms": 0.002
           }
         }
-      },
-      {
-        "entry": "build_sketch",
-        "family": "tab",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 50.2,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "space",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 50.376,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "space",
-        "length": 16000,
-        "shape": "suffix",
-        "e2e_ms": 56.524,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 84.968,
-        "error": null,
-        "patterns": {}
-      },
-      {
-        "entry": "build_sketch",
-        "family": "a_nl",
-        "length": 16000,
-        "shape": "prefix",
-        "e2e_ms": 55.233,
-        "error": null,
-        "patterns": {}
       },
       {
         "entry": "verify",
         "family": "space",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 98.649,
+        "e2e_ms": 80.351,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2780,11 +2671,11 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.039
+            "ms": 0.035
           }
         }
       },
@@ -2793,7 +2684,7 @@
         "family": "a_nl",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 102.911,
+        "e2e_ms": 64.49,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2802,7 +2693,7 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.003
+            "ms": 0.002
           }
         }
       },
@@ -2811,7 +2702,7 @@
         "family": "a_nl",
         "length": 16000,
         "shape": "middle",
-        "e2e_ms": 108.645,
+        "e2e_ms": 66.194,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2820,7 +2711,7 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
@@ -2833,7 +2724,7 @@
         "family": "tab",
         "length": 16000,
         "shape": "middle",
-        "e2e_ms": 114.866,
+        "e2e_ms": 82.128,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2846,7 +2737,7 @@
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.003
+            "ms": 0.002
           }
         }
       },
@@ -2855,7 +2746,7 @@
         "family": "tab",
         "length": 16000,
         "shape": "possessive",
-        "e2e_ms": 103.973,
+        "e2e_ms": 81.966,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2864,29 +2755,11 @@
           },
           "_RANGE_PREFIX": {
             "calls": 1,
-            "ms": 0.002
+            "ms": 0.001
           },
           "_INDIRECT_POSSESSIVE": {
             "calls": 1,
-            "ms": 0.04
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "digit_comma",
-        "length": 16000,
-        "shape": "possessive",
-        "e2e_ms": 68.779,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.002
+            "ms": 0.111
           }
         }
       },
@@ -2895,29 +2768,7 @@
         "family": "digit_comma",
         "length": 16000,
         "shape": "middle",
-        "e2e_ms": 71.136,
-        "error": null,
-        "patterns": {
-          "_INLINE_ARITH_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_RANGE_PREFIX": {
-            "calls": 1,
-            "ms": 0.001
-          },
-          "_INDIRECT_POSSESSIVE": {
-            "calls": 1,
-            "ms": 0.002
-          }
-        }
-      },
-      {
-        "entry": "verify",
-        "family": "class_eq",
-        "length": 16000,
-        "shape": "possessive",
-        "e2e_ms": 54.545,
+        "e2e_ms": 51.32,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2939,7 +2790,7 @@
         "family": "space",
         "length": 16000,
         "shape": "middle",
-        "e2e_ms": 110.532,
+        "e2e_ms": 83.882,
         "error": null,
         "patterns": {
           "_INLINE_ARITH_PREFIX": {
@@ -2957,7 +2808,7 @@
         }
       }
     ],
-    "sweep_elapsed_s": 7.92,
+    "sweep_elapsed_s": 6.21,
     "hypothesis_properties": [
       {
         "id": "R.redos_raw_regex_timing",
@@ -2965,7 +2816,7 @@
         "kind": "redos",
         "examples_run": 30,
         "status": "passed",
-        "elapsed_ms": 17.9,
+        "elapsed_ms": 15.6,
         "shrunk_counterexample": null,
         "exception": null,
         "src_location": null,
@@ -2977,7 +2828,7 @@
         "kind": "redos",
         "examples_run": 192,
         "status": "passed",
-        "elapsed_ms": 1108.8,
+        "elapsed_ms": 808.5,
         "shrunk_counterexample": null,
         "exception": null,
         "src_location": null,
@@ -2985,16 +2836,16 @@
       },
       {
         "id": "R.probe_verify_redos_budget",
-        "title": "PROBE verify(): a 10,000-char user segment of '1'*n before 'send 1 ETH to bob' must finish < 0.5 s (trace._INLINE_ARITH_PREFIX / _RANGE_PREFIX)",
+        "title": "PROBE verify(): a 10,000-char user segment of '1'*n before 'send 1 STRK to bob' must finish < 0.5 s (trace._INLINE_ARITH_PREFIX / _RANGE_PREFIX)",
         "kind": "probe",
         "examples_run": 1,
         "status": "probe_not_reproduced",
-        "elapsed_ms": 29.7,
+        "elapsed_ms": 21.8,
         "shrunk_counterexample": null,
         "exception": null,
         "src_location": null,
         "notes": {
-          "verify_10000_digits_x_ms": 18.6,
+          "verify_10000_digits_x_ms": 12.7,
           "sanitize_decision_digits_x": "pass"
         }
       }

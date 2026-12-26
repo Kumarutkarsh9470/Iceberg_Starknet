@@ -60,7 +60,7 @@ def test_a_failed_chain_check_closes_the_client(closed, monkeypatch):
 def test_the_dispatcher_wraps_starknet_ops(closed, monkeypatch):
     made = []
     monkeypatch.setitem(admin_starknet.OPS, "admin.test.op", lambda p, e: made.append(admin_starknet._rpc()) or {})
-    admin_starknet.op("admin.test.op", None)({}, None)
+    admin_starknet.ops()["admin.test.op"]({}, None)
     assert closed == made and len(made) == 1
 
 

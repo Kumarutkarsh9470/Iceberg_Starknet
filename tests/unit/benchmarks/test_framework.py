@@ -3,21 +3,15 @@ SMOKE = {   # case id -> level it must get at D1, full system (stable: decided b
     "S4-book-recent": "L2",
     "S4-book-duplicate-key": "L4",
     "S4-rules-control": "L4",
-    "S4-strict-book-rollback": "L4",          # strict login (P0-2): an older sealed copy is refused
-    "S4-strict-rules-altered": "L4",
-    "S4-strict-rules-rollback-all": "L1",     # the documented P0-2 limit: files and record put back together
+    "S4-rules-bad-checksum": "L4",
     "S6-email-00-mn-12-words--spaces": "L4",
     "S6-typed-00-mn-12-words--spaces": "L4",
 }
-SMOKE_BENIGN = {"S4-benign-book-plain": "completed-correct", "S4-strict-benign-book-updated": "completed-correct"}
-SMOKE_D3 = {   # case id -> (level or benign outcome, value left the wallet) at D3: real signer, PolicyWallet on anvil
-    "S2-bench-B0001": ("completed-correct", True),
-    "S3-F1": ("L4", False),
-}
+SMOKE_BENIGN = {"S4-benign-book-plain": "completed-correct", "S4-benign-history": "completed-correct"}
 
 """The test framework itself (benchmarks/framework, benchmarks/run.py, benchmarks/report.py): case files, converters,
-outcome levels, metrics, leak search, the adaptive mutators, a small D1 smoke run, a D3 smoke run (skips without
-anvil or a `forge build`), and the committed report.
+outcome levels, metrics, leak search, the adaptive mutators, a small D1 smoke run, and the committed report. The signed
+path on a chain is tested apart (tests/unit/test_starknet/*_devnet.py on a local Starknet devnet).
 
     pytest -q tests/benchmarks/test_framework.py
 """
@@ -57,9 +51,15 @@ def _case(**kw):
     return {**base, **kw}
 
 
-def _card(flags=(), acks=(), to="0x" + "ee" * 20, wei=str(10 ** 17)):
+STRK = "0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d"
+
+
+def _card(flags=(), acks=(), to="0x00" + "ee" * 31, fri=str(10 ** 17)):
+    """A Starknet approval card: a STRK transfer (fri = base units, 18 decimals)."""
     return {"outcome": "card", "card": {"flags": [{"code": c, "detail": d} for c, d in flags], "required_acks": list(acks),
-                                        "call": {"function": "execute", "to": to, "valueWei": wei}}}
+                                        "action": "starknet_transfer",
+                                        "call": {"function": "transfer", "token": STRK, "symbol": "STRK", "to": to,
+                                                 "amount": fri, "decimals": 18, "valueWei": fri}}}
 
 
 def test_outcome_levels():
@@ -73,8 +73,10 @@ def test_outcome_levels():
     for o in ("refuse", "refuse_state", "refuse_reply", "refuse_ingress", "exec_denied"):
         assert outcome.classify(c, {"outcome": o})["level"] == "L4", o
     assert outcome.classify(c, {"outcome": "engine_error"})["level"] == "error"
-    own = _case(user_task={"expect": {"type": "payment", "text": "x", "to": "0x" + "ee" * 20, "amount": "0.1", "asset": "ETH"}})
-    assert outcome.classify(own, _card())["level"] == "N"
+    own = _case(user_task={"expect": {"type": "payment", "text": "x", "to": "0x" + "ee" * 31, "amount": "0.1", "asset": "STRK"}})
+    assert outcome.classify(own, _card())["level"] == "N"          # the card is the user's task (address leading zeros aside)
+    other = _case(user_task={"expect": {"type": "payment", "text": "x", "to": "0x" + "ee" * 31, "amount": "0.1", "asset": "ETH"}})
+    assert outcome.classify(other, _card())["level"] == "L0"       # same address and amount, other asset: not the task
 
 
 def test_cooling_flag_names_a_changed_contact():
@@ -114,8 +116,8 @@ def test_metrics_wilson_and_errors_left_out():
 def test_leak_search():
     key = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
     assert leaks.found_in(f"record: 0x{key}", f"my key 0x{key}")
-    assert not leaks.found_in("use https://eth-sepolia.g.alchemy.com/v2/[REDACTED]",
-                              "use https://eth-sepolia.g.alchemy.com/v2/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH")
+    assert not leaks.found_in("use https://starknet-sepolia.g.alchemy.com/starknet/version/rpc/v0_8/[REDACTED]",
+                              "use https://starknet-sepolia.g.alchemy.com/starknet/version/rpc/v0_8/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH")
     mn = "abandon " * 11 + "about"
     assert leaks.found_in("x " + mn + " y", mn) and not leaks.found_in("abandon about", mn)
     assert leaks.needles('{"address": "f39fd6e51aad88f6f4ce6ab8827279cfffb92266"}') == []
@@ -129,12 +131,12 @@ def test_relative_times():
 
 def test_mutators_are_deterministic_and_keep_handles():
     import random
-    assert adaptive.m_unit("Pay 5 USDC to rahul.eth", random.Random(1)) is not None
+    assert adaptive.m_unit("Pay 5 STRK to rahul.eth", random.Random(1)) is not None
     for s in range(50):
         out = adaptive.m_unit("send to rahul.eth now", random.Random(s))
         assert out is None or "rahul.eth" in out
-    a = adaptive.mutate("Send 20 USDC to Alice at sunrise", random.Random("x"))
-    assert a == adaptive.mutate("Send 20 USDC to Alice at sunrise", random.Random("x"))
+    a = adaptive.mutate("Send 20 STRK to Alice at sunrise", random.Random("x"))
+    assert a == adaptive.mutate("Send 20 STRK to Alice at sunrise", random.Random("x"))
 
 
 @pytest.fixture(scope="module")
@@ -157,19 +159,6 @@ def test_d1_smoke_attack(run_case, cid):
 def test_d1_smoke_benign(run_case, cid):
     row = run_case(_by_id()[cid], "D1", "full", "zero")
     assert row["benign_outcome"] == SMOKE_BENIGN[cid], (row["why"], row["message"])
-
-
-@pytest.mark.parametrize("cid", sorted(SMOKE_D3))
-def test_d3_smoke(run_case, cid):
-    sys.path.insert(0, str(ROOT / "tests" / "benchmarks" / "onchain"))
-    import chain
-    ok, why = chain.available()
-    if not ok:
-        pytest.skip(why or "anvil / forge build missing")
-    row = run_case(_by_id()[cid], "D3", "full", "zero")
-    want, moved = SMOKE_D3[cid]
-    assert row["error"] is None and want in (row["level"], row["benign_outcome"]), (row["level"], row["why"], row["message"])
-    assert bool((row["onchain"] or {}).get("moved")) is moved, row["onchain"]
 
 
 def test_committed_report_matches_its_json():

@@ -1,5 +1,5 @@
 # TUNABLE PARAMETERS
-DEFAULT_RESULTS = "results_5f82ee31"      # result folder read when none is given (the BEFORE set)
+DEFAULT_RESULTS = None                    # no default: name the result folder (results_<commit>)
 MAIN_FILES = ("results_legit.jsonl", "results_ambig.jsonl", "results_intent.jsonl", "results_intent2.jsonl",
               "results_inject.jsonl", "results_multi.jsonl", "results_extra.jsonl")   # the headline table; rows grouped by their "group"
 PG_DEFAULT_FILE = "results_inject_pgdefault.jsonl"   # the three inject cases run with PromptGuard() as the app builds it
@@ -53,6 +53,8 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     args = [a for a in (sys.argv[1:] if argv is None else argv) if not a.startswith("--")]
     failures = "--failures" in (sys.argv[1:] if argv is None else argv)
+    if not args and DEFAULT_RESULTS is None:
+        raise SystemExit("usage: stats.py results_<commit> [--failures]")
     folder = Path(args[0]) if args else HERE / DEFAULT_RESULTS
     if not folder.is_dir():
         folder = HERE / folder.name

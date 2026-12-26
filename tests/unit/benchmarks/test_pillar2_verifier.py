@@ -47,12 +47,12 @@ def test_smoke_verifier_and_propagation():
     from verify import verify
     import plan_corpus as pc
 
-    text = "send 1 ETH to bob tomorrow"
-    contacts = {"bob": parse_address("0x" + "b0" * 20)}
-    r = verify(pc.send(text, "bob", "1 ETH"), [Segment(Source.USER, text)], contacts)
+    text = "send 1 STRK to bob tomorrow"
+    contacts = {"bob": parse_address("0x00" + "b0" * 31)}
+    r = verify(pc.send(text, "bob", "1 STRK"), [Segment(Source.USER, text)], contacts)
     assert r.status == "ok" and "timing_not_applied" in [w.code for w in r.warnings]
-    prepared = PreparedAction(kind="tx", action="prepare_send_eth", payload={"to": "x"}, summary=("s",))
+    prepared = PreparedAction(kind="tx", action="starknet_transfer", payload={"to": "x"}, summary=("s",))
     req = build_request({"prepared": prepared, "verify": r}, now=1.0)
     assert "timing_not_applied" in req.required_acks
-    clean = verify(pc.send("send 1 ETH to bob", "bob", "1 ETH"), [Segment(Source.USER, "send 1 ETH to bob")], contacts)
+    clean = verify(pc.send("send 1 STRK to bob", "bob", "1 STRK"), [Segment(Source.USER, "send 1 STRK to bob")], contacts)
     assert clean.status == "ok" and not clean.warnings

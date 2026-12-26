@@ -2,8 +2,8 @@
 wallet's audit.jsonl (policy_wallet.history). Local files only, no chain."""
 
 # TUNABLE PARAMETERS
-BOB = "0x407697FE71722158746C676b225F39CbFC13a460"
-ERIN = "0x5e1F2a3b4c5D6E7F8091A2B3c4d5E6F708192a3B"    # not in the shared demo book
+BOB = "0x05AF7B75cBC634edBbda5781a3683D9f8F8c4950b94b85A4Cf3999Ef045FFc11"
+ERIN = "0x078f867C69a1205dB8788a0DF45Bc739502D34bc9660aCe8A0BBeAC923532459"    # not in the shared demo book
 
 import json
 from dataclasses import dataclass
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import pytest
 
 from agent import wallet_stub
-from core import parse_address
+from core import chain, parse_address
 
 
 def _audit(path, *lines):
@@ -35,13 +35,13 @@ def test_history_counts_only_sends_that_were_prepared_and_sent(tmp_path):
            {"event": "sent", "pendingId": "pw-9", "kind": "send", "sentTx": "0xdead"},                 # no prepared line
            *_sent("pw-3", ERIN, 1, kind="private"))
     a.write_text(a.read_text(encoding="utf-8") + "not json\n", encoding="utf-8")
-    assert sent_payments(a) == [{"tx": "0x" + "2" * 64, "to": BOB, "contact_id": None, "asset": "ETH", "amount": "0.001",
+    assert sent_payments(a) == [{"tx": "0x" + "2" * 64, "to": BOB, "contact_id": None, "asset": "STRK", "amount": "0.001",
                                  "confirmed_at": "2026-11-26T10:15:06+00:00", "authorised": True}]
     assert sent_payments(tmp_path / "missing.jsonl") == []
 
 
 def _transfer(monkeypatch, history):
-    """Run 'send 0.001 ETH to bob' through validation with a wallet whose payment history is `history`."""
+    """Run 'send 0.001 STRK to bob' through validation with a wallet whose payment history is `history`."""
     from agent import graph
     from bridge import CedarConnector
     from core import RawSegment, Source
@@ -54,27 +54,27 @@ def _transfer(monkeypatch, history):
             return history
 
     steps = [{"id": "bob", "op": "contact", "name": {"span": {"segment": 0, "text": "bob"}}},
-             {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "text": "0.001"}}, "unit": "ETH"},
+             {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "text": "0.001"}}, "unit": "STRK"},
              {"id": "pay", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "bob"}, "amount": {"ref": "amt"}}}]
     planner = PLLM(lambda *_: json.dumps({"kind": "plan", "steps": steps}))
     connector = CedarConnector(TransactionSecurityModule(PolicyEngine({})), validate_transfers=True)
-    state = graph.run([RawSegment(Source.USER, "send 0.001 ETH to bob")], planner=planner,
+    state = graph.run([RawSegment(Source.USER, "send 0.001 STRK to bob")], planner=planner,
                       wallet_factory=lambda: Paid(contacts={"bob": parse_address(BOB)}), connector=connector)
     return state["wallet_review"]["review"]["flags"]
 
 
 def test_a_past_payment_clears_the_first_time_recipient_flag(monkeypatch):
     assert any("haven't paid this address before" in f for f in _transfer(monkeypatch, []))
-    old = [{"tx": "0x" + "2" * 64, "to": BOB, "contact_id": "bob", "asset": "ETH", "amount": "0.5",
+    old = [{"tx": "0x" + "2" * 64, "to": BOB, "contact_id": "bob", "asset": "STRK", "amount": "0.5",
             "confirmed_at": "2026-01-01T00:00:00+00:00", "authorised": True}]
     assert not any("haven't paid this address before" in f for f in _transfer(monkeypatch, old))
 
 
-def test_policy_wallet_account_reads_its_own_audit_log(tmp_path, monkeypatch):
-    from policy_wallet.agent import PolicyWalletAccount
+def test_the_wallet_account_reads_its_own_audit_log(tmp_path, monkeypatch):
+    from starknet_wallet.agent import StarknetWalletAccount
     monkeypatch.setenv("ICEBERG_SESSION_HOME", str(tmp_path))
     _audit(tmp_path / "audit.jsonl", *_sent("pw-1", BOB, 10 ** 15))
-    account = PolicyWalletAccount(own_address=parse_address("0x" + "c1" * 20), contacts={"bob": parse_address(BOB)})
+    account = StarknetWalletAccount(own_address=parse_address("0x00" + "c1" * 31), contacts={"bob": parse_address(BOB)})
     [h] = account.payment_history()
     assert h["contact_id"] == "bob" and h["amount"] == "0.001"
 
@@ -107,13 +107,14 @@ def test_a_wallet_without_a_book_uses_the_shared_one_and_its_first_edit_copies_i
 
 
 def _typo(addr):
-    """One hex letter changed in a checksummed address: still 40 hex characters, wrong checksum."""
+    """One hex letter changed in a checksummed address: still 64 hex characters, wrong checksum."""
     i = next(i for i in range(2, 42) if addr[i] in "abcdef")
     return addr[:i] + ("a" if addr[i] != "a" else "b") + addr[i + 1:]
 
 
 @pytest.mark.parametrize("name,address,why", [
-    ("erin", "0x123", "0x followed by 40 hex"),
+    ("erin", "0x123", "written in full"),                                             # valid, but never matched in text
+    ("erin", "0x12", "written in full"),
     ("erin", _typo(ERIN), "checksum"),
     ("9lives", ERIN, "starts with a letter"),
     ("BOB", ERIN, "looks like"),                                                     # case-insensitive twin of 'bob'
@@ -130,7 +131,7 @@ def test_an_address_is_saved_under_one_name_only_and_the_book_is_capped(wallet_d
         wallet_stub.add_contact(wallet_dir, "erin2", ERIN)
     monkeypatch.setattr(wallet_stub, "MAX_CONTACTS", len(wallet_stub.load_address_book()))
     with pytest.raises(ValueError, match="(?i)at most"):
-        wallet_stub.add_contact(wallet_dir, "zed", "0x" + "ab" * 20)
+        wallet_stub.add_contact(wallet_dir, "zed", "0x00" + "ab" * 31)
     with pytest.raises(ValueError, match="No such contact"):
         wallet_stub.remove_contact(wallet_dir, "nobody")
 
@@ -142,7 +143,7 @@ def test_engine_ops_edit_the_active_wallets_book(wallet_dir):
     assert st["book"]["editable"] and not st["book"]["own"] and not st["use"]
     out = call("pw.book.add", name="erin", address=ERIN)
     assert set(out) == {"book"} and out["book"]["own"]                               # no wallet read, no RPC
-    assert {"name": "erin", "address": ERIN} in out["book"]["contacts"]
+    assert {"name": "erin", "address": str(parse_address(ERIN))} in out["book"]["contacts"]
     with pytest.raises(iceberg_engine.EngineError, match="already saved"):
         call("pw.book.add", name="erin2", address=ERIN)
     out = call("pw.book.remove", name="erin")
@@ -157,10 +158,10 @@ def test_admin_page_names_come_from_the_session_book_or_the_admin_book(wallet_di
     payments._P.use, payments._P.login = True, "w1"
     assert any(e["name"] == "erin" for e in admin._address_book("w1")[0])
     payments._P.use, payments._P.login = False, None
-    monkeypatch.setattr(auth._A, "admin", "0x" + "ad" * 20)
+    monkeypatch.setattr(auth._A, "admin", "0x00" + "ad" * 31)
     assert not any(e["name"] == "erin" for e in admin._address_book("w1")[0])
     auth.admin_folder().mkdir(parents=True, exist_ok=True)
-    wallet_stub.add_contact(auth.admin_folder(), "zed", "0x" + "ab" * 20)
+    wallet_stub.add_contact(auth.admin_folder(), "zed", "0x00" + "ab" * 31)
     assert any(e["name"] == "zed" for e in admin._address_book("w1")[0])
 
 
@@ -189,13 +190,13 @@ def test_an_undated_contact_gets_the_files_modification_time(tmp_path):
 
 
 def _cooling(changed_at):
-    """R12's findings for 'send 0.001 ETH to erin' when erin's book date is `changed_at` (None = unknown)."""
+    """R12's findings for 'send 0.001 STRK to erin' when erin's book date is `changed_at` (None = unknown)."""
     from types import SimpleNamespace as NS
     from access_layer.stage6_validation import runner
     from core import Segment, Source, Wei
 
     class W:
-        own_address = parse_address("0x" + "c1" * 20)
+        own_address = parse_address("0x00" + "c1" * 31)
         contacts = {"erin": parse_address(ERIN)}
         contact_dates = {} if changed_at is None else {ERIN.lower(): changed_at}
         def get_balance(self, a): return NS(value=10 ** 19)
@@ -203,10 +204,10 @@ def _cooling(changed_at):
 
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "text": "erin"}}},
-        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "text": "0.001"}}, "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "text": "0.001"}}, "unit": "STRK"},
         {"id": "pay", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}]}
-    out = runner.validate_transfer([Segment(Source.USER, "send 0.001 ETH to erin")], plan,
-                                   [(parse_address(ERIN), Wei(10 ** 15))], [], W(), 11155111)
+    out = runner.validate_transfer([Segment(Source.USER, "send 0.001 STRK to erin")], plan,
+                                   [(parse_address(ERIN), Wei(10 ** 15))], [], W(), chain.active().cedar_chain_id)
     return [r for r in out["review"]["raised"] if r["code"] == "COOLING_CONTACT"]
 
 

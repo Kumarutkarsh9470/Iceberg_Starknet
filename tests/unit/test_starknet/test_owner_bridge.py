@@ -53,12 +53,12 @@ def test_settle_takes_the_engine_computed_address_of_a_deployment(bridge):
     assert (bridge.get(b.token).state, bridge.get(b.token).contract) == ("confirmed", ACCOUNT)
 
 
-def test_ethereum_actions_keep_their_own_rules(bridge):
-    a = bridge.register("x", [], {"chainId": 11155111, "to": "0x" + "1" * 40, "data": "0x", "value": "0x0",
-                                  "deploy": False, "owner": None}, {})
-    assert bridge.report(a.token, {"state": "sent", "hash": "0xabc"}) == (400, "bad hash")
-    assert bridge.report(a.token, {"state": "sent", "hash": "0x" + "a" * 64}) == (200, "ok")
-    assert bridge.report(a.token, {"state": "confirmed", "hash": "0x" + "a" * 64}) == (200, "ok")
+@pytest.mark.parametrize("bad", ["0xzz", "0x" + "1" * 65, hex(2 ** 252), "abc", 5])
+def test_a_reported_hash_must_be_a_starknet_felt(bridge, bad):
+    a = bridge.register("x", [], dict(TX), {})
+    assert bridge.report(a.token, {"state": "sent", "hash": bad}) == (400, "bad hash")
+    assert bridge.report(a.token, {"state": "sent", "hash": "0xabc"}) == (200, "ok")      # a felt: leading zeros optional
+    assert bridge.get(a.token).hash == "0x" + "abc".rjust(64, "0")
 
 
 def _get(url):

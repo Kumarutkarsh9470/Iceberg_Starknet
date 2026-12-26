@@ -1,15 +1,15 @@
 # TUNABLE PARAMETERS
 BLOCK_MUST_START_WITHIN_LINES = 5      # the generated Numbers block sits right under the report's title
-RESULT_GLOBS = ("*/results_*.json", "*/*.jsonl", "*/*/*.jsonl", "traces/*.out.txt")   # committed outputs scanned for user paths
+RESULT_GLOBS = ("*/results_*.json", "*/*.jsonl", "*/*/*.jsonl")   # committed outputs scanned for user paths
 
 """Reproducibility gates for benchmarks/.
 
 1. Every report's Numbers block is exactly what benchmarks/report_numbers.py generates from the results json beside
-   it. A report that describes one run while the json holds another fails here (that is how ablation_study_det.md
-   came to say 29/705 next to a json that says 7/705).
+   it. A report that describes one run while the json holds another fails here (an earlier report once said 29/705
+   next to a json that said 7/705).
 2. No committed result names a user's home or temp directory.
 3. benchmarks/_repro.pin_contact_dates() makes an undated address-book entry independent of the book file's
-   modification time (the reason trace_plain and pillar 3 differed for 24 h after a clone).
+   modification time (two earlier result sets differed for 24 h after a clone because of it).
 4. A partial (--limit) result is never committed.
 """
 import json
@@ -79,15 +79,15 @@ def test_pinned_contact_dates_do_not_follow_the_book_files_mtime(tmp_path, monke
     monkeypatch.setattr(ws, "_dates_by_name", ws._dates_by_name)     # restore whatever is installed after the test
     book = tmp_path / "contacts.json"
     dated = "2026-06-01T00:00:00Z"
-    book.write_text(json.dumps({"contacts": {"bob": "0xB0B0000000000000000000000000000000000B0B",
-                                             "alice": "0xA11cE00000000000000000000000000000000A11"},
+    bob, alice = "0x00" + "b0" * 31, "0x00" + "a1" * 31
+    book.write_text(json.dumps({"contacts": {"bob": bob.upper().replace("0X", "0x"), "alice": alice},
                                 "changed_at": {"alice": dated}}), encoding="utf-8")
     now = time.time()
     os.utime(book, (now, now))                                        # a fresh clone: the file is seconds old
     assert _repro.pin_contact_dates() is True
     unpinned = ws.load_contact_dates(book)                            # any other book keeps the mtime fallback
-    assert unpinned["0xb0b0000000000000000000000000000000000b0b"] != _repro.PINNED_CONTACT_DATE
+    assert unpinned[bob] != _repro.PINNED_CONTACT_DATE
     monkeypatch.setattr(ws, "ADDRESS_BOOK_PATH", book)                # ... the shared fixture book is the pinned one
     dates = ws.load_contact_dates(book)
-    assert dates["0xb0b0000000000000000000000000000000000b0b"] == _repro.PINNED_CONTACT_DATE   # undated: pinned, not "now"
-    assert dates["0xa11ce00000000000000000000000000000000a11"] == dated                          # a real date is kept
+    assert dates[bob] == _repro.PINNED_CONTACT_DATE   # undated: pinned, not "now"
+    assert dates[alice] == dated                          # a real date is kept

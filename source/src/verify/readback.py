@@ -72,10 +72,6 @@ def describe(e: Effect, contacts: Mapping[str, Address]) -> str:
         return f"Send {_amount_words(e.args.get('amount'))} to {_address_words(e.args.get('to'), contacts)}{cond}"
     if e.kind == "read_fee":
         return f"Estimate the fee to send {_amount_words(e.args.get('amount'))} to {_address_words(e.args.get('to'), contacts)}"
-    if e.kind == "swap":
-        return f"Swap {e.args.get('amount', '?')} {e.args.get('sell', '?')} for {e.args.get('buy', '?')}{cond}"
-    if e.kind == "aave":
-        return f"Aave {e.args.get('action', '?')} {e.args.get('amount', '?')} {e.args.get('asset', '?')}{cond}"
     target = e.args.get("address")
     who = "your balance" if isinstance(target, SelfAddr) else f"the balance of {_address_words(target, contacts)}"
     return f"Look up {who}{cond}"

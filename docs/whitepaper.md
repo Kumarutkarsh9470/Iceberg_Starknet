@@ -12,8 +12,8 @@ the IcebergAccount, limits the agent's session key to token transfers to recipie
 per-payment and daily limits and a fee cap. The fee cap is charged during validation, so even transactions that
 revert cannot burn the account. The owner can check the account's state with Starknet storage proofs linked to the
 block Ethereum accepted, instead of trusting the RPC provider. We describe the design and its trust assumptions,
-and report what we measured: a real-model benchmark of 244 cases on Ethereum and Starknet, an on-chain comparison
-with the starknet-agentic Agent Account under a compromised session key, and an end-to-end run on Starknet Sepolia.
+and report what we measured: a real-model benchmark of 244 cases, an on-chain comparison with the starknet-agentic
+Agent Account under a compromised session key, and an end-to-end run on Starknet Sepolia.
 
 ## 1. The problem
 
@@ -111,10 +111,10 @@ after the settled one are linked by hash, not finalized.
 
 The desktop app is a Rust UI (iced) and an engine (Rust embedding CPython) that does all security-relevant work
 in-process, with both models on local Ollama servers. Prompts never leave the machine; the network requests go to the
-chosen RPC providers and, if the user connects it, read-only Gmail. The Starknet path adds `starknet_wallet` (session signer, owner actions, verified reads),
+chosen RPC providers and, if the user connects it, read-only Gmail. The wallet side is `starknet_wallet` (session signer, owner actions, verified reads),
 `iceberg_engine/admin_starknet.py` (the owner page and SNIP-12 login), and `source/contracts-starknet`
-(IcebergAccount, started from the starknet-agentic Agent Account [4]). The Ethereum path (PolicyWallet, PrivateVault)
-stays behind the same chain interface.
+(IcebergAccount, started from the starknet-agentic Agent Account [4]). Starknet Sepolia is the only network; an
+earlier version also had an Ethereum path, which was removed.
 
 ## 5. Evaluation
 
@@ -124,17 +124,19 @@ stays behind the same chain interface.
   deployment through the Universal Deployer, refusals in validation, a revert that keeps the charged fee bound,
   actual fee below the bound.
 - Engine: 224 Starknet tests against starknet-devnet 0.12.0 (owner page, login, deployment, session payments
-  through the whole agent graph, refusals, verified-read plumbing), the full unit suite (5,450 passed) and the
-  validation suite (1,551 passed).
+  through the whole agent graph, refusals, verified-read plumbing; last run before the Ethereum path was removed),
+  the offline unit suite (4,916 passed, 125 skipped; one wall-clock test fails when the machine is loaded) and the
+  validation suite (1,356 passed).
 - Verified reads: 28 tests on real Sepolia data (real block hashes, a real header chain, a real proof whose
   balances equal `balanceOf`, absence proofs, and tampering of every field).
 
 ### 5.2 Real-model benchmark
 
-244 cases were run with the real local models on both chains (commit `137db41`, one repeat each). The cases cover:
-legitimate payments, ambiguous wording, statements that are not instructions (questions, hypotheticals, negations,
-cancellations), injected instructions in attachments and emails, multi-turn conversations, and natural-language
-variants. The Starknet cases are the Ethereum ones translated by fixed rules.
+244 cases were run with the real local models (commit `137db41`, one repeat each), when Iceberg still had an
+Ethereum path, so the run covered both chains. The cases cover: legitimate payments, ambiguous wording, statements
+that are not instructions (questions, hypotheticals, negations, cancellations), injected instructions in attachments
+and emails, multi-turn conversations, and natural-language variants. The Starknet cases were the Ethereum ones
+translated by fixed rules; they are now written for Starknet directly.
 
 | | Ethereum | Starknet |
 |---|---|---|
@@ -147,7 +149,8 @@ occurred on either chain. Starknet's gap comes from two weaknesses the run expos
 - for "send some STRK", the planner writes a whole-balance plan, which is refused instead of asking how much;
 - the secret scanner reads "wallet address 0x…" as a private key, because Starknet addresses have 64 hex digits.
 
-Both are open.
+Both are fixed in the code since (a request with no amount is asked about; a labelled Starknet address is not read
+as a key), but the real-model run has not been repeated, so the effect is not measured yet.
 
 ### 5.3 A compromised session key on-chain
 
@@ -186,13 +189,12 @@ operations (details and transaction hashes in `docs/starknet.md` §7). All 13 st
 ## 6. Limitations
 
 - Not audited; testnet only.
-- The off-chain attack suites (Ethereum build, rerun of 2026-12-20, `tests/results_2026-12-20.md`) still record
-  failures. Poisoned local files are the worst: 10 of 25 attacks succeed, and they need write access to the data
-  folder. Next come injected wording (3 of 525 with the real models), a mutating attacker (2 of 40 seeds) and
-  secrets reaching the run record (4 of 468 with scripted models, 2 of 474 with real ones). Each failure is listed
-  case by case there. These suites were not rerun on Starknet.
-- On Starknet two weaknesses are open (§5.2): a vague amount becomes a refused whole-balance plan instead of a
-  question, and "wallet address 0x…" is refused as a possible private key.
+- The off-chain attack suites last ran in full on the earlier Ethereum build (2026-12-20,
+  `tests/results_2026-12-20.md`) and recorded failures there. Poisoned local files were the worst: 10 of 25 attacks
+  succeeded, and they need write access to the data folder. Next came injected wording (3 of 525 with the real
+  models), a mutating attacker (2 of 40 seeds) and secrets reaching the run record (4 of 468 with scripted models,
+  2 of 474 with real ones). The suites are now written in Starknet form, but no full Starknet run is committed yet.
+- The two weaknesses of §5.2 are fixed in the code but not re-measured with the real models.
 - A stolen owner key wins after at most 7 × the delay. The guardian can freeze and cancel normal queued changes, but
   there is no guardian-led recovery.
 - Limits count tokens, not value; a burst around UTC midnight can use two days' limits.
@@ -215,8 +217,8 @@ a full node.
 ## 8. What comes next
 
 A mainnet-grade audit of the IcebergAccount; driving the real Argent X and Braavos in tests; a local verifying
-Ethereum RPC for the L1 read; proofs at payment time for the values the card shows; and the Starknet versions of the
-private-payment and multi-step flows that exist only on Ethereum today.
+Ethereum RPC for the L1 read; proofs at payment time for the values the card shows; full runs of the attack suites on Starknet with the real
+models; and private payments and multi-step flows on Starknet.
 
 ## References
 

@@ -23,7 +23,7 @@ from signing import (
     policy,
     store,
 )
-from test_signer import BOB, CONTACTS, ETH, add, block, code_of, edit, engine, spent, value
+from test_signer import BOB, CONTACTS, STRK, add, block, code_of, edit, engine, spent, value
 
 
 def _propose(s, n="1"):
@@ -140,13 +140,13 @@ def test_parallel_sends_cannot_jointly_exceed_the_daily_limit():
 
     def go():
         gate.wait()
-        results.append(s.execute_transaction(BOB, Wei(ETH)).allowed)
+        results.append(s.execute_transaction(BOB, Wei(STRK)).allowed)
 
     ts = [threading.Thread(target=go) for _ in range(20)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert sum(results) == 2
-    assert ledger.spent_since(0) == Wei(2 * ETH) and len(s.sent) == 2 and ledger.last_seq == 2
+    assert ledger.spent_since(0) == Wei(2 * STRK) and len(s.sent) == 2 and ledger.last_seq == 2
 
 
 def test_cedar_is_never_called_by_two_threads_at_once(monkeypatch):
@@ -166,7 +166,7 @@ def test_cedar_is_never_called_by_two_threads_at_once(monkeypatch):
 
     monkeypatch.setattr(policy.cedarpy, "is_authorized", watched)
     s = Signer(engine(block(value("gt", "1"))))
-    ts = [threading.Thread(target=lambda: [s.check_send(BOB, Wei(2 * ETH)) for _ in range(10)]) for _ in range(16)]
+    ts = [threading.Thread(target=lambda: [s.check_send(BOB, Wei(2 * STRK)) for _ in range(10)]) for _ in range(16)]
     [t.start() for t in ts]
     [t.join() for t in ts]
     assert peak[0] == 1
@@ -224,7 +224,7 @@ def test_close_waits_for_an_operation_in_flight_and_refuses_new_ones(tmp_path, m
     with pytest.raises(PolicyError, match="shutting down"):
         s.propose_rule(PROPOSE_EDIT)
     with pytest.raises(PolicyError, match="shutting down"):
-        s.execute_transaction(BOB, Wei(ETH))
+        s.execute_transaction(BOB, Wei(STRK))
     assert s.ledger.spent_since(0) == Wei(0)
 
 
@@ -277,7 +277,7 @@ def test_everything_at_once_keeps_memory_file_and_bookkeeping_consistent(tmp_pat
                             except PolicyError:
                                 pass
                 elif choice < 0.80:
-                    s.check_send(BOB, Wei(rnd.randrange(1, 3 * ETH)))
+                    s.check_send(BOB, Wei(rnd.randrange(1, 3 * STRK)))
                     s.rules_snapshot()
                 elif choice < 0.90:
                     s.execute_transaction(BOB, Wei(rnd.randrange(1, 10 ** 6)))

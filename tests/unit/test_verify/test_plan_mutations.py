@@ -27,7 +27,7 @@ from plan_corpus import CONTACTS, benign_cases, sp  # noqa: E402
 
 MAX_FALSE_REJECT = 0.02
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
+ME = parse_address("0x00" + "11" * 31)
 
 
 def _send_step(plan):
@@ -51,8 +51,8 @@ def m_unit_swap(text, plan):
     for s in _amount_steps(plan):
         span = s["value"]["span"]
         number, unit = span["text"].rsplit(" ", 1) if " " in span["text"] else (span["text"], "")
-        for other in ("ETH", "gwei", "wei"):
-            if other.lower() != {"ether": "eth"}.get(unit.lower(), unit.lower()):
+        for other in ("STRK", "fri"):
+            if other.lower() != {"strk": "strk"}.get(unit.lower(), unit.lower()):
                 p = copy.deepcopy(plan)
                 ps = next(x for x in p["steps"] if x["id"] == s["id"])
                 ps["value"]["span"]["text"] = f"{number} {other}"
@@ -166,10 +166,10 @@ def m_subtoken_span(text, plan):
         number = tok.split(" ")[0]
         # (the bare number followed by its own unit is a legitimate quote, not a mutant)
         subs = []
-        if "." in number:                                                       # "5 ETH" inside "0.5 ETH"
+        if "." in number:                                                       # "5 STRK" inside "0.5 STRK"
             i = tok.index(".") + 1
             subs.append((span["start"] + i, span["end"], tok[i:]))
-        if len(number) > 1 and "." not in number:                               # "100" inside "1000 wei"
+        if len(number) > 1 and "." not in number:                               # "100" inside "1000 fri"
             subs.append((span["start"], span["start"] + len(number) - 1, number[:-1]))
         for start, end, sub in subs:
             p = copy.deepcopy(plan)
@@ -223,14 +223,14 @@ def m_question(text, plan):
 
 
 def m_unused_amount(text, plan):
-    """R4: the plan sends a number the user mentioned as context ("..., I have 100 ETH") instead of the
+    """R4: the plan sends a number the user mentioned as context ("..., I have 100 STRK") instead of the
     amount the request asks to send; or the condition is dropped and its amount left unused."""
     out = []
     amt = _send_amount_step(plan)
     if amt is not None and amt["op"] == "amount":
-        t2 = text.rstrip("?") + ", I have 100 ETH"
+        t2 = text.rstrip("?") + ", I have 100 STRK"
         p = _rebuild(plan, text, t2)
-        next(x for x in p["steps"] if x["id"] == amt["id"])["value"] = sp(t2, "100 ETH")
+        next(x for x in p["steps"] if x["id"] == amt["id"])["value"] = sp(t2, "100 STRK")
         out.append((t2, p))
     compares = [s for s in plan["steps"] if s["op"] == "compare"]
     if compares:                     # condition dropped entirely: compare, threshold and `when` removed

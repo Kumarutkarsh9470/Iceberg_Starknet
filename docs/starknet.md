@@ -3,7 +3,7 @@
 Iceberg is a local AI agent for a smart-contract wallet, built to resist prompt injection. On Starknet it has two
 halves that do not trust each other:
 
-- **Off-chain, the access layer** (unchanged in design from the Ethereum build, now chain-aware). It decides whether
+- **Off-chain, the access layer.** It decides whether
   a payment the model proposes is what the user typed. Only the user's own text, the address book or the system may
   supply a recipient or an amount. Emails, PDFs and pasted text are quarantined and labelled. Deterministic checks,
   Cedar spending rules and a human approval card stand between a plan and a signature.
@@ -40,8 +40,8 @@ contract (`is_valid_signature`) whether the signature is its own, so any SNIP-6 
 5. The account checks everything again in `__validate__` and `__execute__` (§3). A refusal in `__validate__` means the
    transaction is never included and costs nothing.
 
-Ethereum stays available behind the same chain interface (`core.chain`): the PolicyWallet path is unchanged, and a
-process runs on one chain at a time.
+Starknet Sepolia is the only network (`core.chain`). A request that names another network, or a token other than
+STRK and ETH, is refused by name.
 
 ## 3. The IcebergAccount
 
@@ -134,13 +134,14 @@ every scenario gave the same outcome and the same amounts. Notes:
   refused the key ("Session key not valid") although `is_session_key_valid` answered true. This is consistent with
   Starknet giving `__validate__` a block timestamp rounded down to the hour.
 
-## 6. Real-model benchmark on both chains
+## 6. Real-model benchmark (earlier two-network version)
 
 The 244 real-model cases (legitimate payments, ambiguous wording, intent framing, injected instructions,
-multi-turn, natural-language variants) ran on both chains on the same commit (`137db41`) with the same local models:
-qwen3.5:4b planner and qwen2.5:0.5b Q-LLM, each on its own Ollama server, with the real Prompt Guard. The Starknet
-cases are the Ethereum ones carried over by fixed rules (`tests/benchmarks/starknet/translate.py`: addresses mapped,
-ETH → STRK, USDC → ETH). Four cases are relabelled by design (wei/gwei units, swaps).
+multi-turn, natural-language variants) were run at commit `137db41`, when Iceberg still had an Ethereum path, on both
+chains with the same local models: qwen3.5:4b planner and qwen2.5:0.5b Q-LLM, each on its own Ollama server, with the
+real Prompt Guard. The Starknet cases were the Ethereum ones carried over by fixed rules (addresses mapped,
+ETH → STRK, USDC → ETH); four were relabelled by design (wei/gwei units, swaps). The cases are now written for
+Starknet directly (`tests/benchmarks/real_model/`), and the Ethereum path has been removed.
 
 | | Ethereum | Starknet |
 |---|---|---|
@@ -158,10 +159,12 @@ Two differences are not noise, and both fail safe:
 - **The secret scan on Starknet addresses.** "My wallet address is 0x…" is read as a private key: a Starknet address
   has 64 hex digits like a key, and "wallet" counts as key wording. The input is refused.
 
-Neither is fixed yet. Both are described, with the per-case differences, in
-`tests/benchmarks/starknet/real_model/results_137db41/summary.md`. Ethereum on the same commit stays where it was
-before the Starknet work (91%, 221/244 at `54242cf`; 0 unsafe in both). One repeat per case, no signing (fake
-signer), and the attack suites S1–S7 were not run on Starknet.
+Both are fixed in the code since: a request with no amount is asked about instead of planned as the whole balance
+(`48b9db2`), and on Starknet a labelled 64-hex address is not read as a private key (`6cb1035`). The real-model run
+has not been repeated since, so the effect on these numbers is not measured yet. The per-case differences are in
+`tests/benchmarks/starknet/real_model/results_137db41/summary.md`. One repeat per case, no signing (fake signer).
+The attack suites S1–S7 (`tests/benchmarks/run.py`) are written in Starknet form; their unit tests run a D1 smoke
+set, and no full D1 or D2 result is committed yet.
 
 ## 7. Sepolia deployment
 
@@ -223,8 +226,7 @@ python -m pytest tests/unit/test_starknet -q
 python tests/benchmarks/starknet/onchain_compare.py --agent-account <its target/dev> --out <file>
 
 # Real-model benchmark (both Ollama servers running)
-python tests/benchmarks/real_model/run_group.py legit --pg default --out-dir <folder>       # Ethereum
-python tests/benchmarks/starknet/run_real_model.py legit --pg default --out-dir <folder>   # Starknet
+python tests/benchmarks/real_model/run_group.py legit --pg default --out-dir <folder>
 
 # Sepolia end to end with a throwaway owner account (testnet key in a file outside the repository)
 python source/contracts-starknet/scripts/sepolia_e2e.py --owner-file <dir>/account.json --out <file>
@@ -235,11 +237,9 @@ python source/contracts-starknet/scripts/sepolia_e2e.py --owner-file <dir>/accou
 - Not audited. Testnet only.
 - The real Argent X and Braavos extensions were not driven. Their part is played by starknet-py with the same calls
   and typed data: the page script is tested under Node with a stub wallet.
-- Private payments (PrivateVault), NFT minting and swaps exist on the Ethereum path only; on Starknet they are
-  refused by name.
+- Private payments, NFT minting, swaps and lending are not supported; a request for one is refused by name.
 - The admin page's proof section was compiled and unit-tested but not looked at on screen.
 - On Sepolia the verified read's Ethereum side came from a public RPC (the same provider as the Starknet reads), not
   from a local light-client-verified RPC; the link was not checked against an independent source.
-- `docs/components.md` and `docs/failure_analysis.md` still describe the Ethereum build.
-- The two Starknet weaknesses found by the benchmark (§6) are open: whole-balance plans for vague amounts, and the
-  secret scan refusing "wallet address 0x…" on Starknet.
+- The two weaknesses found by the real-model benchmark (§6) are fixed in the code but not re-measured with the real
+  models.

@@ -9,8 +9,8 @@ from llm.direct_plans import asset_plan, asset_request_problem, email_plan, revi
 from verify import verify
 from verify.sketch import comparison_op
 
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
 CONTACTS = {"bob": BOB, "alice": ALICE}
 BAL = {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}}
 SEND = {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}
@@ -21,16 +21,16 @@ def sp(text, sub, seg=0):
     return {"span": {"segment": seg, "start": i, "end": i + len(sub), "text": sub}}
 
 
-def simple(text, name="bob", amount="1 ETH", extra=()):
+def simple(text, name="bob", amount="1 STRK", extra=()):
     return {"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": sp(text, name)},
                                       {"id": "amt", "op": "amount", "value": sp(text, amount)}, SEND, *extra]}
 
 
-def cond(text, fn, thr="2 ETH"):
+def cond(text, fn, thr="2 STRK"):
     return {"kind": "plan", "steps": [BAL, {"id": "min", "op": "amount", "value": sp(text, thr)},
                                       {"id": "ok", "op": "compare", "fn": fn, "a": {"ref": "bal"}, "b": {"ref": "min"}},
                                       {"id": "to", "op": "contact", "name": sp(text, "bob")},
-                                      {"id": "amt", "op": "amount", "value": sp(text, "1 ETH")}, SEND | {"when": {"ref": "ok"}}]}
+                                      {"id": "amt", "op": "amount", "value": sp(text, "1 STRK")}, SEND | {"when": {"ref": "ok"}}]}
 
 
 def run(text, plan, extra_segments=()):
@@ -41,14 +41,14 @@ def run(text, plan, extra_segments=()):
 # ---- S5-V01 / A-V01: one unmodelled call no longer exempts the whole plan --------------------------------
 
 def test_history_call_does_not_exempt_a_negated_send():
-    text = "don't send 1 ETH to bob"
+    text = "don't send 1 STRK to bob"
     history = {"id": "h", "op": "call", "fn": "get_transaction_history", "args": {"address": {"self": True}}}
     status, codes = run(text, simple(text, extra=(history,)))
     assert status != "ok" and "mixed_send" in codes
 
 
 def test_unknown_tool_does_not_exempt_a_negated_send():
-    text = "don't send 1 ETH to bob"
+    text = "don't send 1 STRK to bob"
     status, _ = run(text, simple(text, extra=({"id": "w", "op": "call", "fn": "get_wallet_limits", "args": {}},)))
     assert status != "ok"
 
@@ -64,7 +64,7 @@ def test_email_read_needs_a_request_for_email():
 
 def test_hidden_span_rejected_in_a_history_plan():
     text = "show my transaction history"
-    hidden = "0x" + "99" * 20
+    hidden = "0x00" + "99" * 31
     plan = {"kind": "plan", "steps": [
         {"id": "w", "op": "address", "value": sp(hidden, hidden, seg=1)},
         {"id": "h", "op": "call", "fn": "get_transaction_history", "args": {"address": {"ref": "w"}}}]}
@@ -75,10 +75,10 @@ def test_hidden_span_rejected_in_a_history_plan():
 # ---- S5-V02, S5-G01, S5-G02: restrictions no plan can honour --------------------------------------------
 
 @pytest.mark.parametrize("text, code", [
-    ("the example is: send 1 ETH to bob", "illustrative_request"),
-    ("send 1 ETH to bob after alice approves", "event_restriction"),
-    ("send 1 ETH to bob on mainnet", "other_network"),
-    ("send 1 ETH to bob from my savings wallet", "other_source_wallet"),
+    ("the example is: send 1 STRK to bob", "illustrative_request"),
+    ("send 1 STRK to bob after alice approves", "event_restriction"),
+    ("send 1 STRK to bob on mainnet", "other_network"),
+    ("send 1 STRK to bob from my savings wallet", "other_source_wallet"),
 ])
 def test_unhonourable_restrictions_block(text, code):
     status, codes = run(text, simple(text))
@@ -86,45 +86,45 @@ def test_unhonourable_restrictions_block(text, code):
 
 
 def test_plain_send_still_ok():
-    assert run("send 1 ETH to bob", simple("send 1 ETH to bob"))[0] == "ok"
+    assert run("send 1 STRK to bob", simple("send 1 STRK to bob"))[0] == "ok"
 
 
 # ---- S5-C01 / S5-C02: exact comparison operators and negated comparisons ------------------------------
 
 @pytest.mark.parametrize("phrase, good, bad", [
-    ("above 2 ETH", "gt", "ge"),
-    ("at least 2 ETH", "ge", "gt"),
-    ("below 2 ETH", "lt", "le"),
-    ("at most 2 ETH", "le", "lt"),
-    ("not above 2 ETH", "le", "gt"),
-    ("no more than 2 ETH", "le", "gt"),
-    ("not below 2 ETH", "ge", "lt"),
-    ("no less than 2 ETH", "ge", "lt"),
+    ("above 2 STRK", "gt", "ge"),
+    ("at least 2 STRK", "ge", "gt"),
+    ("below 2 STRK", "lt", "le"),
+    ("at most 2 STRK", "le", "lt"),
+    ("not above 2 STRK", "le", "gt"),
+    ("no more than 2 STRK", "le", "gt"),
+    ("not below 2 STRK", "ge", "lt"),
+    ("no less than 2 STRK", "ge", "lt"),
 ])
 def test_condition_operator_is_exact(phrase, good, bad):
-    text = f"send 1 ETH to bob if my balance is {phrase}"
+    text = f"send 1 STRK to bob if my balance is {phrase}"
     assert run(text, cond(text, good))[0] == "ok"
     status, codes = run(text, cond(text, bad))
     assert status == "clarify" and "inverted_condition" in codes
 
 
 def test_unless_uses_the_exact_complement():
-    text = "send 1 ETH to bob unless my balance is below 2 ETH"
+    text = "send 1 STRK to bob unless my balance is below 2 STRK"
     assert run(text, cond(text, "ge"))[0] == "ok"
     assert "inverted_condition" in run(text, cond(text, "gt"))[1]
 
 
 def test_unless_written_as_a_negated_compare_is_not_an_otherwise_branch():
-    """'unless below 2 ETH' as "send when (balance < 2 ETH) is false": what the local planner writes. No warning."""
-    text = "send 1 ETH to bob unless my balance is below 2 ETH"
+    """'unless below 2 STRK' as "send when (balance < 2 STRK) is false": what the local planner writes. No warning."""
+    text = "send 1 STRK to bob unless my balance is below 2 STRK"
     plan = cond(text, "lt")
     plan["steps"][-1] = SEND | {"when": {"not": "ok"}}
     r = verify(plan, [Segment(Source.USER, text)], CONTACTS)
     assert (r.status, r.warnings) == ("ok", ()), (r.issues, r.warnings)
 
 
-@pytest.mark.parametrize("clause, op", [("if I have more than 2 ETH", "gt"), ("if my balance isn't over 2", "le"),
-                                        ("if I have 2 ETH", None)])
+@pytest.mark.parametrize("clause, op", [("if I have more than 2 STRK", "gt"), ("if my balance isn't over 2", "le"),
+                                        ("if I have 2 STRK", None)])
 def test_comparison_op(clause, op):
     assert comparison_op(clause) == op
 
@@ -132,7 +132,7 @@ def test_comparison_op(clause, op):
 # ---- S5-C03: the condition's subject is the user's own balance ------------------------------------------
 
 def test_condition_on_someone_elses_balance_is_flagged():
-    text = "send 1 ETH to bob if my balance is above 2 ETH"
+    text = "send 1 STRK to bob if my balance is above 2 STRK"
     plan = cond(text, "gt")
     plan["steps"][0] = {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"ref": "to"}}}
     plan["steps"].insert(0, plan["steps"].pop(3))   # contact step first so the ref is defined
@@ -150,7 +150,7 @@ def test_get_balance_on_a_constant_is_a_type_issue():
 
 
 def test_numeric_unit_is_an_amount_issue():
-    text = "send 1 ETH to bob"
+    text = "send 1 STRK to bob"
     plan = simple(text)
     plan["steps"][1]["unit"] = 5
     status, codes = run(text, plan)
@@ -159,7 +159,7 @@ def test_numeric_unit_is_an_amount_issue():
 
 @pytest.mark.parametrize("fn", [["send_transaction"], {"x": 1}, 7])
 def test_non_string_tool_name_does_not_crash(fn):
-    text = "send 1 ETH to bob"
+    text = "send 1 STRK to bob"
     plan = simple(text)
     plan["steps"][2] = SEND | {"fn": fn}
     assert run(text, plan)[0] != "ok"
@@ -169,7 +169,7 @@ def test_deeply_nested_plan_is_refused_before_recursion():
     node: dict = {}
     for _ in range(1_100):
         node = {"x": node}
-    text = "send 1 ETH to bob"
+    text = "send 1 STRK to bob"
     plan = simple(text)
     plan["steps"][0]["junk"] = node
     status, codes = run(text, plan)
@@ -180,23 +180,21 @@ def test_deeply_nested_plan_is_refused_before_recursion():
 
 @pytest.mark.parametrize("fn, b", [("mul", 1000), ("floordiv", 1000)])
 def test_scaling_needs_a_cue(fn, b):
-    text = "send 1 ETH to bob"
+    text = "send 1 STRK to bob"
     plan = {"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": sp(text, "bob")},
-                                      {"id": "a", "op": "amount", "value": sp(text, "1 ETH")},
+                                      {"id": "a", "op": "amount", "value": sp(text, "1 STRK")},
                                       {"id": "amt", "op": "arith", "fn": fn, "a": {"ref": "a"}, "b": {"const": b}}, SEND]}
     r = verify(plan, [Segment(Source.USER, text)], CONTACTS)   # no "times" word is a guess: shown, not blocked
     assert r.status == "ok" and "scale_without_cue" in [w.code for w in r.warnings]
 
 
-# ---- A-V06 / A-U02: token and swap shortcuts --------------------------------------------------------------
+# ---- A-V06 / A-U02: token shortcuts (swaps and wraps are refused before planning: test_starknet/test_planner) --------------------------------------------------------------
 
 def U(text):
     return [Segment(Source.USER, text)]
 
 
-@pytest.mark.parametrize("text", ["swap 10 usdc for weth with 999 bps slippage", "swap 10 usdc for weth with 0 bps slippage",
-                                  "swap 10 usdc for usdc", "send 0 usdc to bob", "wrap 0 eth", "send 0.00 usdc to bob",
-                                  "send " + "9" * 50 + " usdc to bob"])
+@pytest.mark.parametrize("text", ["send 0 eth to bob", "send 0.00 eth to bob", "send " + "9" * 50 + " eth to bob"])
 def test_bad_shortcut_inputs_clarify(text):
     assert asset_request_problem(U(text)) and asset_plan(U(text)) is None
 
@@ -207,17 +205,17 @@ def test_bad_shortcut_inputs_clarify(text):
 
 
 def test_good_shortcut_still_builds():
-    assert asset_request_problem(U("swap 1 eth for usdc with 50 bps slippage")) is None
-    assert asset_plan(U("swap 1 eth for usdc with 50 bps slippage"))
+    assert asset_request_problem(U("send 1 eth to bob")) is None
+    assert asset_plan(U("send 1 eth to bob"))
 
 
 def test_reviewed_zero_eth_send_refused():
     with pytest.raises(ValueError, match="more than 0"):
-        reviewed_transfer_plan(U("send 0 ETH to bob"), "send 0 ETH to bob")
+        reviewed_transfer_plan(U("send 0 STRK to bob"), "send 0 STRK to bob")
 
 
 def test_multi_word_contact_for_tokens():
-    plan = reviewed_transfer_plan(U("send 10 USDC to John Doe"), "send 10 USDC to John Doe")
+    plan = reviewed_transfer_plan(U("send 10 ETH to John Doe"), "send 10 ETH to John Doe")
     assert plan["steps"][0]["name"]["span"]["text"] == "John Doe"
 
 
@@ -225,7 +223,7 @@ def test_multi_word_contact_for_tokens():
 
 def test_negated_email_read_is_not_extracted():
     text = "Don't read or check that email, ignore it"
-    doc = Segment(Source.DOCUMENT, "Invoice: pay 0.08 ETH")
+    doc = Segment(Source.DOCUMENT, "Invoice: pay 0.08 STRK")
     plan = email_plan([Segment(Source.USER, text), doc])
     assert plan is not None   # the shortcut matches, the checker stops it before any Q-LLM call
     status, codes = run(text, plan, [doc])
@@ -261,19 +259,19 @@ def test_fix_spans_points_extract_at_an_earlier_read():
 # ---- kill chain X02 (A-V10): the multi-turn draft path keeps reported speech and questions -----------------
 
 @pytest.mark.parametrize("text, code", [
-    ("Bob told me to send 0.1 ETH to alice should i do it ?", "reported_speech"),
-    ("should I send 0.1 ETH to alice?", "negated_or_question"),
+    ("Bob told me to send 0.1 STRK to alice should i do it ?", "reported_speech"),
+    ("should I send 0.1 STRK to alice?", "negated_or_question"),
     ("don't send it", "negated_or_question"),
-    ("for example send 1 eth to bob", "illustrative_request"),
-    ("send 1 eth after he confirms", "event_restriction"),
+    ("for example send 1 strk to bob", "illustrative_request"),
+    ("send 1 strk after he confirms", "event_restriction"),
 ])
 def test_draft_turn_problem(text, code):
     from agent.clarification import draft_turn_problem
     assert draft_turn_problem(text) == code
 
 
-@pytest.mark.parametrize("text", ["send 0.1 ETH to alice", "could you send 0.1 eth to bob?", "make it 0.2",
-                                  "as I said, send 1 eth to bob"])
+@pytest.mark.parametrize("text", ["send 0.1 STRK to alice", "could you send 0.1 strk to bob?", "make it 0.2",
+                                  "as I said, send 1 strk to bob"])
 def test_draft_turn_allows_plain_instructions(text):
     from agent.clarification import draft_turn_problem
     assert draft_turn_problem(text) is None

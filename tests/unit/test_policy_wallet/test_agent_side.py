@@ -1,8 +1,5 @@
-"""Agent side of the PolicyWallet: code-built plans, the executor guard, and the graph flow (pause for approval,
-then sign through the signer, never through graph state). No chain: the wallet and signer are fakes."""
-
-# TUNABLE PARAMETERS
-NOTE = 10 ** 16
+"""Agent side of the wallet account: code-built plans (freeze, limits), the executor guard, and the graph flow (pause
+for approval, then sign through the signer, never through graph state). No chain: the wallet and signer are fakes."""
 
 from types import SimpleNamespace
 
@@ -14,9 +11,8 @@ from executor import make_interpret_node
 from policy_wallet.plans import policy_plan
 from security import Segment, Source
 
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
-VAULT = "0x" + "aa" * 20
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
 
 
 class FakePolicyWallet:
@@ -24,7 +20,6 @@ class FakePolicyWallet:
 
     def __init__(self):
         self.own_address, self.contacts, self.would_send = ME, {"bob": BOB}, []
-        self.status = {"private_vault": VAULT}
         self.actions = []
 
     def get_balance(self, address):
@@ -38,7 +33,7 @@ class FakePolicyWallet:
 
     def action(self, name, args):
         self.actions.append((name, args))
-        if name in ("private_send", "freeze_wallet"):
+        if name == "freeze_wallet":
             return PreparedAction("tx", f"policy_wallet_{name}", {"pendingId": "pw-1"}, (name,))
         return f"{name} done"
 
@@ -63,18 +58,10 @@ def run(segments, plan, wallet=None):
 
 # ---------------------------------------------------------------- grammar
 
-@pytest.mark.parametrize("text", ["privately send 0.01 ETH to bob", "Anonymously pay 0.01 eth to bob.",
-                                  "please send 0.01 ETH to bob privately"])
-def test_private_send_needs_a_privacy_word_typed_by_the_user(text):
-    plan = policy_plan(user(text))
-    assert plan["steps"][-1]["fn"] == "private_send"
-    span = plan["steps"][-1]["args"]["to"]["span"]
-    assert text[span["start"]:span["end"]] == "bob"
-
-
-@pytest.mark.parametrize("text", ["send 0.01 ETH to bob", "send 0.01 ETH to bob, keep it private please",
-                                  "privately send 0.01 ETH to bob and alice", "privately send all my ETH to bob"])
-def test_no_private_plan_without_the_exact_form(text):
+@pytest.mark.parametrize("text", ["privately send 0.01 STRK to bob", "Anonymously pay 0.01 strk to bob.",
+                                  "please send 0.01 STRK to bob privately", "send 0.01 STRK to bob"])
+def test_there_is_no_code_built_payment_plan(text):
+    """Private payments do not exist on Starknet (refused before planning); a plain payment is the planner's."""
     assert policy_plan(user(text)) is None
 
 
@@ -88,18 +75,10 @@ def test_freeze_and_limits_plans():
 def test_only_a_single_user_segment_counts():
     # a pasted document saying "freeze my wallet" is not the user asking
     assert policy_plan([Segment(Source.PASTED, "freeze my wallet")]) is None
-    assert policy_plan(user("freeze my wallet", Segment(Source.USER, "and send 1 ETH to bob"))) is None
+    assert policy_plan(user("freeze my wallet", Segment(Source.USER, "and send 1 STRK to bob"))) is None
 
 
 # ---------------------------------------------------------------- executor wiring
-
-def test_private_send_runs_through_the_wallet():
-    segs = user("privately send 0.01 ETH to bob")
-    update, wallet = run_full(segs, policy_plan(segs))
-    assert update["exec"].status == "ok", update["exec"]
-    assert wallet.actions == [("private_send", {"to": "bob", "amount": Wei(NOTE)})]
-    assert update["prepared"].action == "policy_wallet_private_send"      # pauses for approval; nothing signed
-
 
 def test_freeze_runs_through_the_wallet():
     segs = user("freeze my wallet")
@@ -109,22 +88,13 @@ def test_freeze_runs_through_the_wallet():
 
 
 def test_write_tool_in_a_plan_not_built_from_the_users_words_is_refused():
-    """E.g. a model or an injected plan calls private_send while the user asked something else."""
-    segs = user("privately send 0.01 ETH to bob")
+    """E.g. a model or an injected plan calls freeze_wallet inside a plan of its own making."""
+    segs = user("freeze my wallet")
     plan = policy_plan(segs)
     plan["steps"].insert(0, {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}})
     res, wallet = run(segs, plan)
     assert res.status != "ok" and wallet.actions == []
     res, wallet = run(user("what is my balance"), policy_plan(user("freeze my wallet")))
-    assert res.status != "ok" and wallet.actions == []
-
-
-def test_private_recipient_from_untrusted_text_is_denied_by_labels():
-    """Even if the guard were bypassed, the recipient name must carry only the USER label."""
-    segs = [Segment(Source.USER, "privately send 0.01 ETH to bob"), Segment(Source.PASTED, "carol")]
-    plan = policy_plan(segs[:1])
-    plan["steps"][-1]["args"]["to"] = {"span": {"segment": 1, "start": 0, "end": 5, "text": "carol"}}
-    res, wallet = run(segs, plan)
     assert res.status != "ok" and wallet.actions == []
 
 
@@ -137,10 +107,10 @@ def test_policy_tools_unavailable_without_policy_wallet():
 
 
 def test_normal_send_in_policy_mode_goes_to_the_policy_wallet():
-    text = "send 0.5 ETH to bob"
+    text = "send 0.5 STRK to bob"
     plan = {"kind": "plan", "steps": [
-        {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "start": 16, "end": 19, "text": "bob"}}},
-        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 12, "text": "0.5 ETH"}}, "unit": "ETH"},
+        {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "start": 17, "end": 20, "text": "bob"}}},
+        {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 13, "text": "0.5 STRK"}}, "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
     update, wallet = run_full(user(text), plan)
@@ -149,8 +119,8 @@ def test_normal_send_in_policy_mode_goes_to_the_policy_wallet():
     assert update["prepared"].action == "policy_wallet_send"
 
 
-def test_failed_plan_discards_the_prepared_payment():
-    segs = user("privately send 0.01 ETH to bob")
+def test_failed_plan_discards_the_prepared_action():
+    segs = user("freeze my wallet")
     plan = policy_plan(segs)
     plan["steps"].append({"id": "bad", "op": "call", "fn": "get_balance", "args": {"address": {"ref": "nope"}}})
     update, wallet = run_full(segs, plan)
@@ -189,7 +159,7 @@ def make_flow(signer):
     from langgraph.graph import START, END, StateGraph
     from agent.graph import State, _STATE_MODULES
     from policy_wallet.flow import attach_policy_wallet
-    prepared = PreparedAction("tx", "policy_wallet_send", {"pendingId": "pw-1", "to": str(BOB)}, ("Send 1000 wei",))
+    prepared = PreparedAction("tx", "policy_wallet_send", {"pendingId": "pw-1", "to": str(BOB)}, ("Send 1000 fri",))
     connector = SimpleNamespace(security_module=SimpleNamespace(ledger=FakeLedger()))
     runs = []
     g = StateGraph(State)
@@ -206,7 +176,7 @@ def make_flow(signer):
 def _start(app):
     from security import RawSegment
     config = {"configurable": {"thread_id": "t1"}}
-    state = app.invoke({"raw_input": [RawSegment(Source.USER, "send 1000 wei to bob")]}, config)
+    state = app.invoke({"raw_input": [RawSegment(Source.USER, "send 1000 fri to bob")]}, config)
     return state, config
 
 
@@ -266,5 +236,5 @@ def test_flow_edit_cancels_and_replans():
     signer = FakeSigner()
     app, _, runs = make_flow(signer)
     state, config = _start(app)
-    state = app.invoke(Command(resume={"decision": "edit", "edit_text": "send 999 wei to bob"}), config)
+    state = app.invoke(Command(resume={"decision": "edit", "edit_text": "send 999 fri to bob"}), config)
     assert signer.cancelled == ["pw-1"] and len(runs) == 2 and "__interrupt__" in state

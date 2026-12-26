@@ -3,8 +3,8 @@
 # TUNABLE PARAMETERS
 PASSWORD = "alice-secret-pw"
 OTHER = "bob-secret-pw-1"
-ALICE = "0x" + "a1" * 20
-BOB = "0x" + "b2" * 20
+ALICE = "0x00" + "a1" * 31
+BOB = "0x00" + "b2" * 31
 
 import json
 

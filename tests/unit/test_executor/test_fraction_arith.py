@@ -8,8 +8,8 @@ from executor.ops import MAX_FRACTION_DEN
 from core import Segment, Source
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
 BAL = {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}}
 
 
@@ -67,8 +67,8 @@ def test_fraction_cue_in_pasted_text_does_not_count():
 
 
 def test_fraction_never_exceeds_its_input():
-    t = "send 100% of 1 ETH to bob"
-    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 ETH")},
+    t = "send 100% of 1 STRK to bob"
+    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 STRK")},
                   {"id": "amt", "op": "fraction", "of": {"ref": "x"}, "num": 100, "den": 100}, *send_to_bob(t))
     assert r.status == "ok" and sent == [(BOB, Wei(ETH))]
 
@@ -80,8 +80,8 @@ def test_fraction_never_exceeds_its_input():
     ("mul", {"ref": "x"}, {"ref": "x"}),
 ])
 def test_scaling_of_amounts_is_flagged(fn, a, b):
-    t = "send 1 ETH to bob"
-    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 ETH")},
+    t = "send 1 STRK to bob"
+    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 STRK")},
                   {"id": "amt", "op": "arith", "fn": fn, "a": a, "b": b}, *send_to_bob(t))
     if fn == "mul" and a == b:   # amount * amount is a type error; a scale by a plain int is allowed but flagged
         assert r.status == "error" and r.error.code == "type_mismatch" and sent == []
@@ -90,44 +90,44 @@ def test_scaling_of_amounts_is_flagged(fn, a, b):
 
 
 def test_add_two_different_user_amounts():
-    t = "send 1 ETH plus 0.5 ETH to bob"
-    r, sent = run(t, {"id": "a", "op": "amount", "value": sp(t, "1 ETH")},
-                  {"id": "b", "op": "amount", "value": sp(t, "0.5 ETH")},
+    t = "send 1 STRK plus 0.5 STRK to bob"
+    r, sent = run(t, {"id": "a", "op": "amount", "value": sp(t, "1 STRK")},
+                  {"id": "b", "op": "amount", "value": sp(t, "0.5 STRK")},
                   {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "a"}, "b": {"ref": "b"}}, *send_to_bob(t))
     assert r.status == "ok" and sent == [(BOB, Wei(3 * ETH // 2))]
 
 
 def test_add_doubling_one_amount_is_flagged():
     """x + x, then (x+x) + (x+x), ... would grow 2^n in n steps. Each written amount counts once."""
-    t = "send 1 ETH to bob"
-    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 ETH")},
+    t = "send 1 STRK to bob"
+    r, sent = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 STRK")},
                   {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "x"}, "b": {"ref": "x"}}, *send_to_bob(t))
     assert r.status == "ok" and "amount_reused" in [f.code for f in r.flags]
-    t2 = "send 1 ETH to bob, 1 ETH"
-    r, sent = run(t2, {"id": "x", "op": "amount", "value": sp(t2, "1 ETH")},
-                  {"id": "y", "op": "amount", "value": sp(t2, "1 ETH", 1)},
+    t2 = "send 1 STRK to bob, 1 STRK"
+    r, sent = run(t2, {"id": "x", "op": "amount", "value": sp(t2, "1 STRK")},
+                  {"id": "y", "op": "amount", "value": sp(t2, "1 STRK", 1)},
                   {"id": "s", "op": "arith", "fn": "add", "a": {"ref": "x"}, "b": {"ref": "y"}},
                   {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "s"}, "b": {"ref": "s"}}, *send_to_bob(t2))
     assert r.status == "ok" and "amount_reused" in [f.code for f in r.flags]
 
 
 def test_add_flags_balance_and_untrusted_amounts():
-    t = "send 1 ETH more than my balance to bob"
-    r, sent = run(t, BAL, {"id": "x", "op": "amount", "value": sp(t, "1 ETH")},
+    t = "send 1 STRK more than my balance to bob"
+    r, sent = run(t, BAL, {"id": "x", "op": "amount", "value": sp(t, "1 STRK")},
                   {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "bal"}, "b": {"ref": "x"}}, *send_to_bob(t))
     assert r.status == "ok" and "amount_arith_source" in [f.code for f in r.flags]
-    t = "send 1 ETH to bob"
-    r, _ = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 ETH")},
-               {"id": "p", "op": "amount", "value": {"span": {"segment": 1, "start": 0, "end": 5, "text": "9 ETH"}}},
+    t = "send 1 STRK to bob"
+    r, _ = run(t, {"id": "x", "op": "amount", "value": sp(t, "1 STRK")},
+               {"id": "p", "op": "amount", "value": {"span": {"segment": 1, "start": 0, "end": 6, "text": "9 STRK"}}},
                {"id": "amt", "op": "arith", "fn": "add", "a": {"ref": "x"}, "b": {"ref": "p"}},
-               extra_segments=[Segment(Source.PASTED, "9 ETH")])
+               extra_segments=[Segment(Source.PASTED, "9 STRK")])
     assert r.status == "ok" and "amount_arith_source" in [f.code for f in r.flags]
 
 
 def test_sub_cannot_go_negative():
-    t = "send 1 ETH minus 2 ETH to bob"
-    r, _ = run(t, {"id": "a", "op": "amount", "value": sp(t, "1 ETH")},
-               {"id": "b", "op": "amount", "value": sp(t, "2 ETH")},
+    t = "send 1 STRK minus 2 STRK to bob"
+    r, _ = run(t, {"id": "a", "op": "amount", "value": sp(t, "1 STRK")},
+               {"id": "b", "op": "amount", "value": sp(t, "2 STRK")},
                {"id": "amt", "op": "arith", "fn": "sub", "a": {"ref": "a"}, "b": {"ref": "b"}})
     assert r.status == "error" and r.error.code == "negative_amount"
 

@@ -9,9 +9,8 @@ from llm import fix_spans
 from core import Segment, Source
 
 ETH = 10 ** 18
-GWEI = 10 ** 9
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
 
 
 def kinds(text):
@@ -19,66 +18,66 @@ def kinds(text):
 
 
 @pytest.mark.parametrize("text, expect", [
-    ("send 0.5 ETH to bob", [("amount", "0.5 ETH")]),
-    ("send 250 gwei", [("amount", "250 gwei")]),
-    ("send 0.1 eth", [("amount", "0.1 eth")]),
-    ("send 1 ether", [("amount", "1 ether")]),
-    ("send 3 Wei", [("amount", "3 Wei")]),
-    ("send 0.5ETH.", [("amount", "0.5ETH")]),
+    ("send 0.5 STRK to bob", [("amount", "0.5 STRK")]),
+    ("send 250 fri", [("amount", "250 fri")]),
+    ("send 0.1 strk", [("amount", "0.1 strk")]),
+    ("send 1 strk", [("amount", "1 strk")]),
+    ("send 3 FRI", [("amount", "3 FRI")]),
+    ("send 0.5STRK.", [("amount", "0.5STRK")]),
     ("send 2 to bob", [("bare", "2")]),
     ("send 10% of it", [("percent", "10%")]),
     ("send 10 percent", [("percent", "10 percent")]),
-    ("send 1,000 ETH", [("malformed", "1,000")]),
-    ("send 1e18 wei", [("malformed", "1e18")]),
-    ("send -1 ETH", [("malformed", "1")]),
+    ("send 1,000 STRK", [("malformed", "1,000")]),
+    ("send 1e18 fri", [("malformed", "1e18")]),
+    ("send -1 STRK", [("malformed", "1")]),
     ("send $5", [("malformed", "5")]),
-    ("send .5 ETH", [("amount", ".5 ETH")]),
-    ("send .05 ETH", [("amount", ".05 ETH")]),
-    ("send .5 gwei", [("amount", ".5 gwei")]),
-    ("send ETH 0.1", [("amount", "ETH 0.1")]),
-    ("send eth 1", [("amount", "eth 1")]),
-    ("send gwei 250", [("amount", "gwei 250")]),
-    ("send 0,1 eth", [("malformed", "0,1")]),
+    ("send .5 STRK", [("amount", ".5 STRK")]),
+    ("send .05 STRK", [("amount", ".05 STRK")]),
+    ("send .5 fri", [("malformed", ".5 fri")]),                          # finer than 1 fri
+    ("send STRK 0.1", [("amount", "STRK 0.1")]),
+    ("send strk 1", [("amount", "strk 1")]),
+    ("send fri 250", [("amount", "fri 250")]),
+    ("send 0,1 strk", [("malformed", "0,1")]),
     ("send 1/2 of it", [("malformed", "1"), ("malformed", "2")]),
     ("send 10k", [("malformed", "10k")]),
-    ("send 0.0000000000000000001 ETH", [("malformed", "0.0000000000000000001 ETH")]),   # finer than 1 wei
-    ("pay bob2 1 ETH", [("amount", "1 ETH")]),                       # digits inside a word are not numbers
-    ("send 1 ETH to 0x52908400098527886E0F7030069857D2E4169EE7", [("amount", "1 ETH")]),
+    ("send 0.0000000000000000001 STRK", [("malformed", "0.0000000000000000001 STRK")]),   # finer than 1 fri
+    ("pay bob2 1 STRK", [("amount", "1 STRK")]),                       # digits inside a word are not numbers
+    ("send 1 STRK to 0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F", [("amount", "1 STRK")]),
 ])
 def test_tokenize(text, expect):
     assert kinds(text) == expect
 
 
 def test_unit_is_read_from_the_token():
-    t, = amount_tokens("send 250 gwei to bob")
-    assert (t.unit, t.wei, t.number) == ("gwei", Wei(250 * GWEI), "250")
-    t, = amount_tokens("send 2 GWEI")
-    assert t.unit == "gwei"
+    t, = amount_tokens("send 250 fri to bob")
+    assert (t.unit, t.wei, t.number) == ("fri", Wei(250), "250")
+    t, = amount_tokens("send 2 STRK")
+    assert (t.unit, t.wei) == ("STRK", Wei(2 * ETH))
 
 
 def test_token_at_needs_exact_whole_token():
-    text = "send 0.5 ETH to bob"
-    assert token_at(text, 5, 12).wei == Wei(ETH // 2)
-    assert token_at(text, 7, 12) is None      # "5 ETH" inside "0.5 ETH"
+    text = "send 0.5 STRK to bob"
+    assert token_at(text, 5, 13).wei == Wei(ETH // 2)
+    assert token_at(text, 7, 13) is None      # "5 STRK" inside "0.5 STRK"
     assert token_at(text, 5, 8) is None       # number only, no unit
 
 
 @pytest.mark.parametrize("text, start, end, ok", [
-    ("send 0.5 ETH to bob", 16, 19, True),
-    ("send 0.5 ETH to bobby", 16, 19, False),
-    ("send 0.5 ETH to bob", 7, 12, False),    # "5 ETH"
-    ("send 10.5 ETH", 6, 13, False),          # "0.5 ETH" inside "10.5 ETH"
+    ("send 0.5 STRK to bob", 17, 20, True),
+    ("send 0.5 STRK to bobby", 17, 20, False),
+    ("send 0.5 STRK to bob", 7, 13, False),    # "5 STRK"
+    ("send 10.5 STRK", 6, 14, False),          # "0.5 STRK" inside "10.5 STRK"
     ("to bob.", 3, 6, True),
-    ("send 1000 ETH", 5, 8, False),           # "100" inside "1000"
+    ("send 1000 STRK", 5, 8, False),           # "100" inside "1000"
 ])
 def test_is_whole(text, start, end, ok):
     assert is_whole(text, start, end) is ok
 
 
-def test_address_tokens_are_exactly_40_hex():
-    a = "0x52908400098527886E0F7030069857D2E4169EE7"
+def test_address_tokens_are_whole_starknet_addresses():
+    a = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
     assert [t.text for t in address_tokens(f"pay {a} now")] == [a]
-    assert address_tokens(f"pay {a}00 now") == []           # 42 hex digits: not an address
+    assert address_tokens(f"pay {a}00 now") == []           # 66 hex digits: not an address
 
 
 def test_fraction_cues():
@@ -87,7 +86,7 @@ def test_fraction_cues():
     assert has_fraction_cue(["send a quarter of it"])
     assert has_fraction_cue(["send 1/3 of my balance"])
     assert not has_fraction_cue(["send it on behalf of bob"])
-    assert not has_fraction_cue(["send 1 ETH to bob"])
+    assert not has_fraction_cue(["send 1 STRK to bob"])
 
 
 # ---- executor: whole-token spans --------------------------------------------------------------
@@ -102,9 +101,9 @@ def _sp(start, end, text):
 
 
 @pytest.mark.parametrize("text, span", [
-    ("send 0.5 ETH to bob", _sp(7, 12, "5 ETH")),      # tail of a number
+    ("send 0.5 STRK to bob", _sp(7, 13, "5 STRK")),      # tail of a number
     ("send 2 to bob", _sp(5, 6, "2")),                 # no unit anywhere and none given
-    ("send 1000 ETH to bob", _sp(5, 8, "100")),        # head of a number
+    ("send 1000 STRK to bob", _sp(5, 8, "100")),        # head of a number
 ])
 def test_amount_part_of_a_number_or_unitless_is_an_error(text, span):
     r = execute({"kind": "plan", "steps": [{"id": "amt", "op": "amount", "value": span}]}, _ctx(text, []))
@@ -112,10 +111,10 @@ def test_amount_part_of_a_number_or_unitless_is_an_error(text, span):
 
 
 @pytest.mark.parametrize("text, span, wei", [
-    ("send 0.5 ETH to bob", _sp(5, 8, "0.5"), ETH // 2),     # number only; its unit follows in the text
-    ("send .5 ETH to bob", _sp(5, 7, ".5"), ETH // 2),
-    ("send ETH 0.1 to bob", _sp(9, 12, "0.1"), ETH // 10),
-    ("send 250 gwei to bob", _sp(5, 8, "250"), 250 * 10 ** 9),
+    ("send 0.5 STRK to bob", _sp(5, 8, "0.5"), ETH // 2),     # number only; its unit follows in the text
+    ("send .5 STRK to bob", _sp(5, 7, ".5"), ETH // 2),
+    ("send STRK 0.1 to bob", _sp(10, 13, "0.1"), ETH // 10),
+    ("send 250 fri to bob", _sp(5, 8, "250"), 250),
 ])
 def test_number_with_unit_in_text_is_read_with_that_unit(text, span, wei):
     r = execute({"kind": "plan", "steps": [{"id": "amt", "op": "amount", "value": span}]}, _ctx(text, []))
@@ -123,21 +122,21 @@ def test_number_with_unit_in_text_is_read_with_that_unit(text, span, wei):
 
 
 def test_planner_unit_that_differs_from_the_token_is_flagged_and_the_token_wins():
-    r = execute({"kind": "plan", "steps": [{"id": "amt", "op": "amount", "value": _sp(5, 12, "0.5 ETH"), "unit": "wei"}]},
-                _ctx("send 0.5 ETH to bob", []))
+    r = execute({"kind": "plan", "steps": [{"id": "amt", "op": "amount", "value": _sp(5, 13, "0.5 STRK"), "unit": "fri"}]},
+                _ctx("send 0.5 STRK to bob", []))
     assert r.status == "ok" and [f.code for f in r.flags] == ["unit_differs"] and r.trace[-1].value == str(Wei(ETH // 2))
 
 
 def test_contact_span_must_be_whole_word():
-    text = "send 1 ETH to bobby"
-    r = execute({"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": _sp(14, 17, "bob")}]}, _ctx(text, []))
+    text = "send 1 STRK to bobby"
+    r = execute({"kind": "plan", "steps": [{"id": "to", "op": "contact", "name": _sp(15, 18, "bob")}]}, _ctx(text, []))
     assert r.status == "ok" and [f.code for f in r.flags] == ["span_not_whole"]   # flagged, shown at approval
 
 
 def test_address_span_must_be_whole():
-    a = "0x52908400098527886E0F7030069857D2E4169EE7"
-    text = f"pay {a}99"   # 42 hex digits: the first 40 look like an address
-    r = execute({"kind": "plan", "steps": [{"id": "to", "op": "address", "value": _sp(4, 46, a)}]}, _ctx(text, []))
+    a = "0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"
+    text = f"pay {a}99"   # 66 hex digits: the first 64 look like an address
+    r = execute({"kind": "plan", "steps": [{"id": "to", "op": "address", "value": _sp(4, 4 + len(a), a)}]}, _ctx(text, []))
     assert r.status == "ok" and [f.code for f in r.flags] == ["span_not_whole"]
 
 
@@ -149,20 +148,20 @@ def _plan_with(span):
 
 def test_fix_spans_never_moves_into_part_of_a_number():
     """Review reproduction 2: '5' was moved to the 5 inside '0.5'. It must stay where it was."""
-    segs = [Segment(Source.USER, "send 0.5 ETH to bob")]
-    for wrong in (_sp(0, 1, "5"), _sp(0, 5, "5 ETH")):
+    segs = [Segment(Source.USER, "send 0.5 STRK to bob")]
+    for wrong in (_sp(0, 1, "5"), _sp(0, 6, "5 STRK")):
         assert fix_spans(_plan_with(wrong), segs) == _plan_with(wrong)
 
 
 def test_fix_spans_relocates_a_whole_token():
-    segs = [Segment(Source.USER, "send 0.5 ETH to bob")]
-    fixed = fix_spans(_plan_with(_sp(0, 7, "0.5 ETH")), segs)
-    assert fixed["steps"][0]["value"]["span"] == {"segment": 0, "start": 5, "end": 12, "text": "0.5 ETH"}
+    segs = [Segment(Source.USER, "send 0.5 STRK to bob")]
+    fixed = fix_spans(_plan_with(_sp(0, 8, "0.5 STRK")), segs)
+    assert fixed["steps"][0]["value"]["span"] == {"segment": 0, "start": 5, "end": 13, "text": "0.5 STRK"}
 
 
 def test_fix_spans_keeps_a_correct_span_even_if_ambiguous():
-    segs = [Segment(Source.USER, "send 1 ETH to bob, keep 1 ETH")]
-    right = _sp(24, 29, "1 ETH")
+    segs = [Segment(Source.USER, "send 1 STRK to bob, keep 1 STRK")]
+    right = _sp(25, 31, "1 STRK")
     assert fix_spans(_plan_with(right), segs) == _plan_with(right)
-    wrong = _sp(0, 5, "1 ETH")                      # two whole occurrences: not moved
+    wrong = _sp(0, 6, "1 STRK")                      # two whole occurrences: not moved
     assert fix_spans(_plan_with(wrong), segs) == _plan_with(wrong)

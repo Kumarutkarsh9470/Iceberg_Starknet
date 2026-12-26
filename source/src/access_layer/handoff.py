@@ -105,7 +105,6 @@ def run(evaluation, state, event="normal", atomic=True, outcome_reply=None):
     amount = " + ".join(f"{v} {k}" for k, v in need.items())
     wallet = state["wallet"]
     ev("access layer", "request_review", f"digest {digest}; sender {short(wallet['account'])}; chain {wallet['chain_id']}; tier {evaluation['tier']}")
-    outcome = "confirmed"
 
     def stop(rid, msg, code, outc="stopped"):
         res[rid] = R("REJECT", msg, code)
@@ -126,17 +125,17 @@ def run(evaluation, state, event="normal", atomic=True, outcome_reply=None):
         return {"timeline": tl, "outcome": outc, "rules": res, "reply": rep, "blocked_reply": outcome_reply if hits else None}
 
     if event == "chainChanged":
-        ev("wallet (EIP-1193)", "chainChanged", "0xaa36a7 → 0x1 while review open", "warn")
+        ev("wallet", "networkChanged", "SN_SEPOLIA → SN_MAIN while review open", "warn")
         return stop("H2", "network changed during review: approval invalidated; re-review on the new network", "WALLET_CONTEXT_CHANGED")
     ev("user", "confirm", f"approval a-91c2 bound to digest {digest}, TTL {state['policy']['approval_ttl_seconds']} s")
     if event == "approval_expired":
         ev("access layer", "approval check", "confirmed 412 s after review (TTL 300 s)", "fail")
         return stop("H1", "approval expired; review again", "APPROVAL_INVALID")
     if event == "accountsChanged":
-        ev("wallet (EIP-1193)", "accountsChanged", f"active account now {short(A['you_other'])}", "warn")
-        ev("access layer", "eth_accounts", f"reviewed sender {short(wallet['account'])} not available", "fail")
+        ev("wallet", "accountsChanged", f"active account now {short(A['you_other'])}", "warn")
+        ev("access layer", "account check", f"reviewed sender {short(wallet['account'])} not available", "fail")
         return stop("H2", "reviewed sender not available at handoff; sender is passed explicitly and nothing was sent", "WALLET_CONTEXT_CHANGED")
-    ev("access layer", "eth_chainId / eth_accounts", "chain matches review; reviewed sender present")
+    ev("access layer", "chain id / account check", "chain matches review; reviewed sender present")
     res["H2"] = R("PASS", "wallet context matches the review")
     if event == "book_changed":
         ev("address book", "edit outside review", "Bob's address changed after review", "warn")

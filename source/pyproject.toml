@@ -10,7 +10,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "iceberg"
 version = "3.0.0"
-description = "Starknet and Ethereum wallet access layer powered by open-source AI models"
+description = "Starknet wallet access layer powered by open-source AI models"
 requires-python = "==3.12.*"
 dependencies = [
     "langgraph==1.2.24",            # StateGraph, interrupt, Command, InMemorySaver
@@ -23,12 +23,8 @@ dependencies = [
     "pycryptodome==3.24.1",         # Keccak-256 prompt integrity
     "torch==2.15.0",                # Prompt Guard inference; CPU build on Windows and Linux (see tool.uv.sources)
     "transformers==5.24.1",         # loads Llama Prompt Guard 2 offline
-    "eth-account==0.13.7",
-    "eth-abi==6.0.0",
-    "eth-utils==6.0.0",
-    "hexbytes==2.0.0",
+    "eth-account==0.13.7",          # BIP-39 word lists the secret scanner reads (security/secret_scan.py)
     "starknet-py==0.30.0",          # Starknet: Stark-curve keys, v3 invoke transactions, JSON-RPC 0.10 client
-    "pillow==13.0.0",               # NFT image re-encode (strips metadata)
     "google-auth==2.63.1",          # Gmail read-only (user-supplied OAuth client)
     "google-auth-oauthlib==1.5.0",
     "google-api-python-client==2.202.0",
@@ -39,6 +35,7 @@ dev = [
     "pytest==9.2.0",
     "hypothesis==6.170.15",
     "reportlab==5.1.0",             # reproducible synthetic PDF fixtures
+    "pillow==13.0.0",               # image-only PDF fixture
     "jsonschema==4.26.0",
 ]
 

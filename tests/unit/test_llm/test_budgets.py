@@ -13,7 +13,7 @@ def never_called(system, user, schema):
 
 
 def test_long_user_text_clarifies_without_calling_model():
-    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 ETH to bob " + "x" * MAX_USER_CHARS)], ["bob"])
+    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 STRK to bob " + "x" * MAX_USER_CHARS)], ["bob"])
     assert r.kind == "clarify" and r.attempts == 0 and "at most" in r.message
 
 
@@ -26,13 +26,13 @@ def test_long_pasted_text_does_not_count_against_user_budget():
 
 def test_too_many_rules_fail_closed_without_calling_model():
     rules = [{"id": f"r_{i:012x}", "description": "Block every send to 0x" + "1" * 40} for i in range(MAX_RULES_IN_PROMPT + 1)]
-    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 ETH to bob")], ["bob"], rules)
+    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 STRK to bob")], ["bob"], rules)
     assert r.kind == "failed" and r.attempts == 0
 
 
 def test_input_that_cannot_fit_the_context_fails_closed(monkeypatch):
     monkeypatch.setattr(planner_mod, "PLANNER_NUM_CTX", 2048)
-    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 ETH to bob")], ["bob"])
+    r = PLLM(never_called).plan([Segment(Source.USER, "send 1 STRK to bob")], ["bob"])
     assert r.kind == "failed" and "context" in r.error and "too long" in r.message
 
 

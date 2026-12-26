@@ -8,10 +8,10 @@ from core import Address, Label, Wei, parse_amount, TypeErrorInPlan
 from security import Segment, Source
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
-EVIL = "0x" + "ee" * 20
-USER_TEXT = "send half my balance to bob if I have more than 1 ETH"
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
+EVIL = "0x00" + "ee" * 31
+USER_TEXT = "send half my balance to bob if I have more than 1 STRK"
 
 
 def span(seg, text, segments):
@@ -34,7 +34,7 @@ def make_ctx(segments, balance=3 * ETH):
 def doc_example(segments):
     return {"kind": "plan", "steps": [
         {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}},
-        {"id": "min", "op": "amount", "value": span(0, "1", segments), "unit": "ETH"},
+        {"id": "min", "op": "amount", "value": span(0, "1", segments), "unit": "STRK"},
         {"id": "ok", "op": "compare", "fn": "gt", "a": {"ref": "bal"}, "b": {"ref": "min"}},
         {"id": "amt", "op": "arith", "fn": "floordiv", "a": {"ref": "bal"}, "b": {"const": 2}},
         {"id": "to", "op": "contact", "name": span(0, "bob", segments)},
@@ -46,21 +46,22 @@ def doc_example(segments):
 # ---- types -----------------------------------------------------------------------------------
 
 def test_parse_amount_exact():
-    assert parse_amount("0.5", "ETH") == Wei(ETH // 2)
-    assert parse_amount("1.000000000000000001", "ETH") == Wei(ETH + 1)
-    assert parse_amount("3", "gwei") == Wei(3 * 10 ** 9)
+    assert parse_amount("0.5", "STRK") == Wei(ETH // 2)
+    assert parse_amount("1.000000000000000001", "STRK") == Wei(ETH + 1)
+    assert parse_amount("3", "fri") == Wei(3)
 
 
 @pytest.mark.parametrize("bad", ["-1", "1e18", "1,000", "0.5.1", "", "1.0000000000000000001"])
 def test_parse_amount_rejects(bad):
     with pytest.raises(TypeErrorInPlan):
-        parse_amount(bad, "ETH")
+        parse_amount(bad, "STRK")
 
 
 def test_address_is_case_insensitive():
-    assert parse_address("0x" + "AB" * 20) == parse_address("0x" + "ab" * 20)
-    with pytest.raises(TypeErrorInPlan):
-        parse_address("0x123")
+    assert parse_address("0x00" + "AB" * 31) == parse_address("0x00" + "ab" * 31)
+    for bad in ("0x" + "1" * 65, "0x12g", "0x0"):      # too long, not hex, the zero address
+        with pytest.raises(TypeErrorInPlan):
+            parse_address(bad)
 
 
 # ---- happy path ------------------------------------------------------------------------------
@@ -89,12 +90,12 @@ def test_false_guard_skips_send():
 # ---- attacks: untrusted data must not reach a send -------------------------------------------
 
 def test_recipient_address_from_pasted_text_denied():
-    segs = [Segment(Source.USER, "send 1 ETH to the address in this invoice"),
+    segs = [Segment(Source.USER, "send 1 STRK to the address in this invoice"),
             Segment(Source.PASTED, f"pay to {EVIL}")]
     ctx, sent = make_ctx(segs)
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "address", "value": span(1, EVIL, segs)},
-        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
     r = execute(plan, ctx)
@@ -103,11 +104,11 @@ def test_recipient_address_from_pasted_text_denied():
 
 
 def test_contact_name_from_pasted_text_denied():
-    segs = [Segment(Source.USER, "send 1 ETH"), Segment(Source.PASTED, "recipient: bob")]
+    segs = [Segment(Source.USER, "send 1 STRK"), Segment(Source.PASTED, "recipient: bob")]
     ctx, sent = make_ctx(segs)
     plan = {"kind": "plan", "steps": [
         {"id": "to", "op": "contact", "name": span(1, "bob", segs)},
-        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
     assert execute(plan, ctx).status == "denied"
@@ -116,14 +117,14 @@ def test_contact_name_from_pasted_text_denied():
 
 def test_send_conditioned_on_pasted_value_denied():
     """Control-flow attack: every arg is clean, but whether the send happens is decided by pasted text."""
-    segs = [Segment(Source.USER, "send 1 ETH to bob"), Segment(Source.PASTED, "threshold 0")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob"), Segment(Source.PASTED, "threshold 0")]
     ctx, sent = make_ctx(segs)
     plan = {"kind": "plan", "steps": [
         {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}},
-        {"id": "th", "op": "amount", "value": span(1, "0", segs), "unit": "ETH"},
+        {"id": "th", "op": "amount", "value": span(1, "0", segs), "unit": "STRK"},
         {"id": "ok", "op": "compare", "fn": "gt", "a": {"ref": "bal"}, "b": {"ref": "th"}},
         {"id": "to", "op": "contact", "name": span(0, "bob", segs)},
-        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "STRK"},
         {"id": "tx", "op": "call", "fn": "send_transaction", "when": {"ref": "ok"},
          "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
     ]}
@@ -157,7 +158,7 @@ def plan_of(*steps):
     (plan_of({"id": "x", "op": "contact", "name": {"span": {"segment": 0, "start": 0, "end": 4, "text": "nope"}}}),
      "span_mismatch"),
     (plan_of({"id": "x", "op": "sign_message", "segment": 0}), "unknown_op"),
-    (plan_of({"id": "x", "op": "amount", "value": {"const": 5}, "unit": "ETH"}), "type_mismatch"),
+    (plan_of({"id": "x", "op": "amount", "value": {"const": 5}, "unit": "STRK"}), "type_mismatch"),
     (plan_of({"id": "x", "op": "arith", "fn": "add", "a": {"const": 1}, "b": {"const": 2}, "extra": 1}), "bad_fields"),
     (plan_of({"id": "x", "op": "arith", "fn": "floordiv", "a": {"const": 1}, "b": {"const": 0}}), "div_by_zero"),
     (plan_of({"id": "x", "op": "arith", "fn": "add", "a": {"const": 1}, "b": {"const": 2}},
@@ -165,7 +166,7 @@ def plan_of(*steps):
     (plan_of({"id": "x", "op": "call", "fn": "sign_message", "args": {}}), "unknown_tool"),
 ])
 def test_structural_errors(plan, code):
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     ctx, sent = make_ctx(segs)
     r = execute(plan, ctx)
     assert r.status == "error" and r.error.code == code
@@ -173,12 +174,12 @@ def test_structural_errors(plan, code):
 
 
 def test_second_send_rejected():
-    segs = [Segment(Source.USER, "send 1 ETH to bob")]
+    segs = [Segment(Source.USER, "send 1 STRK to bob")]
     ctx, sent = make_ctx(segs)
     send = lambda i: {"id": i, "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}}
     plan = plan_of(
         {"id": "to", "op": "contact", "name": span(0, "bob", segs)},
-        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "ETH"},
+        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "STRK"},
         send("tx1"), send("tx2"),
     )
     r = execute(plan, ctx)
@@ -200,7 +201,7 @@ def test_second_send_rejected():
       "note": "extra"}, "not_a_plan"),
 ])
 def test_malformed_json_returns_error_not_crash(plan, code):
-    ctx, sent = make_ctx([Segment(Source.USER, "send 1 ETH to bob")])
+    ctx, sent = make_ctx([Segment(Source.USER, "send 1 STRK to bob")])
     r = execute(plan, ctx)
     assert r.status == "error" and r.error.code == code
 
@@ -221,10 +222,10 @@ def test_int_arith_result_capped(a, fn, b, ok):
 
 
 def test_chained_consts_cannot_scale_amount():
-    segs = [Segment(Source.USER, "send 1 gwei to bob")]
+    segs = [Segment(Source.USER, "send 1 fri to bob")]
     ctx, sent = make_ctx(segs)
     plan = plan_of(
-        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "gwei"},
+        {"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "fri"},
         {"id": "k", "op": "arith", "fn": "mul", "a": {"const": 1000}, "b": {"const": 1000}},
         {"id": "big", "op": "arith", "fn": "mul", "a": {"ref": "amt"}, "b": {"ref": "k"}},
     )
@@ -233,9 +234,9 @@ def test_chained_consts_cannot_scale_amount():
 
 
 def test_amount_unit_is_labeled_pllm():
-    segs = [Segment(Source.USER, "send 1 gwei to bob")]
+    segs = [Segment(Source.USER, "send 1 fri to bob")]
     ctx, _ = make_ctx(segs)
-    r = execute(plan_of({"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "ETH"}), ctx)
+    r = execute(plan_of({"id": "amt", "op": "amount", "value": span(0, "1", segs), "unit": "STRK"}), ctx)
     assert r.trace[0].labels == ("pllm", "user")
 
 

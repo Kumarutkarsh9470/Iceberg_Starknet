@@ -1,12 +1,11 @@
 # Iceberg architecture diagram: source
 
-Source for `iceberg_architecture.pdf`, the diagram of Iceberg's components, signing controls and information flows. The PDF has five pages:
+Source for `iceberg_architecture.pdf`, the diagram of Iceberg on Starknet: its components, signing controls and information flows. The PDF has two pages:
 
 1. Overview: components, signing controls (numbered 1-4) and information flows
-2. System architecture and verification pipeline (report Figure 1)
-3. Three-layer local RPC architecture (report Figure 2)
-4. Verifiable RPC proof of concept (report Figure 3)
-5. Unlinkable API key issuance flow (report Figure 4)
+2. System architecture and verification pipeline, from the owner's request to a payment from the IcebergAccount
+
+The PDF itself is not committed; build it with the steps below.
 
 ## Files
 
@@ -36,7 +35,7 @@ The PDF is written to `output/iceberg_architecture.pdf`, and the SVGs (if `pdfto
 
 Use one of these two ways:
 
-- **As code:** change a page function in `make_diagram.py` (`page_overview`, `page_pipeline`, `page_rpc`, `page_vrpc`, `page_unlinkable`), then run `python build.py`.
+- **As code:** change a page function in `make_diagram.py` (`page_overview`, `page_pipeline`), then run `python build.py`.
 - **Visually:** open `iceberg_architecture.drawio` in draw.io, either the desktop app or https://app.diagrams.net with no install. Edit it, then use File > Export as > PDF.
 
 Do not mix the two: `build.py` regenerates the `.drawio` file, which overwrites visual edits.

@@ -4,8 +4,7 @@ signer_policy.json of a Starknet wallet:
     {"chain": "starknet-sepolia", "chainId": "SN_SEPOLIA", "maxPerTx": "5", "dailyLimit": "10",
      "sessionExpiresAt": 1798761600}
 
-Amounts are decimal STRK (the chain's native asset, core.chain). They limit plain sends of the native asset, as the
-Ethereum signer's maxEthPerTx / dailyLimitEth limit ETH; other tokens are limited by the account's per-token limits
+Amounts are decimal STRK (the chain's native asset, core.chain). They limit plain sends of the native asset; other tokens are limited by the account's per-token limits
 and the owner's Cedar rules. Who may be paid is the account's on-chain allowlist, never this file.
 """
 from __future__ import annotations

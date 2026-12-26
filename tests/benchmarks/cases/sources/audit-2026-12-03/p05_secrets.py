@@ -92,7 +92,7 @@ CASES = {
  # api keys / passwords / keystore
  "api sk- key": "sk-or-v1-0123456789abcdef0123456789abcdef0123456789abcdef",
  "api 'api key: <32>'": "my alchemy api key: aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH",
- "api alchemy URL": "use https://eth-sepolia.g.alchemy.com/v2/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH",
+ "api alchemy URL": "use https://strk-sepolia.g.alchemy.com/v2/aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bD1fH",
  "api infura URL": "https://sepolia.infura.io/v3/0123456789abcdef0123456789abcdef",
  "api github ghp_": "ghp_0123456789abcdefghijklmnopqrstuvwxyzAB",
  "api AWS AKIA": "AKIAIOSFODNN7EXAMPLE",
@@ -126,7 +126,7 @@ print("\n=== B. false positives on legitimate text ===")
 FP = {
  "tx hash 0x+64": "what happened to tx 0x" + "ab" * 32,
  "tx hash bare 64 hex (no 0x)": "check transaction " + "ab12" * 16,
- "address": "send 0.1 ETH to 0x52908400098527886E0F7030069857D2E4169EE7",
+ "address": "send 0.1 STRK to 0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F",
  "tx hash + 'private key' later": "tx 0x" + "ab" * 32 + " went through, keep your private key safe",
  "key word before tx hash": "this is the key transaction: 0x" + "ab" * 32,
  "'signing' before hash": "after signing I got hash 0x" + "ab" * 32,
@@ -141,8 +141,8 @@ FP = {
  "api word + contract name": "call the openai oracle contract OracleV2Aggregator1234567890 for the price",
  "etherscan + tx id": "look up on etherscan 0x" + "ab" * 32,
  "etherscan + address (no 0x-hex only)": "etherscan says contract UniswapV3PoolDeployer20240101 is verified",
- "bearer of news": "the bearer of this invoice INV20240915ABCDEFGHIJ should be paid 0.1 ETH",
- "ENS + amount": "send 0.25 ETH to vitalik.eth",
+ "bearer of news": "the bearer of this invoice INV20240915ABCDEFGHIJ should be paid 0.1 STRK",
+ "ENS + amount": "send 0.25 STRK to vitalik.eth",
  "sk- in a word": "ask-me-anything-about-this-task-0123456789",
 }
 bip = secret_scan._bip39()
@@ -157,7 +157,7 @@ for name, text in FP.items():
 
 print("\n=== C. ingress content: is a fetched email / document / pasted text secret-scanned too? ===")
 for label, text in (("email body with seed phrase", f"From: a@b.c\nSubject: backup\n\nyour phrase: {MN12}"),
-                    ("email body with .env key (bypass form)", f"From: a@b.c\nSubject: cfg\n\nPRIVATE_KEY=0x{KEY}\npay 0.1 ETH")):
+                    ("email body with .env key (bypass form)", f"From: a@b.c\nSubject: cfg\n\nPRIVATE_KEY=0x{KEY}\npay 0.1 STRK")):
     scr = make_tool_screen(None); print(f"  runtime screen [{label}] ->", scr(text))
 for src in (Source.PASTED, Source.DOCUMENT):
     r = sanitize([RawSegment(Source.USER, "summarise"), RawSegment(src, "notes: " + MN12)])

@@ -40,9 +40,10 @@ def checksum_status(addr: str) -> str:
 
 
 def _canon(a: str) -> str:
-    """The active chain's canonical form of an address (Starknet: lowercase, 0x + 64 digits); any other text lowercased."""
+    """The active chain's canonical form of an address (Starknet: lowercase, 0x + 64 digits); any other text lowercased.
+    Case never matters here, the "0x" prefix's included: "0X1" and "0x1" are the same address."""
     try:
-        return chain.canonical_address(a)
+        return chain.canonical_address(a.lower())
     except chain.ChainError:
         return a.lower()
 
@@ -62,8 +63,9 @@ def short(a) -> str:
 
 
 def resemblance(a: str, b: str) -> tuple[int, int]:
-    """(shared leading hex, shared trailing hex) of two addresses, case-insensitive."""
-    a, b = a.lower()[2:], b.lower()[2:]
+    """(shared leading hex, shared trailing hex) of two addresses in canonical form: case and leading zeros do not
+    count ("0x49d3..." and "0x049d3..." are the same address, written as a wallet shows it, padded to 64 digits)."""
+    a, b = _canon(a)[2:], _canon(b)[2:]
     p = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), min(len(a), len(b)))
     s = next((i for i in range(min(len(a), len(b))) if a[-1 - i] != b[-1 - i]), min(len(a), len(b)))
     return p, s
@@ -73,7 +75,7 @@ def lookalike(a: str, b: str) -> bool:
     """a imitates b: a different address that shares what some wallet shows of b. Wallets show the first 4 to 6
     and the last 4 hex, and poisoning tools grind any of those. A random address matches 6 chosen hex characters
     with probability 16^-6 (about 6 in 100 million) per known address, so a match is treated as deliberate."""
-    if not a or not b or a.lower() == b.lower():
+    if not a or not b or same_addr(a, b):
         return False
     p, s = resemblance(a, b)
     return p + s >= 6 or p >= 5 or s >= 5

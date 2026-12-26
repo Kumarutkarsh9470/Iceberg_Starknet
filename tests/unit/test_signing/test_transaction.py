@@ -17,13 +17,13 @@ from core import Address, Wei
 
 def test_validated_tx_valid():
     """MM1: valid transaction."""
-    addr = Address("0x52908400098527886E0F7030069857D2E4169EE7")
+    addr = Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F")
     tx = ValidatedTransaction(
         to=addr,
         value_wei=Wei(10**18),
         chain_id=1,
     )
-    assert str(tx.to).lower() == "0x52908400098527886e0f7030069857d2e4169ee7"
+    assert str(tx.to).lower() == "0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f"
     assert tx.value_wei.value == 10**18
     assert tx.chain_id == 1
 
@@ -31,7 +31,7 @@ def test_validated_tx_valid():
 def test_validated_tx_default_data():
     """MM2: default data is '0x'."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -41,7 +41,7 @@ def test_validated_tx_default_data():
 def test_validated_tx_with_data():
     """MM3: transaction with calldata."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
         data="0xabcd1234",
@@ -62,7 +62,7 @@ def test_validated_tx_zero_value():
     """MM5: zero value rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(0),
             chain_id=1,
         )
@@ -75,7 +75,7 @@ def test_validated_tx_negative_value():
     """MM6: negative value rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(-1),
             chain_id=1,
         )
@@ -88,7 +88,7 @@ def test_validated_tx_zero_chain_id():
     """MM7: zero chain_id rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=0,
         )
@@ -101,7 +101,7 @@ def test_validated_tx_negative_chain_id():
     """MM8: negative chain_id rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=-1,
         )
@@ -114,7 +114,7 @@ def test_validated_tx_invalid_data_format():
     """MM9: data not starting with 0x rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=1,
             data="abcd",
@@ -128,7 +128,7 @@ def test_validated_tx_odd_length_data():
     """MM10: odd-length hex data rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=1,
             data="0xabc",
@@ -142,7 +142,7 @@ def test_validated_tx_non_hex_data():
     """MM11: non-hex characters in data rejected."""
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=1,
             data="0xgggg",
@@ -157,7 +157,7 @@ def test_validated_tx_too_large_data():
     from signing.transaction import MAX_DATA_HEX_BYTES
     try:
         ValidatedTransaction(
-            to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+            to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
             value_wei=Wei(10**18),
             chain_id=1,
             data="0x" + "ff" * (MAX_DATA_HEX_BYTES + 1),
@@ -170,7 +170,7 @@ def test_validated_tx_too_large_data():
 def test_validated_tx_frozen():
     """MM13: ValidatedTransaction is frozen."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -182,7 +182,7 @@ def test_validated_tx_frozen():
 def test_validated_tx_digest():
     """MM14: digest is a 64-char hex string."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -194,12 +194,12 @@ def test_validated_tx_digest():
 def test_validated_tx_digest_deterministic():
     """MM15: digest is deterministic."""
     tx1 = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
     tx2 = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -208,7 +208,7 @@ def test_validated_tx_digest_deterministic():
 
 def test_validated_tx_rpc_params():
     """MM16: rpc_params returns correct EIP-1193 format."""
-    addr = Address("0x52908400098527886E0F7030069857D2E4169EE7")
+    addr = Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F")
     tx = ValidatedTransaction(
         to=addr,
         value_wei=Wei(10**18),
@@ -216,7 +216,7 @@ def test_validated_tx_rpc_params():
         data="0xabcd",
     )
     params = tx.rpc_params()
-    assert params["to"].lower() == "0x52908400098527886e0f7030069857d2e4169ee7"
+    assert params["to"].lower() == "0x0171d2c9853ececab90cc976f5070432e6a9804d4e768f7eaf785b9534c6db1f"
     assert params["value"] == "0xde0b6b3a7640000"
     assert params["chainId"] == "0x1"
     assert params["data"] == "0xabcd"
@@ -227,7 +227,7 @@ def test_validated_tx_rpc_params():
 def test_approved_tx_minted():
     """MM17: minted ApprovedTransaction is valid."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -240,7 +240,7 @@ def test_approved_tx_minted():
 def test_approved_tx_digest_match():
     """MM18: ApprovedTransaction digest matches tx.digest()."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -251,7 +251,7 @@ def test_approved_tx_digest_match():
 def test_approved_tx_cannot_construct_directly():
     """MM19: direct construction without seal fails."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -265,7 +265,7 @@ def test_approved_tx_cannot_construct_directly():
 def test_approved_tx_digest_mismatch():
     """MM20: digest mismatch rejected."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -281,7 +281,7 @@ def test_approved_tx_digest_mismatch():
 def test_approved_tx_tampered():
     """MM21: tampered ApprovedTransaction fails verify."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )
@@ -297,7 +297,7 @@ def test_approved_tx_tampered():
 def test_approved_tx_frozen():
     """MM22: ApprovedTransaction is frozen."""
     tx = ValidatedTransaction(
-        to=Address("0x52908400098527886E0F7030069857D2E4169EE7"),
+        to=Address("0x0171D2C9853ECECAB90CC976F5070432E6A9804D4E768F7EAF785B9534C6DB1F"),
         value_wei=Wei(10**18),
         chain_id=1,
     )

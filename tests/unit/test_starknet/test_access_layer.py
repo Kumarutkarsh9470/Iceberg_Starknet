@@ -1,6 +1,6 @@
 """The access layer on Starknet Sepolia: what the reader takes as an asset or a network, the pinned registry, the
-transfer the B build writes, and capability gating. Ethereum Sepolia (the default) is covered by the rest of the suite;
-the tests here switch the active chain and switch it back."""
+transfer the B build writes, and capability gating. Starknet Sepolia is the only chain this build serves; Ethereum is
+only a network a request may name, which is refused."""
 from types import SimpleNamespace as NS
 
 import pytest
@@ -36,10 +36,9 @@ def test_reader_takes_starknet_asset_words(starknet):
     assert _amount("send 5 gwei to bob")["asset"] is None
 
 
-def test_ethereum_reader_does_not_take_starknet_words():
-    assert chain.active().key == "ethereum-sepolia"
-    assert _amount("send 5 STRK to bob")["asset"] is None
-    assert _amount("send 5 gwei to bob")["asset"] == "ETH"
+def test_ethereum_units_are_no_asset_here(starknet):
+    assert _amount("send 5 gwei to bob")["asset"] is None
+    assert _amount("send 5 wei to bob")["asset"] is None
 
 
 def test_network_names_follow_the_chain(starknet):
@@ -49,8 +48,7 @@ def test_network_names_follow_the_chain(starknet):
     assert intent.read("send 5 STRK to bob on starknet sepolia", [])["chain"] == STARKNET_SEPOLIA
     assert intent.read("send 5 STRK to bob on sepolia", [])["chain"] == STARKNET_SEPOLIA
     assert intent.read("send 5 STRK to bob on base", [])["chain"] == 8453       # never this session's: A8 refuses
-    chain.set_active("ethereum-sepolia")
-    assert intent.read("send 5 ETH to bob on sepolia", [])["chain"] == 11155111
+    assert intent.read("send 5 ETH to bob on ethereum", [])["chain"] == 11155111     # named, not served: A8 refuses
 
 
 def test_words_follow_the_chain(starknet):
@@ -64,9 +62,6 @@ def test_words_follow_the_chain(starknet):
     assert dict(thread.UNIT_CANON) == {"strk": "STRK", "eth": "ETH", "ether": "ETH", "fri": "fri"}
     assert world.unit_example() == "20 STRK, 20 fri and 20 ETH"
     assert world.balance_choice() == "your ETH or your STRK"
-    chain.set_active("ethereum-sepolia")
-    assert world.unit_example() == "20 ETH, 20 wei and 20 USDC"
-    assert world.balance_choice() == "your USDC or your ETH"
 
 
 def test_registry_matches_the_signer_tokens():
@@ -154,13 +149,11 @@ def test_capabilities_follow_the_chain(starknet):
     from security import capabilities
     swap = [Segment(Source.USER, "swap 1 STRK for ETH")]
     said, detail = capabilities.refusal(capabilities.issue(swap), "prepare_swap", swap)
-    assert "swaps are not available on Starknet Sepolia" in said and "swap" in detail
+    assert said.startswith("Nothing was done") and "no family for tool 'prepare_swap'" in detail     # not a tool here
     send = [Segment(Source.USER, "send 1 STRK to bob")]
     assert capabilities.refusal(capabilities.issue(send), "send_transaction", send) is None
     freeze = [Segment(Source.USER, "freeze my wallet")]
     assert capabilities.refusal(capabilities.issue(freeze), "freeze_wallet", freeze) is None
-    chain.set_active("ethereum-sepolia")
-    assert capabilities.refusal(capabilities.issue(swap), "prepare_swap", swap) is None
 
 
 def test_a_bare_strk_amount_asks_for_the_pay_capability(starknet):

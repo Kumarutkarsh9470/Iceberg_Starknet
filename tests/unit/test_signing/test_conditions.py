@@ -13,10 +13,10 @@ from signing.conditions import (
     PolicyError, make_resolver, parse_condition, to_cedar,
 )
 
-ETH = 10 ** 18
-BOB = parse_address("0x" + "b0" * 20)
-ALICE = parse_address("0x" + "a1" * 20)
-CHARLIE = parse_address("0x" + "c2" * 20)
+STRK = 10 ** 18
+BOB = parse_address("0x00" + "b0" * 31)
+ALICE = parse_address("0x00" + "a1" * 31)
+CHARLIE = parse_address("0x00" + "c2" * 31)
 CONTACTS = {"bob": BOB, "alice": ALICE}
 RESOLVER = make_resolver(CONTACTS)
 
@@ -36,7 +36,7 @@ def cond_json(src, field, op, value):
 
 def test_resolver_address():
     """C1: resolve a raw address string."""
-    addr = RESOLVER({"address": "0xb0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"}, "test")
+    addr = RESOLVER({"address": "0x00" + "b0" * 31}, "test")
     assert addr == BOB
 
 
@@ -80,14 +80,14 @@ def test_resolver_wrong_kind():
 
 def test_cond_is_frozen():
     """C7: Cond is a frozen dataclass."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     with pytest.raises(Exception):
         c.op = "neq"
 
 
 def test_cond_sort_key():
     """C8: sort_key produces stable JSON string."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     k = c.sort_key()
     assert isinstance(k, str)
     parsed = json.loads(k)
@@ -96,14 +96,14 @@ def test_cond_sort_key():
 
 def test_cond_describe_address():
     """C9: describe() for address condition."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
-    assert "0xb0b0" in c.describe()
+    c = cond("transaction", "to", "eq", "address", BOB)
+    assert "0x00b0b0" in c.describe()
     assert "=" in c.describe()
 
 
 def test_cond_describe_amount():
     """C10: describe() for amount condition."""
-    c = cond("ethereum_transaction", "value", "lte", "amount", Wei(ETH))
+    c = cond("transaction", "value", "lte", "amount", Wei(STRK))
     assert "amount" in c.describe().lower()
 
 
@@ -116,10 +116,10 @@ def test_cond_describe_reference():
 
 def test_cond_to_json():
     """C12: to_json() produces the canonical format."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     j = c.to_json()
     assert j == {
-        "field_source": "ethereum_transaction",
+        "field_source": "transaction",
         "field": "to",
         "operator": "eq",
         "value": {"address": str(BOB)},
@@ -130,7 +130,7 @@ def test_cond_to_json():
 
 def test_parse_condition_address_eq():
     """C13: parse a simple address equality condition."""
-    c = parse_condition(cond_json("ethereum_transaction", "to", "eq", {"address": str(BOB)}), "test", RESOLVER)
+    c = parse_condition(cond_json("transaction", "to", "eq", {"address": str(BOB)}), "test", RESOLVER)
     assert c.field == "to"
     assert c.op == "eq"
     assert c.kind == "address"
@@ -139,7 +139,7 @@ def test_parse_condition_address_eq():
 
 def test_parse_condition_address_in():
     """C14: parse an address_list in condition."""
-    c = parse_condition(cond_json("ethereum_transaction", "to", "in", [
+    c = parse_condition(cond_json("transaction", "to", "in", [
         {"address": str(BOB)}, {"address": str(ALICE)}
     ]), "test", RESOLVER)
     assert c.kind == "address_list"
@@ -148,8 +148,8 @@ def test_parse_condition_address_in():
 
 def test_parse_condition_amount_lte():
     """C15: parse an amount condition."""
-    c = parse_condition(cond_json("ethereum_transaction", "value", "lte", {
-        "amount": "1000000000", "unit": "wei"
+    c = parse_condition(cond_json("transaction", "value", "lte", {
+        "amount": "1000000000", "unit": "fri"
     }), "test", RESOLVER)
     assert c.kind == "amount"
     assert c.value.value == Wei(1000000000).value
@@ -157,7 +157,7 @@ def test_parse_condition_amount_lte():
 
 def test_parse_condition_int_eq():
     """C16: parse an int condition."""
-    c = parse_condition(cond_json("ethereum_transaction", "chain_id", "eq", 1), "test", RESOLVER)
+    c = parse_condition(cond_json("transaction", "chain_id", "eq", 1), "test", RESOLVER)
     assert c.kind == "int"
     assert c.value == 1
 
@@ -171,7 +171,7 @@ def test_parse_condition_reference():
 
 def test_parse_condition_contact_resolution():
     """C18: contact names resolved to addresses in address_list."""
-    c = parse_condition(cond_json("ethereum_transaction", "to", "in", [
+    c = parse_condition(cond_json("transaction", "to", "in", [
         {"contact": "bob"}
     ]), "test", RESOLVER)
     assert BOB in c.value
@@ -182,66 +182,66 @@ def test_parse_condition_contact_resolution():
 def test_parse_condition_wrong_keys():
     """C19: condition must have exactly the four required keys."""
     with pytest.raises(PolicyError, match="exactly"):
-        parse_condition({"field_source": "ethereum_transaction", "field": "to"}, "test", RESOLVER)
+        parse_condition({"field_source": "transaction", "field": "to"}, "test", RESOLVER)
     with pytest.raises(PolicyError, match="exactly"):
-        parse_condition({"field_source": "ethereum_transaction", "field": "to", "operator": "eq", "value": 1, "extra": 1}, "test", RESOLVER)
+        parse_condition({"field_source": "transaction", "field": "to", "operator": "eq", "value": 1, "extra": 1}, "test", RESOLVER)
 
 
 def test_parse_condition_unknown_field():
     """C20: unknown field raises PolicyError."""
     with pytest.raises(PolicyError, match="unknown field"):
-        parse_condition(cond_json("ethereum_transaction", "nonexistent", "eq", 1), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "nonexistent", "eq", 1), "test", RESOLVER)
 
 
 def test_parse_condition_operator_not_allowed():
     """C21: operator not allowed on field raises PolicyError."""
     with pytest.raises(PolicyError, match="not allowed"):
-        parse_condition(cond_json("ethereum_transaction", "to", "lt", {"address": str(BOB)}), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "to", "lt", {"address": str(BOB)}), "test", RESOLVER)
 
 
 def test_parse_condition_int_out_of_range():
     """C22: int value outside valid range raises PolicyError."""
     with pytest.raises(PolicyError, match="must be a whole number"):
-        parse_condition(cond_json("ethereum_transaction", "chain_id", "eq", -1), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "chain_id", "eq", -1), "test", RESOLVER)
     with pytest.raises(PolicyError, match="must be a whole number"):
         parse_condition(cond_json("system", "hour_utc", "eq", 25), "test", RESOLVER)
 
 
 def test_parse_condition_amount_not_whole_gwei():
-    """C23: amount that is not a whole gwei raises PolicyError."""
-    with pytest.raises(PolicyError, match="not a whole number of gwei"):
-        parse_condition(cond_json("ethereum_transaction", "value", "lte", {
-            "amount": "1500000000", "unit": "wei"
+    """C23: an amount finer than the Cedar unit (10**9 fri) raises PolicyError."""
+    with pytest.raises(PolicyError, match="is finer than"):
+        parse_condition(cond_json("transaction", "value", "lte", {
+            "amount": "1500000000", "unit": "fri"
         }), "test", RESOLVER)
 
 
 def test_parse_condition_amount_too_large():
     """C24: amount exceeding Cedar long max raises PolicyError."""
     with pytest.raises(PolicyError, match="too large"):
-        parse_condition(cond_json("ethereum_transaction", "value", "lte", {
-            "amount": str((CEDAR_LONG_MAX + 1) * GWEI), "unit": "wei"
+        parse_condition(cond_json("transaction", "value", "lte", {
+            "amount": str((CEDAR_LONG_MAX + 1) * GWEI), "unit": "fri"
         }), "test", RESOLVER)
 
 
 def test_parse_condition_invalid_amount_format():
     """C25: amount with wrong structure raises PolicyError."""
     with pytest.raises(PolicyError, match="amount must be"):
-        parse_condition(cond_json("ethereum_transaction", "value", "lte", {"amount": "1 ETH"}), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "value", "lte", {"amount": "1 STRK"}), "test", RESOLVER)
     with pytest.raises(PolicyError):
-        parse_condition(cond_json("ethereum_transaction", "value", "lte", {"amount": "1", "unit": "BTC"}), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "value", "lte", {"amount": "1", "unit": "BTC"}), "test", RESOLVER)
 
 
 def test_parse_condition_empty_list():
     """C26: empty list raises PolicyError."""
     with pytest.raises(PolicyError, match="must be a list"):
-        parse_condition(cond_json("ethereum_transaction", "to", "in", []), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "to", "in", []), "test", RESOLVER)
 
 
 def test_parse_condition_list_too_long():
     """C27: list exceeding MAX_LIST raises PolicyError."""
     from signing.edit_schema import MAX_LIST
     with pytest.raises(PolicyError, match="must be a list"):
-        parse_condition(cond_json("ethereum_transaction", "to", "in", [{"address": str(BOB)}] * (MAX_LIST + 1)), "test", RESOLVER)
+        parse_condition(cond_json("transaction", "to", "in", [{"address": str(BOB)}] * (MAX_LIST + 1)), "test", RESOLVER)
 
 
 def test_parse_condition_unknown_reference_list():
@@ -254,49 +254,49 @@ def test_parse_condition_unknown_reference_list():
 
 def test_cedar_address_eq():
     """C29: address equality compiles to Cedar ==."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     cedar = to_cedar(c)
     assert "eq" in str(cedar) or "==" in str(cedar)
 
 
 def test_cedar_address_neq():
     """C30: address inequality compiles to Cedar !=."""
-    c = cond("ethereum_transaction", "to", "neq", "address", BOB)
+    c = cond("transaction", "to", "neq", "address", BOB)
     cedar = to_cedar(c)
     assert "neq" in str(cedar) or "!=" in str(cedar)
 
 
 def test_cedar_address_in():
     """C31: address_list in compiles to Cedar contains."""
-    c = cond("ethereum_transaction", "to", "in", "address_list", (BOB, ALICE))
+    c = cond("transaction", "to", "in", "address_list", (BOB, ALICE))
     cedar = to_cedar(c)
     assert "contains" in str(cedar)
 
 
 def test_cedar_address_not_in():
     """C32: address_list not_in compiles to Cedar !contains."""
-    c = cond("ethereum_transaction", "to", "not_in", "address_list", (BOB, ALICE))
+    c = cond("transaction", "to", "not_in", "address_list", (BOB, ALICE))
     cedar = to_cedar(c)
     assert "!" in str(cedar)
 
 
 def test_cedar_amount_lte():
     """C33: amount lte compiles to ceil comparison."""
-    c = cond("ethereum_transaction", "value", "lte", "amount", Wei(ETH))
+    c = cond("transaction", "value", "lte", "amount", Wei(STRK))
     cedar = to_cedar(c)
     assert "ceil" in str(cedar) or "ceil_gwei" in str(cedar)
 
 
 def test_cedar_amount_gte():
     """C34: amount gte compiles to floor comparison."""
-    c = cond("ethereum_transaction", "value", "gte", "amount", Wei(ETH))
+    c = cond("transaction", "value", "gte", "amount", Wei(STRK))
     cedar = to_cedar(c)
     assert "floor" in str(cedar) or "floor_gwei" in str(cedar)
 
 
 def test_cedar_amount_eq():
     """C35: amount eq compiles to both ceil and floor equality."""
-    c = cond("ethereum_transaction", "value", "eq", "amount", Wei(ETH))
+    c = cond("transaction", "value", "eq", "amount", Wei(STRK))
     cedar = to_cedar(c)
     assert "&&" in str(cedar)
     assert "ceil" in str(cedar) and "floor" in str(cedar)
@@ -311,7 +311,7 @@ def test_cedar_reference_contacts():
 
 def test_cedar_int_eq():
     """C37: int equality compiles correctly."""
-    c = cond("ethereum_transaction", "chain_id", "eq", "int", 1)
+    c = cond("transaction", "chain_id", "eq", "int", 1)
     cedar = to_cedar(c)
     assert "eq" in str(cedar) or "==" in str(cedar)
 
@@ -343,9 +343,9 @@ def test_op_words_complete():
 
 def test_field_words_complete():
     """C42: FIELD_WORDS maps all known fields to display words."""
-    assert ("ethereum_transaction", "to") in FIELD_WORDS
-    assert ("ethereum_transaction", "value") in FIELD_WORDS
-    assert ("ethereum_transaction", "chain_id") in FIELD_WORDS
+    assert ("transaction", "to") in FIELD_WORDS
+    assert ("transaction", "value") in FIELD_WORDS
+    assert ("transaction", "chain_id") in FIELD_WORDS
     assert ("system", "hour_utc") in FIELD_WORDS
     assert ("system", "spent_24h") in FIELD_WORDS
 
@@ -364,18 +364,18 @@ def test_cedar_long_max():
 
 def test_value_json_address():
     """C45: address value serializes to {address: str}."""
-    c = cond("ethereum_transaction", "to", "eq", "address", BOB)
+    c = cond("transaction", "to", "eq", "address", BOB)
     from signing.conditions import _value_json
     v = _value_json(c)
     assert v == {"address": str(BOB)}
 
 
 def test_value_json_amount():
-    """C46: amount value serializes to {amount: str, unit: "wei"}."""
-    c = cond("ethereum_transaction", "value", "lte", "amount", Wei(ETH))
+    """C46: amount value serializes to {amount: str, unit: "fri"}."""
+    c = cond("transaction", "value", "lte", "amount", Wei(STRK))
     from signing.conditions import _value_json
     v = _value_json(c)
-    assert v == {"amount": "1000000000000000000", "unit": "wei"}
+    assert v == {"amount": "1000000000000000000", "unit": "fri"}
 
 
 def test_value_json_reference():
@@ -388,7 +388,7 @@ def test_value_json_reference():
 
 def test_value_json_int_list():
     """C48: int_list value serializes as list."""
-    c = cond("ethereum_transaction", "chain_id", "in", "int_list", (1, 10, 5))
+    c = cond("transaction", "chain_id", "in", "int_list", (1, 10, 5))
     from signing.conditions import _value_json
     v = _value_json(c)
     assert v == [1, 10, 5]  # stored in original order
@@ -396,7 +396,7 @@ def test_value_json_int_list():
 
 def test_value_json_address_list():
     """C49: address_list value serializes as list of {address: str}."""
-    c = cond("ethereum_transaction", "to", "in", "address_list", (ALICE, BOB))
+    c = cond("transaction", "to", "in", "address_list", (ALICE, BOB))
     from signing.conditions import _value_json
     v = _value_json(c)
     assert len(v) == 2

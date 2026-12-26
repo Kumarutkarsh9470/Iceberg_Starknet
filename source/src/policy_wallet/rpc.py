@@ -78,7 +78,7 @@ def record_requests(sink: list):
 
 # One operation's reads at one block (RPC spec 3.1): (handler URL, block number, block hash) while Rpc.pinned() is
 # active, else None. A context variable for the same reason as _recorder.
-# Loopback endpoints that answered crawler_leaseSnapshot with "method not found" (a plain node such as anvil, not
+# Loopback endpoints that answered crawler_leaseSnapshot with "method not found" (a plain node, not
 # the RPC Handler): not asked again, so each operation does not spend a request on the probe.
 _NO_LEASES: set[str] = set()
 _pin: contextvars.ContextVar[tuple[str, int, str] | None] = contextvars.ContextVar("iceberg_rpc_pin", default=None)
@@ -106,15 +106,33 @@ def _pinned_params(url: str, method: str, params):
     return [*params[:index], block]
 
 
+def _starknet_about(method: str, p: list) -> str:
+    """What one Starknet request tells whoever answers it: the contract, account or transaction it names. The block
+    id ("latest", {"block_number": n}) comes first in several methods and is not what the request is about."""
+    if method == "starknet_addInvokeTransaction":
+        return "the signed transaction"
+    if method in ("starknet_estimateFee", "starknet_simulateTransactions"):
+        return "a dry run of the transaction"
+    if method == "starknet_call" and p and isinstance(p[0], dict):
+        return f"call to {p[0].get('contract_address')}"
+    if method == "starknet_getStorageProof" and len(p) > 2 and isinstance(p[2], list):
+        return "proof of " + ", ".join(str(a) for a in p[2])
+    if method == "starknet_getEvents" and p and isinstance(p[0], dict):
+        return f"events of {p[0].get('address')}"
+    if method.startswith("starknet_getBlock"):
+        return f"block {p[0]}" if p and isinstance(p[0], str) else "a block"
+    return next((x for x in p if isinstance(x, str) and x.startswith("0x")), "")
+
+
 def _about(method: str, params) -> str:
     """What one request tells whoever answers it, in a few words."""
     p = params if isinstance(params, list) else []
+    if method.startswith("starknet_"):
+        return _starknet_about(method, p)
     first = p[0] if p else None
     if method in ("eth_call", "eth_estimateGas", "eth_createAccessList") and isinstance(first, dict):
         what = f"call to {first.get('to') or 'a new contract'}"
         return f"{what} from {first['from']}" if first.get("from") else what
-    if method == "eth_sendRawTransaction":
-        return "the signed transaction"
     if method == "eth_getLogs" and isinstance(first, dict):
         return f"event logs of {first.get('address')}"
     if method in ("eth_getBlockByNumber", "eth_getBlockByHash", "eth_getBlockReceipts", "eth_feeHistory"):
@@ -190,10 +208,10 @@ class RpcError(Exception):
         self.data = data
         self.code = code             # the JSON-RPC error code, when the node sent one
         # True: the request may have reached the node but no usable answer came back (HTTP error, timeout,
-        # connection drop, malformed reply). For eth_sendRawTransaction that means "maybe broadcast".
+        # connection drop, malformed reply). For starknet_addInvokeTransaction that means "maybe broadcast".
         self.transport = transport
         # True: the connection (DNS, TCP, TLS) never opened after every retry, so the request was NOT sent.
-        # For eth_sendRawTransaction that means "certainly not broadcast". Never set together with transport.
+        # For starknet_addInvokeTransaction that means "certainly not broadcast". Never set together with transport.
         self.unreached = unreached
 
     @property
@@ -336,7 +354,7 @@ class Rpc:
         """POST `body` on the kept-alive connection; the reply body. Raises what urllib would (HTTPError for a status
         of 400+, URLError for a socket failure), so _post treats both paths alike. A reused connection the server
         had already closed (nothing of this request was handled) is replaced once and the request sent again: safe
-        for every call, eth_sendRawTransaction included (same signed bytes, same nonce)."""
+        for every call, starknet_addInvokeTransaction included (same signed transaction, same nonce)."""
         parts = urllib.parse.urlsplit(self.url)
         target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         headers = self._headers()
@@ -473,8 +491,8 @@ class Rpc:
         body = json.dumps(message).encode()
         req = urllib.request.Request(self.url, data=body, headers=self._headers())
         # A 429 means the provider refused the request before handling it, and a connection that never opened
-        # carried nothing, so resending the same body is safe in both cases, including eth_sendRawTransaction
-        # (same signed bytes, same nonce). A timeout AFTER the connection opened is never retried here.
+        # carried nothing, so resending the same body is safe in both cases, including starknet_addInvokeTransaction
+        # (same signed transaction, same nonce). A timeout AFTER the connection opened is never retried here.
         limited = unopened = 0
         local = is_loopback(self._host())
         while True:

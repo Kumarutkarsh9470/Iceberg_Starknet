@@ -4,7 +4,7 @@ One row per check, grouped by stage folder (`checks/<stage>/<id>_<name>.py`). Ea
 
 **Semantics.** Verdicts are v2's (ALLOW/FLAG/CLARIFY/REJECT). `Depends on` = if that check ended CLARIFY or REJECT, this check is not evaluated and shows NA ('not evaluated: X must be resolved first'); FLAG/BLOCK/INFO/PASS/NA never skip anything, and a skipped node does not itself skip its dependents. `Reads` = ordering only, never skips. Switch: `dag.models.SKIP_DEPENDENTS`.
 
-**Why only these edges.** Edges were added only where the full 1183-case corpus gives identical verdict, tier, tier reasons, reason codes, questions, reply, review digest and transactions to v2 (`tests/golden_master`, relaxed test). Edges that looked logical but changed a decision, and so are not declared: R2->R4, R2->R5, R2->R15, I11->R2, and R2->R7/R8 (skipping R7/R8 under an R2 rejection dropped BAD_CHECKSUM and LOOKALIKE_ADDRESS from the reason codes and changed the reply). Review any new edge against both golden-master modes before adding it.
+**Why only these edges.** Edges were added only where the full 1183-case corpus gives identical verdict, tier, tier reasons, reason codes, questions, reply, review digest and transactions to v2 (`tests/golden_master`, relaxed test; retired with the Ethereum path, see Testing). Edges that looked logical but changed a decision, and so are not declared: R2->R4, R2->R5, R2->R15, I11->R2, and R2->R7/R8 (skipping R7/R8 under an R2 rejection dropped BAD_CHECKSUM and LOOKALIKE_ADDRESS from the reason codes and changed the reply). Review any new edge against the validation suite and the tampering test before adding it.
 
 ## Stage E: Envelope (runs before the graph)
 
@@ -118,5 +118,5 @@ Checks whether the model output can be read at all. It runs before the context e
 
 ## Testing
 
-- `tests/golden_master`: strict row-for-row equality with v2 (skipping off) plus decision equality with v2 (skipping on). Snapshots come from unmodified v2_agent; never regenerate them to make a change pass.
+- `tests/golden_master` (retired in the Starknet-only build): it held strict row-for-row equality with v2 (skipping off) plus decision equality with v2 (skipping on), against snapshots of the Ethereum v2_agent. The edges above were accepted against it; it is in the git history. Its tampering property is now `tests/unit/test_starknet/test_access_layer_tampering.py`, on the Starknet presets.
 - `tests/dag`: engine and registry behaviour (cycles, missing dependencies, skip semantics, ablation, the switch).

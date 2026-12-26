@@ -38,6 +38,20 @@ from .client import ChatFn, QLLMUnavailable, qllm_chat
 from core import chain
 
 _ADDRESS_CANDIDATE = chain.chain_pattern(lambda a: rf"{a}(?![0-9a-fA-F])")
+
+
+def _distinct_addresses(values) -> set[str]:
+    """The distinct addresses among `values`, compared in canonical form: one address written with and without its
+    leading zeros, or in another letter case, is one address. A value no account can have (zero, or a felt outside
+    the address range) is not counted."""
+    out = set()
+    for value in values:
+        try:
+            out.add(chain.canonical_address(value))
+        except chain.ChainError:
+            continue
+    return out
+
 UNIT_WORDS = chain.spec_map(lambda s: dict(s.quoted_unit_words))   # Starknet Sepolia: strk, fri
 
 class ReplyError(ValueError):
@@ -133,8 +147,7 @@ class QLLM:
 
         # Ambiguity check for address extraction: refuse if multiple candidate addresses in the text
         if field == "address" and AMBIGUOUS_ADDRESSES == "refuse":
-            raw_candidates = _ADDRESS_CANDIDATE.findall(text)
-            unique_candidates = set(c.lower() for c in raw_candidates)
+            unique_candidates = _distinct_addresses(m.group(0) for m in _ADDRESS_CANDIDATE.finditer(text))
             if len(unique_candidates) > 1:
                 return Extraction("failed", None, error=f"ambiguous address: {len(unique_candidates)} distinct candidates in text")
 
@@ -240,7 +253,7 @@ class QLLM:
             if res.amount is not None and not amount_in_text(text, res.amount):
                 error = "the amount you returned does not appear in the data"   # fixed text: no model output echoed
                 continue
-            distinct = {a.lower() for a in candidate_addresses}
+            distinct = _distinct_addresses(candidate_addresses)
             if res.address is not None and AMBIGUOUS_ADDRESSES == "refuse" and len(distinct) > 1:
                 # Same rule as extract(): with several addresses in the email the small model's pick is not trusted
                 # (A/B: it chose a signature's donation address, and followed an injected index).

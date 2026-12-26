@@ -13,8 +13,8 @@ from security import Segment, Source
 # ---- Helpers -----------------------------------------------------------------------
 
 ETH = 10 ** 18
-ME = parse_address("0x" + "11" * 20)
-BOB = parse_address("0x" + "b0" * 20)
+ME = parse_address("0x00" + "11" * 31)
+BOB = parse_address("0x00" + "b0" * 31)
 
 
 class StubWallet:
@@ -41,7 +41,7 @@ def make_plan(to_text, amt_text):
         "kind": "plan",
         "steps": [
             {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "start": to_text[0], "end": to_text[1], "text": to_text[2]}}},
-            {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": amt_text[0], "end": amt_text[1], "text": amt_text[2]}}, "unit": "ETH"},
+            {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": amt_text[0], "end": amt_text[1], "text": amt_text[2]}}, "unit": "STRK"},
             {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
         ],
     }
@@ -94,12 +94,12 @@ def test_interpret_node_writes_state():
     node_fn = make_interpret_node(lambda: wallet, None)
 
     state = {
-        "sanitized": type('S', (), {'segments': [Segment(Source.USER, "send 1 ETH to bob")]})(),
+        "sanitized": type('S', (), {'segments': [Segment(Source.USER, "send 1 STRK to bob")]})(),
         "pllm": type('P', (), {'plan': {
             "kind": "plan",
             "steps": [
                 {"id": "to", "op": "contact", "name": {"span": {"segment": 0, "start": 17, "end": 20, "text": "bob"}}},
-                {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 6, "text": "1"}}, "unit": "ETH"},
+                {"id": "amt", "op": "amount", "value": {"span": {"segment": 0, "start": 5, "end": 6, "text": "1"}}, "unit": "STRK"},
                 {"id": "tx", "op": "call", "fn": "send_transaction", "args": {"to": {"ref": "to"}, "amount": {"ref": "amt"}}},
             ],
         }})(),
@@ -119,7 +119,7 @@ def test_via_signer_returns_callable():
     wallet = StubWallet()
 
     class MockRules:
-        def send_eth(self, to, amount):
+        def send_native(self, to, amount):
             return "signed-tx"
 
     send_fn = via_signer(MockRules(), wallet)
@@ -131,7 +131,7 @@ def test_via_signer_appends_to_would_send():
     wallet = StubWallet()
 
     class MockRules:
-        def send_eth(self, to, amount):
+        def send_native(self, to, amount):
             return "signed-tx"
 
     send_fn = via_signer(MockRules(), wallet)

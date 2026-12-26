@@ -26,7 +26,7 @@ def _labeled(value):
     return Labeled(value, frozenset({Label.USER}))
 
 
-@pytest.mark.parametrize("key, symbol", [("starknet-sepolia", "STRK"), ("ethereum-sepolia", "ETH")])
+@pytest.mark.parametrize("key, symbol", [("starknet-sepolia", "STRK")])
 def test_a_displayed_amount_is_in_the_native_asset(key, symbol):
     previous = chain.set_active(key)
     try:

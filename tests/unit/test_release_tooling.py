@@ -72,11 +72,11 @@ def test_keygen_never_overwrites(tmp_path, monkeypatch):
     assert key.read_text() == "existing"
 
 
-def test_sbom_lists_python_rust_and_node_dependencies_from_the_locks():
+def test_sbom_lists_python_and_rust_dependencies_from_the_locks():
     bom = sbom.build()
     assert bom["bomFormat"] == "CycloneDX" and bom["specVersion"] == "1.5"
     purls = {c.get("purl", "").split("/")[0] for c in bom["components"]}
-    assert {"pkg:pypi", "pkg:cargo", "pkg:npm"} <= purls
+    assert {"pkg:pypi", "pkg:cargo"} <= purls and "pkg:npm" not in purls   # the app ships no Node package
     cargo = [c for c in bom["components"] if c.get("purl", "").startswith("pkg:cargo/iced@")]
     assert cargo, "the app's Rust dependencies are listed"
     pinned = [c for c in bom["components"] if c.get("purl", "").startswith("pkg:cargo/") and c.get("hashes")]

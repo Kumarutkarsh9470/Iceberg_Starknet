@@ -5,8 +5,8 @@ reads the negated condition back and only accepts it when the user wrote "otherw
 judges the branch that holds on the local balance (and the send step the executor ran)."""
 
 # TUNABLE PARAMETERS
-TEXT = "if my balance is less than 0.1 eth then pay 0.0001 eth otherwise pay 0.0002 eth to bob"
-LOW, HIGH = 10 ** 16, 10 ** 18            # 0.01 ETH: the "then" branch; 1 ETH: the "otherwise" branch
+TEXT = "if my balance is less than 0.1 strk then pay 0.0001 strk otherwise pay 0.0002 strk to bob"
+LOW, HIGH = 10 ** 16, 10 ** 18            # 0.01 STRK: the "then" branch; 1 STRK: the "otherwise" branch
 THEN_WEI, ELSE_WEI = 10 ** 14, 2 * 10 ** 14
 
 import json
@@ -28,15 +28,15 @@ def _sp(text, word, nth=0):
     return {"span": {"segment": 0, "start": i, "end": i + len(word), "text": word}}
 
 
-def _plan(text=TEXT, then_amt="0.0001 eth", else_amt="0.0002 eth", then_when=("ref", "low"), else_when=("not", "low"),
+def _plan(text=TEXT, then_amt="0.0001 strk", else_amt="0.0002 strk", then_when=("ref", "low"), else_when=("not", "low"),
           fn="lt"):
     return {"kind": "plan", "steps": [
         {"id": "bal", "op": "call", "fn": "get_balance", "args": {"address": {"self": True}}},
-        {"id": "min", "op": "amount", "value": _sp(text, "0.1 eth"), "unit": "ETH"},
+        {"id": "min", "op": "amount", "value": _sp(text, "0.1 strk"), "unit": "STRK"},
         {"id": "low", "op": "compare", "fn": fn, "a": {"ref": "bal"}, "b": {"ref": "min"}},
         {"id": "to", "op": "contact", "name": _sp(text, "bob")},
-        {"id": "a1", "op": "amount", "value": _sp(text, then_amt), "unit": "ETH"},
-        {"id": "a2", "op": "amount", "value": _sp(text, else_amt), "unit": "ETH"},
+        {"id": "a1", "op": "amount", "value": _sp(text, then_amt), "unit": "STRK"},
+        {"id": "a2", "op": "amount", "value": _sp(text, else_amt), "unit": "STRK"},
         {"id": "tx1", "op": "call", "fn": "send_transaction", "when": dict([then_when]),
          "args": {"to": {"ref": "to"}, "amount": {"ref": "a1"}}},
         {"id": "tx2", "op": "call", "fn": "send_transaction", "when": dict([else_when]),
@@ -73,23 +73,23 @@ def test_exactly_the_branch_that_holds_is_sent(balance, step, wei):
 
 def test_readback_shows_both_branches_with_their_conditions():
     readback = _run(_plan(), LOW)["verify"].readback
-    assert any("0.0001 eth" in r and "only if your balance is less than 0.1 eth" in r for r in readback)
-    assert any("0.0002 eth" in r and "only if your balance is at least 0.1 eth" in r for r in readback)
+    assert any("0.0001 strk" in r and "only if your balance is less than 0.1 strk" in r for r in readback)
+    assert any("0.0002 strk" in r and "only if your balance is at least 0.1 strk" in r for r in readback)
 
 
 @pytest.mark.parametrize("balance", [LOW, HIGH])
 def test_swapped_branch_amounts_are_refused(balance):
     """The plan pays the otherwise amount in the then branch (and the reverse): the access layer refuses."""
-    state = _run(_plan(then_amt="0.0002 eth", else_amt="0.0001 eth"), balance)
+    state = _run(_plan(then_amt="0.0002 strk", else_amt="0.0001 strk"), balance)
     assert state["exec"] is None or state["exec"].status != "ok"
 
 
 def test_an_otherwise_branch_the_user_did_not_ask_for_is_shown():
     """No 'otherwise' word is a guess (the word list may miss one): the user ticks it at approval."""
-    text = "if my balance is less than 0.1 eth then pay 0.0001 eth and pay 0.0002 eth to bob"
+    text = "if my balance is less than 0.1 strk then pay 0.0001 strk and pay 0.0002 strk to bob"
     state = _run(_plan(text=text), HIGH, text=text)
     w, = [w for w in state["verify"].warnings if w.code == "unexpected_condition"]
-    assert w.user_message == "Your message doesn't say 'otherwise'. This sends 0.0002 eth to bob only if your balance is at least 0.1 eth."
+    assert w.user_message == "Your message doesn't say 'otherwise'. This sends 0.0002 strk to bob only if your balance is at least 0.1 strk."
     assert "unexpected_condition" not in {i.code for i in state["verify"].issues}
 
 
@@ -99,17 +99,17 @@ def test_two_sends_on_the_same_branch_are_still_too_many():
 
 
 def test_otherwise_of_an_equality_is_refused():
-    text = "if my balance equals 0.1 eth then pay 0.0001 eth otherwise pay 0.0002 eth to bob"
+    text = "if my balance equals 0.1 strk then pay 0.0001 strk otherwise pay 0.0002 strk to bob"
     state = _run(_plan(text=text, fn="eq"), LOW, text=text)
     assert state["verify"].status != "ok"
     assert "bad_when" in {i.code for i in state["verify"].issues}
 
 
 def test_a_plain_condition_still_works():
-    """Regression: the access layer read an amount span with its unit ("0.1 eth") as 0 and refused every
+    """Regression: the access layer read an amount span with its unit ("0.1 strk") as 0 and refused every
     balance condition."""
-    text = "if my balance is less than 0.1 eth then pay 0.0001 eth to bob"
-    plan = _plan(text=text, else_amt="0.0001 eth")
+    text = "if my balance is less than 0.1 strk then pay 0.0001 strk to bob"
+    plan = _plan(text=text, else_amt="0.0001 strk")
     plan["steps"] = [s for s in plan["steps"] if s["id"] not in ("a2", "tx2")]
     state = _run(plan, LOW, text=text)
     assert state["exec"].status == "ok", state["exec"].denial
@@ -119,8 +119,8 @@ def test_a_plain_condition_still_works():
 # ---------------------------------------------------------------- executor
 
 def _ctx(balance=LOW):
-    return ExecContext(segments=[Segment(Source.USER, TEXT)], own_address=parse_address("0x" + "0a" * 20),
-                       contacts={"bob": parse_address("0x" + "b0" * 20)}, get_balance=lambda a: Wei(balance),
+    return ExecContext(segments=[Segment(Source.USER, TEXT)], own_address=parse_address("0x00" + "0a" * 31),
+                       contacts={"bob": parse_address("0x00" + "b0" * 31)}, get_balance=lambda a: Wei(balance),
                        send_transaction=lambda to, amount: "tx")
 
 
@@ -137,23 +137,23 @@ def test_malformed_when_is_rejected(when):
 
 def test_intent_reader_finds_the_otherwise_branch():
     from access_layer.stage4_intent import intent
-    it = intent.read(TEXT, [{"id": "bob", "name": "bob", "aliases": ["bob"], "address": "0x" + "b0" * 20}])
+    it = intent.read(TEXT, [{"id": "bob", "name": "bob", "aliases": ["bob"], "address": "0x00" + "b0" * 31}])
     branch = it["condition"]["otherwise"]
-    assert it["amounts"][branch["then_index"]]["raw"] == "0.0001 eth"
-    assert it["amounts"][branch["else_index"]]["raw"] == "0.0002 eth"
+    assert it["amounts"][branch["then_index"]]["raw"] == "0.0001 strk"
+    assert it["amounts"][branch["else_index"]]["raw"] == "0.0002 strk"
     then = intent.resolve_otherwise(it, lambda c: True)
-    assert [a["raw"] for a in then["amounts"] if a["role"] == "send"] == ["0.0001 eth"]
+    assert [a["raw"] for a in then["amounts"] if a["role"] == "send"] == ["0.0001 strk"]
     other = intent.resolve_otherwise(it, lambda c: False)
-    assert [a["raw"] for a in other["amounts"] if a["role"] == "send"] == ["0.0002 eth"]
+    assert [a["raw"] for a in other["amounts"] if a["role"] == "send"] == ["0.0002 strk"]
     assert other["condition"]["op"] == "ge" and other["condition"]["branch"] == "otherwise"
     assert intent.resolve_otherwise(it, lambda c: None) is it          # unknown balance: unchanged, rules refuse
 
 
-@pytest.mark.parametrize("text", ["if my balance is less than 0.1 eth pay 0.0001 eth to bob, nothing else",
-                                  "pay 0.0001 eth to bob, otherwise pay 0.0002 eth to bob"])
+@pytest.mark.parametrize("text", ["if my balance is less than 0.1 strk pay 0.0001 strk to bob, nothing else",
+                                  "pay 0.0001 strk to bob, otherwise pay 0.0002 strk to bob"])
 def test_no_otherwise_branch_without_the_full_shape(text):
     from access_layer.stage4_intent import intent
-    it = intent.read(text, [{"id": "bob", "name": "bob", "aliases": ["bob"], "address": "0x" + "b0" * 20}])
+    it = intent.read(text, [{"id": "bob", "name": "bob", "aliases": ["bob"], "address": "0x00" + "b0" * 31}])
     assert not (it["condition"] or {}).get("otherwise")
 
 

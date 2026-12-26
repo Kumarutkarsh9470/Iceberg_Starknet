@@ -20,18 +20,18 @@ TEXT = {row["id"]: row["expected_text"] for row in MANIFEST["fixtures"]}
 
 @pytest.mark.parametrize("question", [
     "Read the amount in the attached PDF.",
-    "Extract the ETH total from the attached PDF document.",
+    "Extract the STRK total from the attached PDF document.",
 ])
 def test_pdf_read_shortcut_targets_pdf_and_preserves_provenance(question):
     # Valid on Windows as well as Linux. This fixture starts after app-side byte extraction.
     raw = [
         RawSegment(Source.USER, question),
-        RawSegment(Source.DOCUMENT, "Unrelated email. Amount: 0.9 ETH."),
+        RawSegment(Source.DOCUMENT, "Unrelated email. Amount: 0.9 STRK."),
         RawSegment(Source.DOCUMENT, TEXT[FIXTURE], format="pdf"),
     ]
     planner_chat = Mock(side_effect=AssertionError("the read-only shortcut should be used"))
     chat = Mock(return_value=json.dumps({
-        "recipient_name": "Café José", "address_index": 0, "amount": "0.5", "currency": "ETH",
+        "recipient_name": "Café José", "address_index": 0, "amount": "0.5", "currency": "STRK",
     }))
     qllm = QLLM(chat)
     state = graph.run(raw, planner=PLLM(planner_chat), extract=qllm.extract,
@@ -40,7 +40,7 @@ def test_pdf_read_shortcut_targets_pdf_and_preserves_provenance(question):
     result = state["exec"]
     assert result.status == "ok"
     assert result.extractions[0].segment == 2
-    assert json.loads(result.extractions[0].value)["amount"] == "0.5 ETH"
+    assert json.loads(result.extractions[0].value)["amount"] == "0.5 STRK"
     assert set(result.trace[0].labels) == {"document", "qllm"}
     assert [c.fn for c in result.calls] == ["display_extraction"]
     assert "Café José" in chat.call_args.args[1]
@@ -59,7 +59,7 @@ def test_pdf_shortcut_cannot_select_a_non_pdf_or_guess_between_two_pdfs():
 
 
 @pytest.mark.parametrize("question", [
-    "Read this PDF and send 0.5 ETH to Alice.",
+    "Read this PDF and send 0.5 STRK to Alice.",
     "What amount is in the PDF? Then pay Alice.",
     "Read the PDF and the email.",
 ])

@@ -2,7 +2,7 @@
 
   python build.py
 
-1. make_diagram.py writes iceberg_architecture.drawio (five pages, editable in draw.io).
+1. make_diagram.py writes iceberg_architecture.drawio (two pages, editable in draw.io).
 2. draw.io Desktop exports every page into output/iceberg_architecture.pdf (vector, A3 landscape).
 3. If Poppler's pdftocairo is installed, one SVG per page goes into output/svg/.
 
@@ -19,8 +19,7 @@ OUT = os.path.join(HERE, "output")
 DRAWIO_FILE = os.path.join(HERE, "iceberg_architecture.drawio")
 PDF_FILE = os.path.join(OUT, "iceberg_architecture.pdf")
 SVG_DIR = os.path.join(OUT, "svg")
-SVG_NAMES = ["1_overview", "2_report_fig1_pipeline", "3_report_fig2_local_rpc",
-             "4_report_fig3_verifiable_rpc", "5_report_fig4_unlinkable_key"]
+SVG_NAMES = ["1_overview", "2_pipeline"]
 
 
 def find_drawio():

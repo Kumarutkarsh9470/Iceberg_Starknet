@@ -6,6 +6,8 @@ PASSWORD = "correct horse battery"
 
 import pytest
 
+from core import chain
+
 from policy_wallet.signer import Result
 from tests.unit.test_policy_wallet.test_agent_side import FakeSigner, make_flow, _start
 
@@ -98,7 +100,7 @@ def test_wrong_digest_is_refused_by_the_graph(pay):
 def test_active_wallet_change_drops_the_payment(pay, monkeypatch):
     engine, payments, signer, _, _, flow = pay
     monkeypatch.setattr(payments, "_key", lambda: ("p2", "/wallets/p2", "http://rpc", 1, 2, 3))
-    with pytest.raises(engine.EngineError, match="active PolicyWallet changed"):
+    with pytest.raises(engine.EngineError, match="active wallet changed"):
         call(engine, "pw.approve", flow=flow["id"], digest=flow["preview"]["digest"], acknowledged=[], password=PASSWORD)
     assert signer.passwords == [] and payments._P.flow is None
 
@@ -114,7 +116,7 @@ def test_streamed_run_reports_the_preview_as_an_interrupt_chunk():
     from security import RawSegment, Source
     app, _, _ = make_flow(Signer())
     config = {"configurable": {"thread_id": "s1"}}
-    chunks = list(app.stream({"raw_input": [RawSegment(Source.USER, "send 1000 wei to bob")]}, config,
+    chunks = list(app.stream({"raw_input": [RawSegment(Source.USER, "send 1000 fri to bob")]}, config,
                              stream_mode="updates"))
     interrupts = [c["__interrupt__"] for c in chunks if "__interrupt__" in c]
     assert len(interrupts) == 1 and interrupts[0][0].value["payload"]["pendingId"] == "pw-1"
@@ -179,10 +181,10 @@ def test_record_is_saved_when_the_active_wallet_changes(pay, monkeypatch):
 
 # ---------------------------------------------------------------- admin edits keep the lockout
 
-def _files(tmp_path, monkeypatch, per_tx="0.05", address="0x" + "c1" * 20):
+def _files(tmp_path, monkeypatch, per_tx="0.05", address="0x00" + "c1" * 31):
     import json
     monkeypatch.setenv("ICEBERG_SESSION_HOME", str(tmp_path))
-    pol = {"chainId": 11155111, "maxEthPerTx": per_tx, "dailyLimitEth": "0.1"}
+    pol = {"chain": "starknet-sepolia", "chainId": "SN_SEPOLIA", "maxPerTx": per_tx, "dailyLimit": "0.1"}
     (tmp_path / "signer_policy.json").write_text(json.dumps(pol))
     (tmp_path / "wallet.json").write_text(json.dumps({"address": address}))
     _bump(tmp_path / "signer_policy.json", tmp_path / "wallet.json")
@@ -203,8 +205,8 @@ def _signer_on_files():
     import threading
     from types import SimpleNamespace
     from policy_wallet.config import Paths
-    from policy_wallet.signer_policy import SignerPolicy
-    return SimpleNamespace(lock=threading.RLock(), policy=SignerPolicy.load(Paths.policy), wallet="0x" + "C1" * 20,
+    from starknet_wallet.policy import StarknetSignerPolicy
+    return SimpleNamespace(lock=threading.RLock(), policy=StarknetSignerPolicy.load(Paths.policy), wallet="0x00" + "C1" * 31,
                            _locked_until=123.0, _pending={"p": 1})
 
 
@@ -220,7 +222,7 @@ def test_policy_edit_is_reread_in_place(tmp_path, monkeypatch):
     assert payments._P.status is not None                # unchanged files: nothing re-read
     _files(tmp_path, monkeypatch, per_tx="0.02")
     payments._reload_files(signer)
-    assert signer.policy.max_wei_per_tx == 2 * 10 ** 16
+    assert signer.policy.max_per_tx == 2 * 10 ** 16
     assert signer._locked_until == 123.0 and signer._pending == {"p": 1} and payments._P.status is None
 
 
@@ -228,12 +230,12 @@ def test_new_contract_address_cancels_the_waiting_payment(pay, tmp_path, monkeyp
     """The waiting payment was prepared and shown for the old contract: it is cancelled; the lockout stays."""
     _, payments, signer, _, _, _ = pay
     _files(tmp_path, monkeypatch)
-    signer.lock, signer.wallet, signer._locked_until = __import__("threading").RLock(), "0x" + "C1" * 20, 123.0
+    signer.lock, signer.wallet, signer._locked_until = __import__("threading").RLock(), "0x00" + "C1" * 31, 123.0
     monkeypatch.setattr(payments._P, "files", payments._file_stamps())
-    _files(tmp_path, monkeypatch, address="0x" + "d2" * 20)
+    _files(tmp_path, monkeypatch, address="0x00" + "d2" * 31)
     payments._reload_files(signer)
     assert signer.cancelled == ["pw-1"] and payments._P.flow is None
-    assert signer.wallet.lower() == "0x" + "d2" * 20 and signer._locked_until == 123.0
+    assert signer.wallet.lower() == "0x00" + "d2" * 31 and signer._locked_until == 123.0
 
 
 def test_limit_edit_cancels_the_waiting_payment(pay, tmp_path, monkeypatch):
@@ -242,14 +244,14 @@ def test_limit_edit_cancels_the_waiting_payment(pay, tmp_path, monkeypatch):
     _, payments, signer, _, _, _ = pay
     _files(tmp_path, monkeypatch)
     from policy_wallet.config import Paths
-    from policy_wallet.signer_policy import SignerPolicy
-    signer.lock, signer.wallet, signer._locked_until = __import__("threading").RLock(), "0x" + "C1" * 20, 123.0
-    signer.policy = SignerPolicy.load(Paths.policy)
+    from starknet_wallet.policy import StarknetSignerPolicy
+    signer.lock, signer.wallet, signer._locked_until = __import__("threading").RLock(), "0x00" + "C1" * 31, 123.0
+    signer.policy = StarknetSignerPolicy.load(Paths.policy)
     monkeypatch.setattr(payments._P, "files", payments._file_stamps())
     _files(tmp_path, monkeypatch, per_tx="0.02")
     payments._reload_files(signer)
     assert signer.cancelled == ["pw-1"] and payments._P.flow is None
-    assert signer.policy.max_wei_per_tx == 2 * 10 ** 16 and signer._locked_until == 123.0
+    assert signer.policy.max_per_tx == 2 * 10 ** 16 and signer._locked_until == 123.0
 
 
 def test_unreadable_policy_refuses_instead_of_keeping_old_limits(tmp_path, monkeypatch):
@@ -261,7 +263,7 @@ def test_unreadable_policy_refuses_instead_of_keeping_old_limits(tmp_path, monke
     _bump(tmp_path / "signer_policy.json")
     with pytest.raises(EngineError, match="signer policy cannot be read"):
         payments._reload_files(signer)
-    assert signer.policy.max_wei_per_tx == 5 * 10 ** 16      # untouched; the next call tries again
+    assert signer.policy.max_per_tx == 5 * 10 ** 16      # untouched; the next call tries again
 
 
 # ---------------------------------------------------------------- one wallet read per 15 s
@@ -270,7 +272,7 @@ def test_wallet_status_is_cached_and_invalidated(monkeypatch):
     from iceberg_engine import payments
 
     reads = []
-    fake = type("S", (), {"status": lambda self: reads.append(1) or {"wallet": "0x" + "c1" * 20, "chain_id": 11155111}})()
+    fake = type("S", (), {"status": lambda self: reads.append(1) or {"wallet": "0x00" + "c1" * 31, "chain_id": chain.active().cedar_chain_id}})()
     monkeypatch.setattr(payments, "_signer", lambda: fake)
     monkeypatch.setattr(payments._P, "status", None)
     payments._wallet_status()
@@ -291,7 +293,7 @@ def test_login_logout_and_admin_edits_forget_the_cached_status(pay, monkeypatch)
         clear()
         assert payments._P.status is None
     monkeypatch.setattr(payments._P, "status", (0.0, {"cached": True}))
-    monkeypatch.setattr(admin, "_pw", lambda: (None, None, type("P", (), {"freeze": staticmethod(lambda pid: None)}), None, None))
+    monkeypatch.setattr(admin, "_pw", lambda: (None, type("P", (), {"freeze": staticmethod(lambda pid: None)}), None))
     monkeypatch.setattr(admin, "_id", lambda params: "p1")
     monkeypatch.setattr(admin, "_mine", lambda pid: {"id": pid})   # the logged-in admin's wallet (tested in test_iceberg_engine_admin)
     admin.op_freeze({"id": "p1"}, None)
@@ -322,7 +324,7 @@ def test_wallet_read_is_timed_before_sanitize_and_rate_limits_are_reported(monke
     events = []
     from security import RawSegment, Source
     with pytest.raises(RuntimeError, match="stop here"):
-        iceberg_engine.execute([RawSegment(Source.USER, "send 1000 wei to bob")], events.append)
+        iceberg_engine.execute([RawSegment(Source.USER, "send 1000 fri to bob")], events.append)
     stages = [e.get("stage") or "note" for e in events]
     assert stages[:4] == ["start", "note", "wallet", "sanitize"], stages
     assert "rpc.example is rate-limiting" in events[1]["note"] and "retry 1 in 1.5s" in events[1]["note"]
@@ -437,7 +439,7 @@ def test_payment_rows_follow_the_signers_receipt_lines(tmp_path, monkeypatch, ch
     import json
     from types import SimpleNamespace
     _, payments, signer, _, _ = chain_pay
-    bob = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"
+    bob = "0x0468a69e61C66319ffE6E9828719F925192F9f8B49fD6Ea5d0b508Ba2596D28a"
     lines = []
     for pid, tx in (("a", "0xA1"), ("b", "0xB2"), ("c", "0xC3"), ("d", "0xD4"), ("e", "0xE5")):
         lines += [{"event": "prepared", "pendingId": pid, "kind": "send", "to": bob, "valueWei": str(10 ** 17)},

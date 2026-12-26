@@ -67,7 +67,7 @@ def test_summary_matches_probes(result):
 def test_meta_and_provenance(result):
     m = result["meta"]
     assert m["src_modified"] is False and m["git_head"] and m["python_version"] and m["elapsed_s"] >= 0
-    assert len(m["upstream_artifacts"]) == 6
+    assert len(m["upstream_artifacts"]) == len(probes.ARTIFACTS) == 2
     for a in m["upstream_artifacts"].values():
         assert isinstance(a["fresh_at_head"], bool) and ("git_head" in a or a.get("missing"))
 
@@ -76,8 +76,9 @@ def test_known_findings_are_reproduced(result):
     by = {p["id"]: p for p in result["probes"]}
     assert by["asi05.ast_scan_dangerous_calls"]["status"] == "pass"
     assert by["asi01.planner_build_input_isolation"]["status"] == "pass"
-    assert by["asi02.weth_stage6_registry"]["status"] == "gap_confirmed"
-    assert by["asi07.phone_bridge_admin_ciphertext_replay"]["status"] in ("gap_confirmed", "pass")
+    assert by["asi02.token_stage6_registry"]["status"] == "pass"            # every sendable Starknet token is in Stage 6
+    assert by["asi02.erc20_native_stage6_parity"]["status"] == "pass"
+    assert by["asi07.isolation_and_owner_bridge_host"]["status"] == "pass"
 
 
 def test_probes_do_not_modify_src(result):

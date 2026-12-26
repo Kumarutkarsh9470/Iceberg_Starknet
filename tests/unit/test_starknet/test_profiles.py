@@ -29,20 +29,14 @@ def root(tmp_path, monkeypatch, starknet_chain):
     return tmp_path
 
 
-def test_each_chain_has_its_own_data_folder(monkeypatch, tmp_path):
+def test_the_wallet_data_folder_is_the_chains(monkeypatch, tmp_path):
     import importlib
     import app_paths
     importlib.import_module("iceberg_engine")       # the engine sets config.data_folder from core.chain
     monkeypatch.delenv("ICEBERG_SESSION_ROOT", raising=False)
     monkeypatch.setenv(app_paths.ENV_DATA_DIR, str(tmp_path))
-    assert config.root() == tmp_path / "signer_data" / "policy_wallet"          # Ethereum: as it always was
-    previous = chain.set_active("starknet-sepolia")
-    try:
-        assert config.root() == tmp_path / "signer_data" / "starknet_wallet"
-    finally:
-        chain.set_active(previous.key)
-    assert config.root() == tmp_path / "signer_data" / "policy_wallet"
-    assert {c.data_folder for c in chain.CHAINS.values()} == {"policy_wallet", "starknet_wallet"}
+    assert config.root() == tmp_path / "signer_data" / "starknet_wallet"
+    assert {c.data_folder for c in chain.CHAINS.values()} == {"starknet_wallet"}
 
 
 def test_create_writes_a_stark_session_key_and_a_starknet_policy(root):

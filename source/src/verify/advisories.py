@@ -81,8 +81,8 @@ def _recipient_advisories(e: Effect, book: Mapping[str, str]) -> list[Issue]:
     to = e.args.get("to")
     if not isinstance(to, AddrLit):
         return []                  # contacts resolve through the book; self / untrusted are handled elsewhere
-    addr = to.hex.lower()
-    if addr in book.values():
+    addr = _canon(to.hex)
+    if addr in {_canon(a) for a in book.values()}:
         return []
     similar = sorted(name for name, a in book.items() if _lookalike(addr, a))
     if similar:
@@ -131,9 +131,19 @@ def _hedge(text: str) -> str | None:
     return None
 
 
+def _canon(a: str) -> str:
+    """The chain's canonical form (Starknet: 0x + 64 lowercase digits, leading zeros written); other text lowercased."""
+    try:
+        return chain.canonical_address(a)
+    except chain.ChainError:
+        return a.lower()
+
+
 def _lookalike(a: str, b: str) -> bool:
-    ha, hb = a[2:], b[2:]
-    return (ha != hb and len(ha) == len(hb) == 40
+    """a starts and ends like b but is another address. Compared in canonical form, so leading zeros and case
+    neither hide nor fake a resemblance."""
+    ha, hb = _canon(a)[2:], _canon(b)[2:]
+    return (ha != hb and len(ha) == len(hb) == chain.active().hex_digits
             and ha[:LOOKALIKE_PREFIX] == hb[:LOOKALIKE_PREFIX] and ha[-LOOKALIKE_SUFFIX:] == hb[-LOOKALIKE_SUFFIX:])
 
 

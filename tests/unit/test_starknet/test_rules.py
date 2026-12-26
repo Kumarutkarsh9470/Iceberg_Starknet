@@ -17,7 +17,7 @@ def starknet():
 def _rule(value, contacts=None):
     from signing.conditions import make_resolver
     from signing.rules import parse_rule
-    return parse_rule({"conditions": [{"field_source": "ethereum_transaction", "field": "value", "operator": "gt",
+    return parse_rule({"conditions": [{"field_source": "transaction", "field": "value", "operator": "gt",
                                        "value": value}]}, "rule", make_resolver(contacts or {}))
 
 
@@ -31,8 +31,6 @@ def _amount_units(schemas):
 def test_units_and_edit_schema_follow_the_chain(starknet):
     from signing.edit_schema import CHANGE_SCHEMAS, UNITS
     assert tuple(UNITS) == ("STRK", "fri") and _amount_units(CHANGE_SCHEMAS) == [["STRK", "fri"]]
-    chain.set_active("ethereum-sepolia")
-    assert tuple(UNITS) == ("ETH", "gwei", "wei") and _amount_units(CHANGE_SCHEMAS) == [["ETH", "gwei", "wei"]]
 
 
 def test_rules_panel_offers_the_chains_units(starknet):
@@ -41,8 +39,6 @@ def test_rules_panel_offers_the_chains_units(starknet):
     assert rt.max_per_tx("2", "STRK")["conditions"][0]["value"] == {"amount": "2", "unit": "STRK"}
     with pytest.raises(rt.TemplateError, match="STRK, fri"):
         rt.max_per_tx("2", "USDC")                       # no USDC limits on Starknet
-    chain.set_active("ethereum-sepolia")
-    assert list(rt.AMOUNT_UNITS) == ["ETH", "gwei", "wei", "USDC"] and rt.default_unit() == "ETH"
 
 
 def test_a_stored_rule_reloads_on_starknet(starknet):
@@ -66,17 +62,9 @@ def test_rule_messages_name_the_chains_units(starknet):
         _rule({"amount": "1.0000000001", "unit": "STRK"})
     with pytest.raises(PolicyError, match="unknown unit 'ETH'"):   # ETH is a token on Starknet, not a rule unit
         _rule({"amount": "1", "unit": "ETH"})
-    chain.set_active("ethereum-sepolia")
-    with pytest.raises(PolicyError, match=r"'unit': 'ETH'\|'gwei'\|'wei'"):
-        _rule("5")
-    with pytest.raises(PolicyError, match="is not a whole number of gwei"):
-        _rule({"amount": "1.0000000001", "unit": "ETH"})
 
 
 def test_built_in_ceiling_names_the_native_asset(starknet):
     from signing.policy import PolicyEngine
     v = PolicyEngine({}, smt_enabled=False).authorize(parse_address(SN_BOB), Wei(1001 * 10 ** 18), Wei(0), 0)
     assert v.errors == ("send above the built-in 1000 STRK ceiling",)
-    chain.set_active("ethereum-sepolia")
-    v = PolicyEngine({}, smt_enabled=False).authorize(parse_address("0x" + "1" * 40), Wei(1001 * 10 ** 18), Wei(0), 0)
-    assert v.errors == ("send above the built-in 1000 ETH ceiling",)
